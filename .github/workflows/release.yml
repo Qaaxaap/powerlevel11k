@@ -33,7 +33,7 @@ jobs:
           ref: ${{ github.event.inputs.tag || github.ref }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           extra_nix_config: |
             keep-env-derivations = true
@@ -83,7 +83,7 @@ jobs:
           path: target/dist
       # The runner image has no Nix, and the check job that installed it ran on a different
       # machine.
-      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       # Assemble writes one SHA256SUMS and one runtime-dependencies.md for every target.
       - name: Assemble the artifacts
         run: nix shell --inputs-from . nixpkgs#just --command just assemble
