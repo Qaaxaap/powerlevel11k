@@ -698,8 +698,17 @@ fn a_locale_separator_does_not_break_the_command_duration() {
         if shell == "zsh" {
             // The preexec hook sets the start on every command; remove it so the test can plant
             // a start value that the next command would otherwise overwrite.
+            //
+            // Plant the ack first. The prompt this command produces reads it; without one the
+            // shell falls back to `OK>` after the two-second ack timeout, and waiting for `ACK>`
+            // would miss the prompt and send the command into a shell that is still busy.
+            std::fs::write(&sandbox.ack, "1\n1\nACK> \n\n1\n").expect("write the ack");
             send_keys(&sandbox.socket, "add-zsh-hook -d preexec _p11k_preexec");
-            screen_until(&sandbox.socket, "ACK>", 2, Duration::from_secs(5));
+            let text = screen_until(&sandbox.socket, "ACK>", 2, Duration::from_secs(10));
+            assert!(
+                text.matches("ACK>").count() >= 2,
+                "the shell should be back at its prompt before the next command: {text:?}"
+            );
         }
         for separator in SEPARATORS {
             std::fs::write(&sandbox.announce, "").expect("clear the announce file");
@@ -711,7 +720,9 @@ fn a_locale_separator_does_not_break_the_command_duration() {
             let command =
                 format!("_p11k_cmd_start=\"$(( $(date +%s) - 5 )){separator}{fraction}\"; :");
             send_keys(&sandbox.socket, &command);
-            let records = wait_for_announce(&sandbox.announce, 1, Duration::from_secs(5));
+            // Each prompt has its ack, so the precmd hook writes the record as soon as the
+            // command ends. The timeout only stops a hung shell from blocking the test.
+            let records = wait_for_announce(&sandbox.announce, 1, Duration::from_secs(10));
             let Some(record) = records.iter().rev().find(|line| line.starts_with("h\t")) else {
                 failures.push(format!(
                     "{shell} with {separator:?}: no announce record; records: {records:?}; \
