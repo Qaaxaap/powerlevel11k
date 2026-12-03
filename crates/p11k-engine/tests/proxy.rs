@@ -61,6 +61,7 @@ fn screen_until(socket: &str, needle: &str, count: usize, timeout: Duration) -> 
 struct Session {
     socket: String,
     zdotdir: PathBuf,
+    state_home: PathBuf,
 }
 
 impl Session {
@@ -78,14 +79,18 @@ impl Session {
         // sent to the pane. A .zshrc with only a comment keeps the directory independent of the
         // user's configuration without turning the shell into a first-run wizard.
         std::fs::write(zdotdir.join(".zshrc"), "# p11k test\n").unwrap();
+        let state_home = std::env::temp_dir().join(format!("p11k-state-{socket}"));
+        std::fs::create_dir_all(&state_home).unwrap();
         let cwd = std::env::current_dir().unwrap();
 
         // ZDOTDIR keeps the inner zsh away from the user's rc. `exec` makes the pane die with the
-        // engine, so the session ends at the same moment.
+        // engine, so the session ends at the same moment. XDG_STATE_HOME keeps the log out of the
+        // developer's own state directory.
         let command = format!(
-            "cd '{}' && ZDOTDIR='{}' exec '{}'",
+            "cd '{}' && ZDOTDIR='{}' XDG_STATE_HOME='{}' P11K_LOG=info exec '{}'",
             cwd.display(),
             zdotdir.display(),
+            state_home.display(),
             env!("CARGO_BIN_EXE_p11k")
         );
         let out = tmux(
@@ -110,7 +115,11 @@ impl Session {
             String::from_utf8_lossy(&out.stderr)
         );
 
-        Self { socket, zdotdir }
+        Self {
+            socket,
+            zdotdir,
+            state_home,
+        }
     }
 
     fn send(&self, text: &str) {
@@ -145,6 +154,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         let _ = tmux(&self.socket, &["kill-server"]);
         let _ = std::fs::remove_dir_all(&self.zdotdir);
+        let _ = std::fs::remove_dir_all(&self.state_home);
     }
 }
 
@@ -161,10 +171,37 @@ fn echo_round_trips_and_exit_ends_the_engine() {
         "the command did not round-trip; screen: {seen:?}"
     );
 
+    session.send("printf '%s\\n' \"$P11K_LOG_FILE\"");
+    let seen = session.screen_until("p11k-engine.log", 1, Duration::from_secs(5));
+    assert!(
+        seen.contains("/logs/"),
+        "P11K_LOG_FILE does not name the session log; screen: {seen:?}"
+    );
+
     session.send("exit");
     assert!(
         session.wait_for_exit(Duration::from_secs(5)),
         "the engine did not exit after `exit`; screen: {:?}",
         session.screen()
     );
+
+    let log = engine_log(&session.state_home);
+    assert!(log.contains("engine exit"), "log: {log:?}");
+    let first = log.lines().next().unwrap_or_default();
+    assert!(
+        first.starts_with('[') && first.contains("] [INFO] engine start"),
+        "unexpected log header: {first:?}"
+    );
+}
+
+/// The engine keeps one log per session under `p11k/logs`.
+fn engine_log(state_home: &std::path::Path) -> String {
+    let logs = std::fs::read_dir(state_home.join("p11k/logs")).expect("log directory");
+    for entry in logs.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|extension| extension == "log") {
+            return std::fs::read_to_string(path).expect("read the engine log");
+        }
+    }
+    panic!("no engine log under {}", state_home.display());
 }
