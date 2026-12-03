@@ -1,0 +1,138 @@
+//! p11k engine, rewriting.
+
+use std::io::{Read, Write};
+use std::os::fd::{AsFd, BorrowedFd};
+
+use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use rustix::event::{PollFd, PollFlags, poll};
+use rustix::io::Errno;
+use rustix::termios::{OptionalActions, Termios, tcgetattr, tcgetwinsize, tcsetattr};
+
+/// The real terminal in raw mode: every byte reaches the engine, and the shell in the pty
+/// handles its own line editing and signals. The original attributes are restored on drop,
+/// including on panic or an early return.
+struct RawMode {
+    stdin: std::io::Stdin,
+    orig: Termios,
+}
+
+impl RawMode {
+    fn enter(stdin: std::io::Stdin) -> std::io::Result<Self> {
+        let orig = tcgetattr(&stdin)?;
+        let mut raw = orig.clone();
+        raw.make_raw();
+        tcsetattr(&stdin, OptionalActions::Now, &raw)?;
+        Ok(Self { stdin, orig })
+    }
+}
+
+impl Drop for RawMode {
+    fn drop(&mut self) {
+        let _ = tcsetattr(&self.stdin, OptionalActions::Now, &self.orig);
+    }
+}
+
+fn main() -> anyhow::Result<()> {
+    let Some((rows, cols)) = tty_size() else {
+        anyhow::bail!("stdout is not a terminal; p11k must run inside one");
+    };
+    warn_on_degraded_terminal();
+
+    let pair = native_pty_system().openpty(PtySize {
+        rows,
+        cols,
+        pixel_width: 0,
+        pixel_height: 0,
+    })?;
+
+    let mut cmd = CommandBuilder::new("zsh");
+    cmd.cwd(std::env::current_dir()?);
+    let mut child = pair.slave.spawn_command(cmd)?;
+    drop(pair.slave);
+
+    let master = pair.master;
+    let mut reader = master.try_clone_reader()?;
+    let mut writer = master.take_writer()?;
+
+    let raw = RawMode::enter(std::io::stdin())?;
+
+    let mut stdin = std::io::stdin();
+    let master_fd = master
+        .as_raw_fd()
+        .expect("pty master fd is available on unix");
+    // SAFETY: `master` owns the descriptor and outlives the loop. portable-pty exposes only
+    // `as_raw_fd`, not `AsFd`, so the borrow cannot be checked by the compiler.
+    let master_fd = unsafe { BorrowedFd::borrow_raw(master_fd) };
+
+    let mut stdout = std::io::stdout();
+    let mut buf = [0u8; 4096];
+    loop {
+        let (stdin_ready, master_ready) = {
+            let stdin_fd = stdin.as_fd();
+            let mut fds = [
+                PollFd::new(&stdin_fd, PollFlags::IN),
+                PollFd::new(&master_fd, PollFlags::IN),
+            ];
+            match poll(&mut fds, None) {
+                Ok(_) => {}
+                Err(Errno::INTR) => continue,
+                Err(error) => return Err(error.into()),
+            }
+            (
+                fds[0].revents().intersects(PollFlags::IN | PollFlags::HUP),
+                fds[1].revents().intersects(PollFlags::IN | PollFlags::HUP),
+            )
+        };
+
+        if stdin_ready {
+            let n = stdin.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            writer.write_all(&buf[..n])?;
+            writer.flush()?;
+        }
+
+        if master_ready {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            stdout.write_all(&buf[..n])?;
+            stdout.flush()?;
+        }
+    }
+
+    drop(reader);
+    drop(master);
+    let status = child.wait()?;
+    drop(raw);
+    std::process::exit(status.exit_code() as i32);
+}
+
+/// Rows and columns of the real terminal, read from the descriptor the engine writes to.
+fn tty_size() -> Option<(u16, u16)> {
+    let size = tcgetwinsize(std::io::stdout()).ok()?;
+    (size.ws_col > 0 && size.ws_row > 0).then_some((size.ws_row, size.ws_col))
+}
+
+/// zsh consults terminfo when it redraws the prompt. An empty or `dumb` terminal has no usable
+/// entry, so the prompt may be painted in the wrong place. The shell still starts; this is a
+/// warning, not a reason to exit.
+///
+/// bash will be exempt once it is supported: readline does not need terminfo.
+fn warn_on_degraded_terminal() {
+    let term = std::env::var("TERM").ok();
+    let usable = term
+        .as_deref()
+        .is_some_and(|value| !value.is_empty() && !value.eq_ignore_ascii_case("dumb"));
+    if !usable {
+        let name = term
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .unwrap_or("unset");
+        eprintln!(
+            "p11k: terminal type \"{name}\" has no usable terminfo entry; the prompt may not redraw correctly"
+        );
+    }
+}
