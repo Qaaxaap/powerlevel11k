@@ -92,7 +92,7 @@ for scene in reference dirty; do
     cat > "$run" <<EOF
 #!/bin/sh
 export HOME='$HOME_DIR'
-export P11K_USER_PROFILE='$HOME_DIR/empty.ps1'
+export P11K_USER_RC='$HOME_DIR/empty.ps1'
 cd '$dir'
 exec '$P11K' --shell $shell --config '$P11K_VISUAL_REFERENCE'
 EOF

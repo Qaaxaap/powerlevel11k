@@ -11,7 +11,7 @@ Two subcommands:
             {"cols": 94, "rows": 22,
              "command": ["$P11K", "--shell", "zsh", "--config", "$DEMO_THEME"],
              "cwd": "$DEMO_HOME",
-             "env": {"HOME": "$DEMO_HOME", "P11K_USER_ZSHRC": "$DEMO_HOME/.zshrc"},
+             "env": {"HOME": "$DEMO_HOME", "P11K_USER_RC": "$DEMO_HOME/.zshrc"},
              "tail": 1.5,
              "steps": [{"sleep": 1.4},
                        {"type": "cd dev/p11k", "delay": 0.055},
