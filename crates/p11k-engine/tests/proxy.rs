@@ -70,6 +70,11 @@ impl Session {
     /// The pwsh template's `Test-Path -PathType Leaf` rejects the device node, so it sources
     /// nothing either.
     fn start(shell: Option<&str>) -> Self {
+        Self::start_with_rc(shell, None)
+    }
+
+    /// Start with `P11K_USER_RC` pointing at `rc` instead of `/dev/null`.
+    fn start_with_rc(shell: Option<&str>, rc: Option<&str>) -> Self {
         assert_on_path("tmux");
         let socket = socket_name();
         let state_home = std::env::temp_dir().join(format!("p11k-state-{socket}"));
@@ -79,10 +84,15 @@ impl Session {
         let (env, shell_arg) = match shell {
             Some(shell) => {
                 assert_on_path(shell);
-                (
-                    "P11K_USER_RC=/dev/null".to_string(),
-                    format!(" --shell {shell}"),
-                )
+                let rc = match rc {
+                    Some(content) => {
+                        let path = state_home.join("test-rc");
+                        std::fs::write(&path, content).unwrap();
+                        format!("P11K_USER_RC='{}'", path.display())
+                    }
+                    None => "P11K_USER_RC=/dev/null".to_string(),
+                };
+                (rc, format!(" --shell {shell}"))
             }
             // No `--shell`: the engine reads $SHELL. `sh` is not one of the four, so the engine
             // starts it without a template and still has to work.
@@ -214,6 +224,34 @@ fn an_unknown_shell_starts_without_the_template() {
 
     let log = engine_log(&session.state_home);
     assert!(log.contains("engine exit"), "log: {log:?}");
+}
+
+/// A user rc that resets the prompt on every precmd must not replace the placeholder prompt.
+#[test]
+fn the_prompt_survives_a_user_precmd() {
+    for (shell, rc) in [
+        ("zsh", "precmd() { PROMPT='user> ' }\n"),
+        ("bash", "PROMPT_COMMAND='PS1=\"user$ \"'\n"),
+    ] {
+        let session = Session::start_with_rc(Some(shell), Some(rc));
+
+        let seen = session.screen_until("❯", 1, Duration::from_secs(10));
+        assert!(
+            seen.contains("❯"),
+            "{shell}: the p11k prompt did not appear; screen: {seen:?}"
+        );
+        assert!(
+            !seen.contains("user>") && !seen.contains("user$ "),
+            "{shell}: the user precmd replaced the prompt; screen: {seen:?}"
+        );
+
+        session.send("exit");
+        assert!(
+            session.wait_for_exit(Duration::from_secs(10)),
+            "{shell}: the engine did not exit; screen: {:?}",
+            session.screen()
+        );
+    }
 }
 
 /// The engine keeps one log per session under `p11k/logs`.

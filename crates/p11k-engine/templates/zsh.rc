@@ -7,4 +7,9 @@ elif [[ -r "$HOME/.zshrc" ]]; then
   source "$HOME/.zshrc"
 fi
 
-PROMPT='❯ '
+# A user precmd may set PROMPT on every prompt. Register after the user rc, so this hook runs
+# last and wins.
+autoload -Uz add-zsh-hook
+_p11k_prompt() { PROMPT='❯ ' }
+add-zsh-hook precmd _p11k_prompt
+_p11k_prompt
