@@ -5,4 +5,8 @@ elif [[ -r "$HOME/.bashrc" ]]; then
   source "$HOME/.bashrc"
 fi
 
-PS1='❯ '
+# A user PROMPT_COMMAND may set PS1 on every prompt. Replacing it after the user rc makes this
+# function the last writer.
+_p11k_prompt() { PS1='❯ '; }
+PROMPT_COMMAND=_p11k_prompt
+_p11k_prompt
