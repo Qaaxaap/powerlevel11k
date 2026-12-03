@@ -97,7 +97,18 @@ body:
     id: log
     attributes:
       label: Engine log
-      description: The last lines of `$XDG_STATE_HOME/p11k/p11k-engine.log` (`~/.local/state/p11k/p11k-engine.log` by default).
+      description: |
+        In the affected terminal, print the last lines of that session's log:
+
+        ```bash
+        tail -n 200 "$P11K_LOG_FILE"
+        ```
+
+        If the variable is unset, list the five newest sessions and attach the one that crashed:
+
+        ```bash
+        ls -t "${XDG_STATE_HOME:-$HOME/.local/state}"/p11k/logs/*.log | head -5
+        ```
       render: text
     validations:
       required: false

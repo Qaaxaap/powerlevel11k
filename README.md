@@ -167,6 +167,10 @@ p11k --shell zsh                    # English (default)
 
 `P11K_LOCALEDIR` can point at a directory of `.ftl` files to override the embedded catalogue and to add a language (for tests and translators). Installations through a package or the flake need no such setting.
 
+## Diagnostics
+
+Each engine writes its log to `$XDG_STATE_HOME/p11k/logs/p11k-engine-<pid>.log` (`~/.local/state/...` by default) and exports that path to the inner shell as `P11K_LOG_FILE`. The five newest sessions are kept. `P11K_LOG` sets the level: `off`, `error`, `warn`, `info` (default) or `debug`. For a bug report, run `tail -n 200 "$P11K_LOG_FILE"` in the affected terminal.
+
 ## compat/p10k: replacing gitstatusd
 
 The `compat/p10k` branch vendors the original p10k theme and replaces only its core. `p11k-d` answers on the gitstatusd wire protocol, byte for byte, and works as the backend of the original `gitstatus.plugin.zsh`.

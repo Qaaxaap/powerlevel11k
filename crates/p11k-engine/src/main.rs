@@ -1,6 +1,7 @@
 //! p11k engine, rewriting.
 
 mod i18n;
+mod logging;
 
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
@@ -39,6 +40,30 @@ impl Drop for RawMode {
 
 fn main() -> anyhow::Result<()> {
     i18n::init();
+    let level: log::LevelFilter = match std::env::var("P11K_LOG") {
+        Ok(value) => match value.parse() {
+            Ok(level) => level,
+            Err(_) => {
+                eprintln!(
+                    "p11k: {}",
+                    i18n::t_args("log-invalid-level", &[("level", &value)])
+                );
+                log::LevelFilter::Info
+            }
+        },
+        Err(_) => log::LevelFilter::Info,
+    };
+    let log_path = match logging::init(level) {
+        Ok(path) => Some(path),
+        Err(error) => {
+            eprintln!(
+                "p11k: {}",
+                i18n::t_args("log-init-failed", &[("error", &error.to_string())])
+            );
+            None
+        }
+    };
+    log::info!("engine start");
 
     let Some((rows, cols)) = tty_size() else {
         anyhow::bail!("{}", i18n::t("engine-not-a-terminal"));
@@ -53,6 +78,10 @@ fn main() -> anyhow::Result<()> {
     })?;
 
     let mut cmd = CommandBuilder::new("zsh");
+    if let Some(path) = &log_path {
+        // The inner shell can point a bug report at this session's log without knowing the pid.
+        cmd.env("P11K_LOG_FILE", path);
+    }
     cmd.cwd(std::env::current_dir()?);
     let mut child = pair.slave.spawn_command(cmd)?;
     drop(pair.slave);
@@ -110,6 +139,7 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             if let Some((rows, cols)) = tty_size() {
+                log::debug!("resize: {rows}x{cols}");
                 master.resize(PtySize {
                     rows,
                     cols,
@@ -141,6 +171,7 @@ fn main() -> anyhow::Result<()> {
     drop(reader);
     drop(master);
     let status = child.wait()?;
+    log::info!("engine exit: status={}", status.exit_code());
     drop(raw);
     std::process::exit(status.exit_code() as i32);
 }

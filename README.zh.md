@@ -166,6 +166,10 @@ p11k --shell zsh                    # 英文（默认）
 
 `P11K_LOCALEDIR` 可指向包含 `.ftl` 文件的目录，以覆盖内嵌词条并新增语言（测试与翻译用）。通过安装包或 flake 安装时无需设置。
 
+## 诊断
+
+每个引擎把日志写到 `$XDG_STATE_HOME/p11k/logs/p11k-engine-<pid>.log`（默认 `~/.local/state/...`），并把该路径作为 `P11K_LOG_FILE` 传给内层 shell。保留最近 5 个会话。`P11K_LOG` 设置级别：`off`、`error`、`warn`、`info`（默认）或 `debug`。报缺陷时，在出问题的终端里运行 `tail -n 200 "$P11K_LOG_FILE"`。
+
 ## compat/p10k：替换 gitstatusd
 
 `compat/p10k` 分支把原版 p10k 主题 vendor 进来，只替换内核。`p11k-d` 按 gitstatusd 线上协议逐字节应答，可以直接作为原版 `gitstatus.plugin.zsh` 的后端。

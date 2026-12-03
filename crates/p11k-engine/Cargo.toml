@@ -40,11 +40,20 @@ depends = "$auto"
 [dependencies]
 anyhow = "1"
 clap = { workspace = true }
+dirs = "6"
 fluent-templates = { workspace = true }
 fluent-bundle = { workspace = true }
 fluent-langneg = "0.13"
 kdl = "6.5.0"
 libc = { workspace = true }
+log = "0.4"
+log4rs = { version = "1", default-features = false, features = [
+  "compound_policy",
+  "fixed_window_roller",
+  "pattern_encoder",
+  "rolling_file_appender",
+  "size_trigger",
+] }
 p11k-gitstatus = { path = "../p11k-gitstatus" }
 portable-pty = { workspace = true }
 rustix = { version = "1", features = ["event", "pipe", "termios"] }
