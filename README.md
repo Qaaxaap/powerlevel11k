@@ -158,7 +158,7 @@ The engine repaints the header and restarts its git worker, so `vcs` properties 
 
 ## Interface language
 
-The interface is available in Chinese and English. More translations are welcome. `P11K_LANG` overrides the language. Otherwise `LANGUAGE` wins over the locale categories, like gettext: it is a colon-separated priority list, and the first language the catalogue carries wins. The locale categories are `LC_ALL`, `LC_MESSAGES` and `LANG`, in that order; `C`/`POSIX` keeps English and ignores `LANGUAGE`. A regional tag resolves to its bare language (`en_US` → `en`), and a language the catalogue does not carry falls back to English. English is the default:
+The interface is available in Chinese and English. More translations are welcome. `P11K_LANG` overrides the language. Otherwise the platform locale list decides, in the order `sys-locale` reports it: `LANGUAGE` first, then `LC_ALL`, `LC_MESSAGES` and `LANG`. A leading `C`/`POSIX` keeps English. A regional tag resolves to its bare language (`en_US` → `en`), and a language the catalogue does not carry falls back to English. English is the default:
 
 ```bash
 LANG=zh_CN.UTF-8 p11k --shell zsh   # Chinese interface
