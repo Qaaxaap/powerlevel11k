@@ -63,7 +63,7 @@ that are not in the repository.
 Check every item; each one already covers the case where it does not apply.
 English is the working language of the interface and the documentation: a
 contributor updates the English text, and the maintainer keeps the Chinese
-version in sync. Terminology follows docs/glossary.md.
+version in sync. Terminology follows docs/reference/glossary.md.
 -->
 
 - [ ] This PR is ready for review, or it is marked as a draft.
@@ -80,7 +80,7 @@ version in sync. Terminology follows docs/glossary.md.
       user-facing text; the Chinese wording is the maintainer's to fill in.
 - [ ] A translation into a language other than English or Chinese is its own,
       translation-only PR with no code changes in it, or this PR adds none.
-- [ ] I updated `docs/config-language.md` for config changes, or this PR does
+- [ ] I updated `docs/user/config-language.md` for config changes, or this PR does
       not change the config language.
 - [ ] I updated `README.md`, or this PR changes no user-visible behaviour,
       installation or configuration.

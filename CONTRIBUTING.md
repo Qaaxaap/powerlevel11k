@@ -74,7 +74,7 @@ cargo install iai-callgrind-runner --version 0.16.1   # must match iai-callgrind
 
 ## Config language
 
-The theme config language has its own spec, maintained in step with the engine: [docs/config-language.md](docs/config-language.md). Changing config parsing or rendering must follow it.
+The theme config language has its own spec, maintained in step with the engine: [docs/user/config-language.md](docs/user/config-language.md). Changing config parsing or rendering must follow it.
 
 ## Demo images
 
@@ -90,7 +90,7 @@ After re-recording, check four things. The font is the intended one. No glyph is
 
 ## Translations
 
-English is the working language of this repository: code, comments, commit messages and documentation are written in English. The maintainer keeps the Chinese version in sync. Terminology follows [docs/glossary.md](docs/glossary.md).
+English is the working language of this repository: code, comments, commit messages and documentation are written in English. The maintainer keeps the Chinese version in sync. Terminology follows [docs/reference/glossary.md](docs/reference/glossary.md).
 
 The author is not a native English speaker, so the English text may contain translation errors. When the English text disagrees with the code's behaviour, the code wins. Point out the mismatch in a pull request or issue.
 

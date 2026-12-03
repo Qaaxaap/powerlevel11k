@@ -70,7 +70,7 @@ cargo install iai-callgrind-runner --version 0.16.1   # 必须与 Cargo.toml 里
 
 ## 配置语言
 
-主题配置语言有独立的规范文档，与引擎同步维护：[docs/config-language.zh.md](docs/config-language.zh.md)。改动配置解析或渲染时须遵循该规范。
+主题配置语言有独立的规范文档，与引擎同步维护：[docs/user/config-language.zh.md](docs/user/config-language.zh.md)。改动配置解析或渲染时须遵循该规范。
 
 ## 演示图片
 
@@ -86,7 +86,7 @@ cargo install iai-callgrind-runner --version 0.16.1   # 必须与 Cargo.toml 里
 
 ## 文案翻译
 
-英文是仓库的工作语言，代码、注释、提交信息和文档用英文。中文版本由维护者维护，与英文同步。术语见 [docs/glossary.md](docs/glossary.md)。
+英文是仓库的工作语言，代码、注释、提交信息和文档用英文。中文版本由维护者维护，与英文同步。术语见 [docs/reference/glossary.md](docs/reference/glossary.md)。
 
 作者不是英语母语者，英文翻译可能不准确。英文与代码行为不一致时以代码为准，并在 PR 或 issue 中指出。
 

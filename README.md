@@ -50,7 +50,7 @@ The four palettes are shown in one layout so that they can be compared. A preset
   - system: load, ram, swap, battery, disk
   - environment indicators: virtualenv, pyenv, rvm, nvm
 - **git status**: computed on a background thread, so even a huge repository does not block the prompt.
-- **KDL v2 theme language**: `layout` / `segments` / `defaults` / `separators` / `frame` / `vcs-remote-icons` / `mode` / `icon`. See [docs/config-language.md](docs/config-language.md). Visuals are not hardcoded in the engine, so swapping the config swaps the theme.
+- **KDL v2 theme language**: `layout` / `segments` / `defaults` / `separators` / `frame` / `vcs-remote-icons` / `mode` / `icon`. See [docs/user/config-language.md](docs/user/config-language.md). Visuals are not hardcoded in the engine, so swapping the config swaps the theme.
 - **Three icon sets**: `nerdfont` / `compatible` / `ascii`, picked to match the font in use. A non-UTF-8 locale falls back to `ascii` automatically. A top-level `icon{}` overrides individual characters per tier.
 
 ## How the engine works
@@ -143,7 +143,7 @@ Because of that, keep the p11k bootstrap line at the top of your rc file. The li
 
 ## Theme configuration
 
-The theme is a KDL v2 file. The syntax is in [docs/config-language.md](docs/config-language.md).
+The theme is a KDL v2 file. The syntax is in [docs/user/config-language.md](docs/user/config-language.md).
 
 The engine reads `$XDG_CONFIG_HOME/p11k/p11k.kdl` and falls back to the built-in lean theme when that file does not exist. The `p11k configure` wizard writes its config there. `--config <path>` names a different file, and `--preset <name>` selects a built-in theme (lean / classic / rainbow / pure).
 

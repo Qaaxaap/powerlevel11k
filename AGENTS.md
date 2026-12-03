@@ -43,7 +43,7 @@ review, with two exceptions: the change classifier in `tools/ci/`, and publishin
 
 - Do not degrade silently. That covers `|| true`, `2>/dev/null`, a fallback when a font or a tool is missing, and a swallowed error. Let failures surface. If an error must be ignored, write the reason in a comment and record it in the pull request.
 - Do not make unrelated refactors. Do not format whole files. Do not leave debug output or temporary files.
-- Do not commit `.cache/`, `target/`, or agent directories for one tool (`.dsh/`, `.claude/`, `.cursor/`). The project agent assets are this file, `docs/glossary.md` and `.agents/skills/`.
+- Do not commit `.cache/`, `target/`, or agent directories for one tool (`.dsh/`, `.claude/`, `.cursor/`). The project agent assets are this file, `docs/reference/glossary.md` and `.agents/skills/`.
 - Do not change generated files (`docs/images/`) without saying so. Change a generated file only by running its generator.
 - Do not avoid adding dependencies. When you need a new feature, first look for a crate according to the following criteria; if no suitable one exists, then write it by hand.
 
@@ -63,7 +63,7 @@ review, with two exceptions: the change classifier in `tools/ci/`, and publishin
 
 - English is the working language of this repository. Write code, comments, commit messages, the interface and the documentation in English.
 - The maintainer maintains the Chinese documentation and the Chinese interface in sync with the English text. Do not change the Chinese versions.
-- Terminology follows `docs/glossary.md`.
+- Terminology follows `docs/reference/glossary.md`.
 - Comments explain causes, constraints, units and failure modes. Do not restate what the code already says.
 - User-facing strings are Fluent messages: keys live in `crates/p11k-engine/locales/en.ftl` and `locales/zh-CN.ftl`. The English value follows the original style: lowercase start, no closing period, details after a colon.
 - When the English text disagrees with the code's behaviour, the code wins. Point out the mismatch in the pull request.
@@ -98,6 +98,6 @@ metadata or the dependency list belongs in the xtask, not in the workflow.
 ## Routing
 
 - Contribution process, code style, commit conventions, AI policy: `CONTRIBUTING.md`
-- Config language: `docs/config-language.md`
-- Terminology: `docs/glossary.md`
+- Config language: `docs/user/config-language.md`
+- Terminology: `docs/reference/glossary.md`
 - Demo images: the Demo images section of `CONTRIBUTING.md`
