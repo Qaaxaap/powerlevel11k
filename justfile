@@ -58,8 +58,8 @@ deny:
 # The fast local gate.
 check: lint test
 
-# Everything a pull request must pass.
-verify: check deny differential
+# Everything a pull request must pass. `differential` returns when `p11k-d` is rebuilt.
+verify: check deny
 
 # Build the binaries.
 build:
