@@ -42,12 +42,14 @@ anyhow = "1"
 clap = { workspace = true }
 fluent-templates = { workspace = true }
 fluent-bundle = { workspace = true }
+fluent-langneg = "0.13"
 kdl = "6.5.0"
 libc = { workspace = true }
 p11k-gitstatus = { path = "../p11k-gitstatus" }
 portable-pty = { workspace = true }
 rustix = { version = "1", features = ["event", "pipe", "termios"] }
 signal-hook = "0.3"
+sys-locale = "0.3"
 unicode-width = { workspace = true }
 percent-encoding = { workspace = true }
 serde_json = { workspace = true }

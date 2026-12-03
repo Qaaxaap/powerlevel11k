@@ -1,5 +1,7 @@
 //! p11k engine, rewriting.
 
+mod i18n;
+
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 
@@ -36,8 +38,10 @@ impl Drop for RawMode {
 }
 
 fn main() -> anyhow::Result<()> {
+    i18n::init();
+
     let Some((rows, cols)) = tty_size() else {
-        anyhow::bail!("stdout is not a terminal; p11k must run inside one");
+        anyhow::bail!("{}", i18n::t("engine-not-a-terminal"));
     };
     warn_on_degraded_terminal();
 
@@ -163,7 +167,8 @@ fn warn_on_degraded_terminal() {
             .filter(|value| !value.is_empty())
             .unwrap_or("unset");
         eprintln!(
-            "p11k: terminal type \"{name}\" has no usable terminfo entry; the prompt may not redraw correctly"
+            "p11k: {}",
+            i18n::t_args("engine-terminal-degraded", &[("term", name)])
         );
     }
 }

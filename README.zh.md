@@ -157,7 +157,7 @@ p11k reload
 
 ## 界面语言
 
-界面文案支持中文与英文，其它语言的翻译欢迎贡献。`P11K_LANG` 优先。否则与 gettext 一致，`LANGUAGE` 优先于 locale 类别：它是冒号分隔的优先列表，取列表中第一个词条文件支持的语言。locale 类别依次为 `LC_ALL`、`LC_MESSAGES`、`LANG`；`C`/`POSIX` 保持英文并忽略 `LANGUAGE`。区域标签会回退到基础语言（如 `en_US` → `en`），词条文件不支持的语言回退英文。默认英文：
+界面文案支持中文与英文，其它语言的翻译欢迎贡献。`P11K_LANG` 优先。否则由平台 locale 列表决定，顺序与 `sys-locale` 一致：`LANGUAGE` 在前，其后是 `LC_ALL`、`LC_MESSAGES`、`LANG`。列表首项是 `C`/`POSIX` 时保持英文。区域标签会回退到基础语言（如 `en_US` → `en`），词条文件不支持的语言回退英文。默认英文：
 
 ```bash
 LANG=zh_CN.UTF-8 p11k --shell zsh   # 中文界面
