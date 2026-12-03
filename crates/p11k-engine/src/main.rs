@@ -1,12 +1,15 @@
 //! p11k engine, rewriting.
 
 use std::io::{Read, Write};
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::io::Errno;
+use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::termios::{OptionalActions, Termios, tcgetattr, tcgetwinsize, tcsetattr};
+use signal_hook::consts::SIGWINCH;
+use signal_hook::low_level::pipe as signal_pipe;
 
 /// The real terminal in raw mode: every byte reaches the engine, and the shell in the pty
 /// handles its own line editing and signals. The original attributes are restored on drop,
@@ -56,6 +59,12 @@ fn main() -> anyhow::Result<()> {
 
     let raw = RawMode::enter(std::io::stdin())?;
 
+    // SIGWINCH wakes the loop through a non-blocking pipe. signal-hook writes one byte from the
+    // handler; the read end is one more poll descriptor.
+    let (resize_read, resize_write) = pipe_with(PipeFlags::NONBLOCK)?;
+    signal_pipe::register(SIGWINCH, resize_write.as_raw_fd())?;
+    let _resize_write = resize_write;
+
     let mut stdin = std::io::stdin();
     let master_fd = master
         .as_raw_fd()
@@ -67,11 +76,12 @@ fn main() -> anyhow::Result<()> {
     let mut stdout = std::io::stdout();
     let mut buf = [0u8; 4096];
     loop {
-        let (stdin_ready, master_ready) = {
+        let (stdin_ready, master_ready, resize_ready) = {
             let stdin_fd = stdin.as_fd();
             let mut fds = [
                 PollFd::new(&stdin_fd, PollFlags::IN),
                 PollFd::new(&master_fd, PollFlags::IN),
+                PollFd::new(&resize_read, PollFlags::IN),
             ];
             match poll(&mut fds, None) {
                 Ok(_) => {}
@@ -81,8 +91,29 @@ fn main() -> anyhow::Result<()> {
             (
                 fds[0].revents().intersects(PollFlags::IN | PollFlags::HUP),
                 fds[1].revents().intersects(PollFlags::IN | PollFlags::HUP),
+                fds[2].revents().intersects(PollFlags::IN),
             )
         };
+
+        if resize_ready {
+            let mut drain = [0u8; 64];
+            loop {
+                match rustix::io::read(&resize_read, &mut drain) {
+                    Ok(0) => break,
+                    Ok(_) => continue,
+                    Err(Errno::AGAIN) => break,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            if let Some((rows, cols)) = tty_size() {
+                master.resize(PtySize {
+                    rows,
+                    cols,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })?;
+            }
+        }
 
         if stdin_ready {
             let n = stdin.read(&mut buf)?;
