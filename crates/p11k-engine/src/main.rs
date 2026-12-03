@@ -56,6 +56,15 @@ impl Drop for RawMode {
 fn main() -> anyhow::Result<()> {
     i18n::init();
     let cli = Cli::parse();
+    if let Some(shell) = cli.shell
+        && !shell::available(shell)
+    {
+        eprintln!(
+            "p11k: {}",
+            i18n::t_args("shell-not-found", &[("shell", shell.name())])
+        );
+        std::process::exit(1);
+    }
     let selection = shell::detect(cli.shell);
     if let shell::Selection::Unsupported { program, requested } = &selection {
         let requested = requested.to_string_lossy();
@@ -224,5 +233,16 @@ fn warn_on_degraded_terminal() {
             "p11k: {}",
             i18n::t_args("engine-terminal-degraded", &[("term", name)])
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn powershell_is_an_alias_for_pwsh() {
+        let cli = Cli::try_parse_from(["p11k", "--shell", "powershell"]).expect("known alias");
+        assert_eq!(cli.shell, Some(shell::Shell::Pwsh));
     }
 }

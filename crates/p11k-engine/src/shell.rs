@@ -16,6 +16,7 @@ pub enum Shell {
     Zsh,
     Bash,
     Fish,
+    #[value(alias = "powershell")]
     Pwsh,
 }
 
@@ -38,6 +39,11 @@ impl Shell {
             _ => None,
         }
     }
+}
+
+/// Whether the executable this shell starts is on PATH.
+pub fn available(shell: Shell) -> bool {
+    usable(Path::new(shell.name()))
 }
 
 /// What the engine starts.
