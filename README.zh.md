@@ -14,6 +14,12 @@ powerlevel10k 在 2024 年进入纯维护模式。它不再新增功能，多数
 
 目前支持 bash、fish、zsh、pwsh。其它 shell 的适配欢迎贡献。
 
+## 分支声明
+
+该分支为重构分支，目的是重构早期过度依赖 vibe coding 导致的结构性问题，在重构完毕后会合并至 main。该分支保持[![Vibe-Scale 1.0(V2|U0|T0): Significant AI, fully reviewed](https://img.shields.io/badge/Vibe--Scale%201.0(V2%7CU0%7CT0)-Significant%20AI%2C%20fully%20reviewed-1f77b4)](https://github.com/vibesdk/vibe-scale/blob/main/scale/vibe-1.md#v2-u0-t0-score-10--significant-ai-fully-reviewed)。
+
+由于我的英语水平问题以及维护难度的考量 我将会定期同步文档而非始终保持中英文文档同步。
+
 ## 快速试用
 
 ```bash
