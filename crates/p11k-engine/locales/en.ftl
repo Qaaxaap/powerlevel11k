@@ -3,3 +3,4 @@ engine-terminal-degraded = terminal type "{ $term }" has no usable terminfo entr
 log-init-failed = cannot open the log: { $error }
 log-invalid-level = unknown log level "{ $level }": using info
 log-write-failed = cannot write the log: { $error }
+shell-unsupported = shell "{ $shell }" is not one of zsh, bash, fish or pwsh: starting { $program } without the p11k prompt

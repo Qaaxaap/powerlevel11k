@@ -1,0 +1,8 @@
+# p11k shell layer: load the user's bashrc, then give the prompt to p11k.
+if [[ -n "${P11K_USER_RC:-}" && -r "$P11K_USER_RC" ]]; then
+  source "$P11K_USER_RC"
+elif [[ -r "$HOME/.bashrc" ]]; then
+  source "$HOME/.bashrc"
+fi
+
+PS1='❯ '
