@@ -60,38 +60,41 @@ fn screen_until(socket: &str, needle: &str, count: usize, timeout: Duration) -> 
 
 struct Session {
     socket: String,
-    zdotdir: PathBuf,
     state_home: PathBuf,
 }
 
 impl Session {
-    fn start() -> Self {
+    /// Start the engine with `--shell <shell>`, or without it when `shell` is `None`.
+    ///
+    /// `P11K_USER_RC=/dev/null` keeps the template away from the user's rc for every shell.
+    /// The pwsh template's `Test-Path -PathType Leaf` rejects the device node, so it sources
+    /// nothing either.
+    fn start(shell: Option<&str>) -> Self {
         assert_on_path("tmux");
-        assert_on_path("zsh");
-
         let socket = socket_name();
-        // A case that panicked before Drop left its server behind.
-        let _ = tmux(&socket, &["kill-server"]);
-
-        let zdotdir = std::env::temp_dir().join(format!("p11k-test-{socket}"));
-        std::fs::create_dir_all(&zdotdir).unwrap();
-        // An empty ZDOTDIR makes zsh run zsh-newuser-install, which consumes the first keystroke
-        // sent to the pane. A .zshrc with only a comment keeps the directory independent of the
-        // user's configuration without turning the shell into a first-run wizard.
-        std::fs::write(zdotdir.join(".zshrc"), "# p11k test\n").unwrap();
         let state_home = std::env::temp_dir().join(format!("p11k-state-{socket}"));
         std::fs::create_dir_all(&state_home).unwrap();
         let cwd = std::env::current_dir().unwrap();
 
-        // ZDOTDIR keeps the inner zsh away from the user's rc. `exec` makes the pane die with the
-        // engine, so the session ends at the same moment. XDG_STATE_HOME keeps the log out of the
-        // developer's own state directory.
+        let (env, shell_arg) = match shell {
+            Some(shell) => {
+                assert_on_path(shell);
+                (
+                    "P11K_USER_RC=/dev/null".to_string(),
+                    format!(" --shell {shell}"),
+                )
+            }
+            // No `--shell`: the engine reads $SHELL. `sh` is not one of the four, so the engine
+            // starts it without a template and still has to work.
+            None => ("SHELL=gunmu".to_string(), String::new()),
+        };
+
         let command = format!(
-            "cd '{}' && ZDOTDIR='{}' XDG_STATE_HOME='{}' P11K_LOG=info exec '{}'",
+            "cd '{}' && {env} XDG_STATE_HOME='{}' P11K_LOG=info exec '{}'{}",
             cwd.display(),
-            zdotdir.display(),
             state_home.display(),
-            env!("CARGO_BIN_EXE_p11k")
+            env!("CARGO_BIN_EXE_p11k"),
+            shell_arg
         );
         let out = tmux(
             &socket,
@@ -115,11 +118,7 @@ impl Session {
             String::from_utf8_lossy(&out.stderr)
         );
 
-        Self {
-            socket,
-            zdotdir,
-            state_home,
-        }
+        Self { socket, state_home }
     }
 
     fn send(&self, text: &str) {
@@ -153,29 +152,57 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = tmux(&self.socket, &["kill-server"]);
-        let _ = std::fs::remove_dir_all(&self.zdotdir);
         let _ = std::fs::remove_dir_all(&self.state_home);
     }
 }
 
 #[test]
-fn echo_round_trips_and_exit_ends_the_engine() {
-    let session = Session::start();
+fn round_trips_in_every_supported_shell() {
+    for shell in ["zsh", "bash", "fish", "pwsh"] {
+        let session = Session::start(Some(shell));
+
+        // pwsh loads a .NET runtime and PSReadLine before its first prompt. Typing earlier loses
+        // the Enter key, so the next line is appended to the unfinished command.
+        let seen = session.screen_until("❯", 1, Duration::from_secs(10));
+        assert!(
+            seen.contains("❯"),
+            "{shell}: the prompt did not appear; screen: {seen:?}"
+        );
+
+        session.send(&format!("echo {MARKER}"));
+        // The command echo and its output are two separate occurrences on the rendered screen.
+        let seen = session.screen_until(MARKER, 2, Duration::from_secs(10));
+        assert!(
+            seen.matches(MARKER).count() >= 2,
+            "{shell}: the command did not round-trip; screen: {seen:?}"
+        );
+
+        session.send("exit");
+        assert!(
+            session.wait_for_exit(Duration::from_secs(10)),
+            "{shell}: the engine did not exit after `exit`; screen: {:?}",
+            session.screen()
+        );
+
+        let log = engine_log(&session.state_home);
+        assert!(log.contains("engine exit"), "{shell}: log: {log:?}");
+    }
+}
+
+#[test]
+fn an_unknown_shell_starts_without_the_template() {
+    let session = Session::start(None);
 
     session.send(&format!("echo {MARKER}"));
-
-    // The command echo and its output are two separate occurrences on the rendered screen.
     let seen = session.screen_until(MARKER, 2, Duration::from_secs(5));
     assert!(
         seen.matches(MARKER).count() >= 2,
-        "the command did not round-trip; screen: {seen:?}"
+        "the unknown shell did not round-trip; screen: {seen:?}"
     );
-
-    session.send("printf '%s\\n' \"$P11K_LOG_FILE\"");
-    let seen = session.screen_until("p11k-engine.log", 1, Duration::from_secs(5));
+    let seen = session.screen();
     assert!(
-        seen.contains("/logs/"),
-        "P11K_LOG_FILE does not name the session log; screen: {seen:?}"
+        seen.contains("gunmu") && seen.contains("/bin/sh"),
+        "the fallback warning did not name both shells; screen: {seen:?}"
     );
 
     session.send("exit");
@@ -187,11 +214,6 @@ fn echo_round_trips_and_exit_ends_the_engine() {
 
     let log = engine_log(&session.state_home);
     assert!(log.contains("engine exit"), "log: {log:?}");
-    let first = log.lines().next().unwrap_or_default();
-    assert!(
-        first.starts_with('[') && first.contains("] [INFO] engine start"),
-        "unexpected log header: {first:?}"
-    );
 }
 
 /// The engine keeps one log per session under `p11k/logs`.

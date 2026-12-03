@@ -214,23 +214,42 @@ mod tests {
                     walk(&path, ids);
                 } else if path.extension().is_some_and(|extension| extension == "rs") {
                     let source = std::fs::read_to_string(&path).expect("read source file");
-                    for line in source.lines() {
-                        // A message id in a comment is documentation, not a call site.
-                        let code = line.split("//").next().unwrap_or("");
-                        for needle in ["t(\"", "t_args(\""] {
-                            for (index, _) in code.match_indices(needle) {
-                                // `.expect("…")` ends with `t("`; only a call at a word boundary counts.
-                                let boundary = index == 0
-                                    || (!code.as_bytes()[index - 1].is_ascii_alphanumeric()
-                                        && code.as_bytes()[index - 1] != b'_');
-                                if !boundary {
-                                    continue;
-                                }
-                                let after = &code[index + needle.len()..];
-                                if let Some(end) = after.find('"') {
-                                    ids.insert(after[..end].to_string());
+                    // Strip line comments but keep the line breaks: a call may put the id on
+                    // the next line.
+                    let code = source
+                        .lines()
+                        .map(|line| line.split("//").next().unwrap_or(""))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    for needle in ["t_args(", "t("] {
+                        let mut rest = code.as_str();
+                        while let Some(index) = rest.find(needle) {
+                            // `.expect("…")` ends with `t("`; only a call at a word boundary counts.
+                            let before = rest.as_bytes().get(index.wrapping_sub(1));
+                            let boundary = index == 0
+                                || before.is_some_and(|byte| {
+                                    !byte.is_ascii_alphanumeric() && *byte != b'_'
+                                });
+                            if boundary {
+                                let after = rest[index + needle.len()..].trim_start();
+                                if let Some(after) = after.strip_prefix('"')
+                                    && let Some(end) = after.find('"')
+                                {
+                                    let id = &after[..end];
+                                    // The scanner also sees the `["t_args(", "t("]` pattern below.
+                                    // A message id is lower-case ASCII, digits and `-`.
+                                    if !id.is_empty()
+                                        && id.bytes().all(|byte| {
+                                            byte.is_ascii_lowercase()
+                                                || byte.is_ascii_digit()
+                                                || byte == b'-'
+                                        })
+                                    {
+                                        ids.insert(id.to_string());
+                                    }
                                 }
                             }
+                            rest = &rest[index + needle.len()..];
                         }
                     }
                 }

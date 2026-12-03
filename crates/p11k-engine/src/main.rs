@@ -2,17 +2,32 @@
 
 mod i18n;
 mod logging;
+mod shell;
 
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 
-use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use clap::Parser;
+use portable_pty::{PtySize, native_pty_system};
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::io::Errno;
 use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::termios::{OptionalActions, Termios, tcgetattr, tcgetwinsize, tcsetattr};
 use signal_hook::consts::SIGWINCH;
 use signal_hook::low_level::pipe as signal_pipe;
+
+/// Command line. clap renders `--help` and `--version`; the engine's own messages are translated.
+#[derive(Parser)]
+#[command(
+    name = "p11k",
+    version,
+    about = "p11k: a prompt engine that draws the header of zsh, bash, fish and pwsh prompts"
+)]
+struct Cli {
+    /// inner shell to proxy
+    #[arg(short = 's', long = "shell", value_enum)]
+    shell: Option<shell::Shell>,
+}
 
 /// The real terminal in raw mode: every byte reaches the engine, and the shell in the pty
 /// handles its own line editing and signals. The original attributes are restored on drop,
@@ -40,6 +55,19 @@ impl Drop for RawMode {
 
 fn main() -> anyhow::Result<()> {
     i18n::init();
+    let cli = Cli::parse();
+    let selection = shell::detect(cli.shell);
+    if let shell::Selection::Unsupported { program, requested } = &selection {
+        let requested = requested.to_string_lossy();
+        let program = program.to_string_lossy();
+        eprintln!(
+            "p11k: {}",
+            i18n::t_args(
+                "shell-unsupported",
+                &[("shell", requested.as_ref()), ("program", program.as_ref())]
+            )
+        );
+    }
     let level: log::LevelFilter = match std::env::var("P11K_LOG") {
         Ok(value) => match value.parse() {
             Ok(level) => level,
@@ -77,12 +105,7 @@ fn main() -> anyhow::Result<()> {
         pixel_height: 0,
     })?;
 
-    let mut cmd = CommandBuilder::new("zsh");
-    if let Some(path) = &log_path {
-        // The inner shell can point a bug report at this session's log without knowing the pid.
-        cmd.env("P11K_LOG_FILE", path);
-    }
-    cmd.cwd(std::env::current_dir()?);
+    let cmd = shell::command(&selection, log_path.as_deref())?;
     let mut child = pair.slave.spawn_command(cmd)?;
     drop(pair.slave);
 

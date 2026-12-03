@@ -1,0 +1,10 @@
+# p11k shell layer: load the user's zshrc, then give the prompt to p11k.
+#
+# The engine sets ZDOTDIR to this directory. $HOME/.zshrc is still the user's file.
+if [[ -n "${P11K_USER_RC:-}" && -r "$P11K_USER_RC" ]]; then
+  source "$P11K_USER_RC"
+elif [[ -r "$HOME/.zshrc" ]]; then
+  source "$HOME/.zshrc"
+fi
+
+PROMPT='❯ '
