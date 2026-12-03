@@ -66,7 +66,7 @@ pane() {
 
     "$TMUX" -L p11k-images kill-server 2>/dev/null || true
     "$TMUX" -L p11k-images -f /dev/null new-session -d -x "$COLS" -y 6 -c "$DEMO_HOME" \
-        "env HOME=$DEMO_HOME P11K_USER_ZSHRC=$rc PATH=$DEMO_HOME/.cargo/bin:/usr/bin:/bin \
+        "env HOME=$DEMO_HOME P11K_USER_RC=$rc PATH=$DEMO_HOME/.cargo/bin:/usr/bin:/bin \
          $P11K --shell $shell --config $args"
 
     # Wait for the prompt to be on screen, then step into the demo repository.

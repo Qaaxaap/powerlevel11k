@@ -29,7 +29,7 @@ devShell 会导出 `LOCALE_ARCHIVE`，其中包含测试所需的 C.UTF-8 与 it
 以开发方式启动引擎：
 
 ```bash
-P11K_USER_ZSHRC=/path/to/your/rc target/debug/p11k --shell <bash/fish/pwsh/zsh>
+P11K_USER_RC=/path/to/your/rc target/debug/p11k --shell <bash/fish/pwsh/zsh>
 target/debug/p11k --shell zsh --config path/to/theme.kdl
 ```
 

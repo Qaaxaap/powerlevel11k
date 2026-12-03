@@ -5,7 +5,7 @@
   "cwd": "$DEMO_HOME",
   "env": {
     "HOME": "$DEMO_HOME",
-    "P11K_USER_ZSHRC": "$DEMO_HOME/.zshrc",
+    "P11K_USER_RC": "$DEMO_HOME/.zshrc",
     "PATH": "$DEMO_HOME/.cargo/bin:/usr/bin:/bin",
     "COLORTERM": "truecolor"
   },

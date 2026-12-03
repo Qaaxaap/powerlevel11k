@@ -32,7 +32,7 @@ The devShell exports `LOCALE_ARCHIVE` so the proxy tests can run under `C.UTF-8`
 To run the engine straight from a build:
 
 ```bash
-P11K_USER_ZSHRC=/path/to/your/rc target/debug/p11k --shell <bash/fish/pwsh/zsh>
+P11K_USER_RC=/path/to/your/rc target/debug/p11k --shell <bash/fish/pwsh/zsh>
 target/debug/p11k --shell zsh --config path/to/theme.kdl
 ```
 
