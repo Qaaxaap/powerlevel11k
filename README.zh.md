@@ -56,7 +56,7 @@ nix run github:Qaaxaap/powerlevel11k -- --shell zsh   # 不安装、不配置
   - 系统：load、ram、swap、battery、disk
   - 环境指示器：virtualenv、pyenv、rvm、nvm
 - **git 状态**：仓库状态在后台线程计算，大仓库也不会阻塞提示符。
-- **主题语言 KDL v2**：`layout` / `segments` / `defaults` / `separators` / `frame` / `vcs-remote-icons` / `mode` / `icon`，语法见 [docs/config-language.zh.md](docs/config-language.zh.md)。视觉不硬编码在引擎里，换配置即换主题。
+- **主题语言 KDL v2**：`layout` / `segments` / `defaults` / `separators` / `frame` / `vcs-remote-icons` / `mode` / `icon`，语法见 [docs/user/config-language.zh.md](docs/user/config-language.zh.md)。视觉不硬编码在引擎里，换配置即换主题。
 - **三套图标**：`nerdfont` / `compatible` / `ascii`，按实际字体选用。locale 非 UTF-8 时自动降级为 `ascii`。顶层 `icon{}` 可按图标名逐档覆盖字符。
 
 ## 引擎原理
@@ -142,7 +142,7 @@ if (-not $env:P11K_ENGINE) { & '/path/to/p11k' --shell pwsh; exit }
 
 ## 主题配置
 
-主题是 KDL v2 文件，语法见 [docs/config-language.zh.md](docs/config-language.zh.md)。
+主题是 KDL v2 文件，语法见 [docs/user/config-language.zh.md](docs/user/config-language.zh.md)。
 
 引擎默认读取 `$XDG_CONFIG_HOME/p11k/p11k.kdl`。该文件不存在时，引擎使用内置的 lean 主题，`p11k configure` 向导会把配置写到那里。`--config <path>` 可指定其它文件，`--preset <name>` 可选用内置主题（lean / classic / rainbow / pure）。
 
