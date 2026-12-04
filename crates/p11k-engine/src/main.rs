@@ -17,6 +17,7 @@ use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::termios::{OptionalActions, Termios, tcgetattr, tcgetwinsize, tcsetattr};
 use signal_hook::consts::SIGWINCH;
 use signal_hook::low_level::pipe as signal_pipe;
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 /// Command line. clap renders `--help` and `--version`; the engine's own messages are translated.
 #[derive(Parser)]
@@ -178,6 +179,7 @@ fn main() -> anyhow::Result<()> {
     let mut stdout = std::io::stdout();
     let mut buf = [0u8; 4096];
     let startup_cwd = std::env::current_dir()?;
+    let mut system = System::new().ok();
     let mut prompt_signal = header::PromptSignal::new();
     loop {
         let (stdin_ready, master_ready, resize_ready) = {
@@ -239,7 +241,19 @@ fn main() -> anyhow::Result<()> {
             stdout.write_all(&forwarded)?;
             if prompt_signal.take_signals() > 0 {
                 let cwd = child_pid
-                    .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/cwd")).ok())
+                    .and_then(|pid| {
+                        let pid = Pid::from_u32(pid);
+                        let system = system.as_mut()?;
+                        system.refresh_processes_specifics(
+                            ProcessesToUpdate::Some(&[pid]),
+                            true,
+                            ProcessRefreshKind::nothing().with_cwd(UpdateKind::Always),
+                        );
+                        system
+                            .process(pid)
+                            .and_then(|process| process.cwd())
+                            .map(Path::to_path_buf)
+                    })
                     .unwrap_or_else(|| startup_cwd.clone());
                 header::paint(&mut stdout, &cwd, terminal_cols)?;
             }

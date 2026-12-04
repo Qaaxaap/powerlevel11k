@@ -111,7 +111,11 @@ impl Session {
                         std::fs::write(&path, content).unwrap();
                         format!("P11K_USER_RC='{}'", path.display())
                     }
-                    None => "P11K_USER_RC=/dev/null".to_string(),
+                    None => {
+                        let path = state_home.join("empty.rc");
+                        std::fs::write(&path, "").unwrap();
+                        format!("P11K_USER_RC='{}'", path.display())
+                    }
                 };
                 (rc, format!(" --shell {shell}"))
             }
@@ -338,7 +342,6 @@ fn the_engine_exports_its_log_path() {
 
 #[test]
 fn the_header_shows_the_cwd_above_the_prompt() {
-    let session = Session::start(Some("zsh"));
     let name = std::env::current_dir()
         .unwrap()
         .file_name()
@@ -346,39 +349,43 @@ fn the_header_shows_the_cwd_above_the_prompt() {
         .to_string_lossy()
         .into_owned();
 
-    let seen = session.screen_until(&name, 1, Duration::from_secs(10));
-    assert!(
-        seen.contains(&name),
-        "the header did not show cwd; screen: {seen:?}"
-    );
-    let seen = session.screen_until("❯", 1, Duration::from_secs(5));
-    let header_line = seen
-        .lines()
-        .position(|line| line.contains(&name))
-        .expect("header line");
-    let prompt_line = seen
-        .lines()
-        .position(|line| line.contains('❯'))
-        .expect("prompt line");
-    assert!(
-        header_line < prompt_line,
-        "the header is not above the prompt; screen: {seen:?}"
-    );
+    for shell in ["zsh", "bash", "fish", "pwsh"] {
+        let session = Session::start(Some(shell));
 
-    session.send("cd /tmp");
-    session.send("echo HEADER-CWD");
-    let seen = session.screen_until("HEADER-CWD", 2, Duration::from_secs(5));
-    assert!(
-        seen.lines().any(|line| line.trim() == "/tmp"),
-        "the header did not follow cd; screen: {seen:?}"
-    );
+        let seen = session.screen_until(&name, 1, Duration::from_secs(10));
+        assert!(
+            seen.contains(&name),
+            "{shell}: the header did not show cwd; screen: {seen:?}"
+        );
+        let seen = session.screen_until("❯", 1, Duration::from_secs(5));
+        let header_line = seen
+            .lines()
+            .position(|line| line.contains(&name))
+            .expect("header line");
+        let prompt_line = seen
+            .lines()
+            .position(|line| line.contains('❯'))
+            .expect("prompt line");
+        assert!(
+            header_line < prompt_line,
+            "{shell}: the header is not above the prompt; screen: {seen:?}"
+        );
 
-    session.send("exit");
-    assert!(
-        session.wait_for_exit(Duration::from_secs(10)),
-        "the engine did not exit; screen: {:?}",
-        session.screen()
-    );
+        session.send("cd /tmp");
+        session.send("echo HEADER-CWD");
+        let seen = session.screen_until("HEADER-CWD", 2, Duration::from_secs(5));
+        assert!(
+            seen.lines().any(|line| line.trim() == "/tmp"),
+            "{shell}: the header did not follow cd; screen: {seen:?}"
+        );
+
+        session.send("exit");
+        assert!(
+            session.wait_for_exit(Duration::from_secs(10)),
+            "{shell}: the engine did not exit; screen: {:?}",
+            session.screen()
+        );
+    }
 }
 
 #[test]

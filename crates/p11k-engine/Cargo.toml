@@ -64,6 +64,7 @@ serde_json = { workspace = true }
 shellexpand = { workspace = true }
 jiff = { workspace = true }
 strip-ansi-escapes = { workspace = true }
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 wait-timeout = { workspace = true }
 walkdir = { workspace = true }
 globset = { workspace = true }
