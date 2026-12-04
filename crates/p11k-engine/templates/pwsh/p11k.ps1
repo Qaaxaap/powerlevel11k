@@ -9,5 +9,6 @@ if (-not $env:P11K_LOGIN) {
 
 function prompt {
     Remove-Item Env:P11K_ENGINE -ErrorAction SilentlyContinue
-    '❯ '
+    [Environment]::CurrentDirectory = $PWD.Path
+    "`n❯ `e]1337;p11k;p`a"
 }

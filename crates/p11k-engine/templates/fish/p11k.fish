@@ -5,5 +5,5 @@ end
 
 function fish_prompt
     set -e P11K_ENGINE
-    printf '❯ '
+    printf '\n❯ \e]1337;p11k;p\a'
 end
