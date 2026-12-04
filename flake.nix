@@ -116,6 +116,9 @@
             # the completion pager. nixpkgs' default `bash` is the non-interactive build (no
             # readline, no `bind`), so the proxy tests would fail on it for the wrong reason.
             bashInteractive
+            # The recursion fallback test checks that an sh ENV file is not inherited; dash
+            # reads ENV on interactive startup.
+            dash
             # The engine proxies fish and pwsh too, and their protocol layers are exercised by
             # tests/proxy.rs: the shells have to come from here rather than from whatever happens
             # to be on a developer's PATH.
