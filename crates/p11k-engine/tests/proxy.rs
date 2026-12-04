@@ -134,7 +134,7 @@ impl Session {
         }
         let login_arg = if login { " --login" } else { "" };
         let command = format!(
-            "cd '{}' && unset ZDOTDIR XDG_CONFIG_HOME && HOME='{}' {env} XDG_STATE_HOME='{}' P11K_LOG=info P11K_LANG=en exec '{}'{}{}",
+            "cd '{}' && unset ZDOTDIR XDG_CONFIG_HOME && HOME='{}' XDG_STATE_HOME='{}' P11K_LOG=info P11K_LANG=en {env} exec '{}'{}{}",
             cwd.display(),
             home.display(),
             state_home.display(),
@@ -233,6 +233,120 @@ fn round_trips_in_every_supported_shell() {
         let log = engine_log(&session.state_home);
         assert!(log.contains("engine exit"), "{shell}: log: {log:?}");
     }
+}
+
+#[test]
+fn a_recursive_launch_reports_and_exits() {
+    let session = Session::start_with_env("P11K_ENGINE=1 SHELL=/bin/sh");
+
+    let seen = session.screen_until("recursive launch detected", 1, Duration::from_secs(10));
+    assert!(
+        seen.contains("recursive launch detected"),
+        "the recursive launch was not reported; screen: {seen:?}"
+    );
+    assert!(
+        seen.contains("shell rc"),
+        "the hint should name the shell rc; screen: {seen:?}"
+    );
+    assert!(
+        !seen.contains("--shell sh"),
+        "the hint must not suggest a --shell value clap rejects; screen: {seen:?}"
+    );
+
+    session.send("exit");
+    assert!(
+        session.wait_for_exit(Duration::from_secs(5)),
+        "the fallback shell did not exit; screen: {:?}",
+        session.screen()
+    );
+}
+
+#[test]
+fn the_engine_clears_the_recursion_marker() {
+    let session = Session::start(Some("zsh"));
+    session.screen_until("❯", 1, Duration::from_secs(10));
+
+    session.send("printf 'MARKER:%s\\n' \"${P11K_ENGINE-unset}\"");
+    let seen = session.screen_until("MARKER:unset", 1, Duration::from_secs(5));
+    assert!(
+        seen.contains("MARKER:unset"),
+        "the prompt hook did not clear P11K_ENGINE; screen: {seen:?}"
+    );
+
+    session.send("exit");
+    assert!(
+        session.wait_for_exit(Duration::from_secs(10)),
+        "the engine did not exit; screen: {:?}",
+        session.screen()
+    );
+}
+
+#[test]
+fn the_engine_exports_its_log_path() {
+    let session = Session::start(Some("zsh"));
+    session.screen_until("❯", 1, Duration::from_secs(10));
+
+    session.send("printf 'PATHMARK:%s\\n' \"$P11K_LOG_FILE\"");
+    let seen = session.screen_until("PATHMARK:/", 1, Duration::from_secs(5));
+    let flat = seen.replace('\n', "");
+    assert!(
+        flat.contains("PATHMARK:/") && flat.contains("p11k/logs/p11k-engine-"),
+        "P11K_LOG_FILE did not point at the session log; screen: {seen:?}"
+    );
+
+    session.send("exit");
+    assert!(
+        session.wait_for_exit(Duration::from_secs(10)),
+        "the engine did not exit; screen: {:?}",
+        session.screen()
+    );
+    let log = engine_log(&session.state_home);
+    assert!(log.contains("engine start"), "log: {log:?}");
+}
+
+#[test]
+fn a_clean_exit_removes_the_run_directory() {
+    let session = Session::start(Some("zsh"));
+    session.screen_until("❯", 1, Duration::from_secs(10));
+
+    session.send("exit");
+    assert!(
+        session.wait_for_exit(Duration::from_secs(10)),
+        "the engine did not exit; screen: {:?}",
+        session.screen()
+    );
+
+    let state = session.state_home.join("p11k");
+    let runs = std::fs::read_dir(&state)
+        .expect("read the state directory")
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("run-"))
+        .count();
+    assert_eq!(runs, 0, "a clean exit left a run directory behind");
+}
+
+#[test]
+fn an_unwritable_state_dir_still_starts_a_shell() {
+    let session = Session::start_with_env("XDG_STATE_HOME=/proc");
+
+    session.send(&format!("echo {MARKER}"));
+    let seen = session.screen_until(MARKER, 2, Duration::from_secs(5));
+    assert!(
+        seen.matches(MARKER).count() >= 2,
+        "the fallback shell did not round-trip; screen: {seen:?}"
+    );
+    assert!(
+        session.screen().contains("without the p11k prompt"),
+        "an unwritable state directory should explain the fallback; screen: {:?}",
+        session.screen()
+    );
+
+    session.send("exit");
+    assert!(
+        session.wait_for_exit(Duration::from_secs(5)),
+        "the engine did not exit; screen: {:?}",
+        session.screen()
+    );
 }
 
 /// A login shell reads the user's .zprofile, .zlogin and .zlogout once, in that order.

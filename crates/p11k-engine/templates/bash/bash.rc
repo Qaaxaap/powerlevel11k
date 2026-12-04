@@ -7,7 +7,7 @@ fi
 
 # Append the prompt hook after the user rc, so user hooks still run and this function writes
 # PS1 last.
-_p11k_prompt() { PS1='❯ '; }
+_p11k_prompt() { PS1='❯ '; unset P11K_ENGINE; }
 if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == "declare -a"* ]]; then
   PROMPT_COMMAND+=(_p11k_prompt)
 else

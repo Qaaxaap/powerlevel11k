@@ -206,6 +206,44 @@ mod tests {
             .collect()
     }
 
+    use syn::visit::Visit;
+
+    #[derive(Default)]
+    struct Calls {
+        ids: std::collections::BTreeSet<String>,
+    }
+
+    impl<'ast> Visit<'ast> for Calls {
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            if let syn::Expr::Path(path) = &*call.func
+                && let Some(segment) = path.path.segments.last()
+                && matches!(segment.ident.to_string().as_str(), "t" | "t_args")
+                && let Some(syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(id),
+                    ..
+                })) = call.args.first()
+            {
+                self.ids.insert(id.value());
+            }
+            syn::visit::visit_expr_call(self, call);
+        }
+
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            use syn::parse::Parser;
+
+            // `t` and `t_args` usually sit inside `eprintln!` or `format!`, and `syn` keeps a
+            // macro body as raw tokens. Parse the tokens as a comma-separated expression list so
+            // the visitor reaches those calls too.
+            let parser = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated;
+            if let Ok(exprs) = parser.parse2(mac.tokens.clone()) {
+                for expr in &exprs {
+                    self.visit_expr(expr);
+                }
+            }
+            syn::visit::visit_macro(self, mac);
+        }
+    }
+
     fn source_message_ids() -> std::collections::BTreeSet<String> {
         fn walk(dir: &std::path::Path, ids: &mut std::collections::BTreeSet<String>) {
             for entry in std::fs::read_dir(dir).expect("read source directory") {
@@ -214,44 +252,11 @@ mod tests {
                     walk(&path, ids);
                 } else if path.extension().is_some_and(|extension| extension == "rs") {
                     let source = std::fs::read_to_string(&path).expect("read source file");
-                    // Strip line comments but keep the line breaks: a call may put the id on
-                    // the next line.
-                    let code = source
-                        .lines()
-                        .map(|line| line.split("//").next().unwrap_or(""))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    for needle in ["t_args(", "t("] {
-                        let mut rest = code.as_str();
-                        while let Some(index) = rest.find(needle) {
-                            // `.expect("…")` ends with `t("`; only a call at a word boundary counts.
-                            let before = rest.as_bytes().get(index.wrapping_sub(1));
-                            let boundary = index == 0
-                                || before.is_some_and(|byte| {
-                                    !byte.is_ascii_alphanumeric() && *byte != b'_'
-                                });
-                            if boundary {
-                                let after = rest[index + needle.len()..].trim_start();
-                                if let Some(after) = after.strip_prefix('"')
-                                    && let Some(end) = after.find('"')
-                                {
-                                    let id = &after[..end];
-                                    // The scanner also sees the `["t_args(", "t("]` pattern below.
-                                    // A message id is lower-case ASCII, digits and `-`.
-                                    if !id.is_empty()
-                                        && id.bytes().all(|byte| {
-                                            byte.is_ascii_lowercase()
-                                                || byte.is_ascii_digit()
-                                                || byte == b'-'
-                                        })
-                                    {
-                                        ids.insert(id.to_string());
-                                    }
-                                }
-                            }
-                            rest = &rest[index + needle.len()..];
-                        }
-                    }
+                    let file = syn::parse_file(&source)
+                        .unwrap_or_else(|error| panic!("parse {}: {error}", path.display()));
+                    let mut calls = Calls::default();
+                    syn::visit::visit_file(&mut calls, &file);
+                    ids.extend(calls.ids);
                 }
             }
         }
@@ -262,5 +267,17 @@ mod tests {
             &mut ids,
         );
         ids
+    }
+
+    #[test]
+    fn the_syn_visitor_collects_message_ids() {
+        let file =
+            syn::parse_file(r#"fn f() { t("x"); eprintln!("{}", t_args("y", &[])); }"#).unwrap();
+        let mut calls = Calls::default();
+        syn::visit::visit_file(&mut calls, &file);
+        assert_eq!(
+            calls.ids,
+            ["x", "y"].into_iter().map(String::from).collect()
+        );
     }
 }

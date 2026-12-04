@@ -7,4 +7,7 @@ if (-not $env:P11K_LOGIN) {
     }
 }
 
-function prompt { '❯ ' }
+function prompt {
+    Remove-Item Env:P11K_ENGINE -ErrorAction SilentlyContinue
+    '❯ '
+}

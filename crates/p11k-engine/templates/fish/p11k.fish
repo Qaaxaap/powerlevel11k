@@ -4,5 +4,6 @@ if test -n "$P11K_USER_RC"; and test -r "$P11K_USER_RC"
 end
 
 function fish_prompt
+    set -e P11K_ENGINE
     printf '❯ '
 end
