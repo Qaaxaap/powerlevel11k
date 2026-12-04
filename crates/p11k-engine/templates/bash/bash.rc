@@ -1,0 +1,16 @@
+# p11k shell layer: load the user's bashrc, then give the prompt to p11k.
+if [[ -n "${P11K_USER_RC:-}" && -r "$P11K_USER_RC" ]]; then
+  source "$P11K_USER_RC"
+elif [[ -r "$HOME/.bashrc" ]]; then
+  source "$HOME/.bashrc"
+fi
+
+# Append the prompt hook after the user rc, so user hooks still run and this function writes
+# PS1 last.
+_p11k_prompt() { PS1='❯ '; }
+if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == "declare -a"* ]]; then
+  PROMPT_COMMAND+=(_p11k_prompt)
+else
+  PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND; }_p11k_prompt"
+fi
+_p11k_prompt
