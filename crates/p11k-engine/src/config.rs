@@ -14,6 +14,7 @@ use serde::Deserialize;
 use serde::de::{self, Visitor};
 
 use crate::i18n;
+use crate::segments::{self, RenderContext, SegmentBehavior};
 
 /// The whole config file.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -118,8 +119,7 @@ pub struct Segment {
     pub style: Style,
     #[serde(default)]
     pub states: BTreeMap<String, State>,
-    #[serde(default)]
-    pub behavior: Behavior,
+    pub behavior: Option<serde_json::Value>,
     #[serde(default)]
     pub parts: Parts,
 }
@@ -138,43 +138,6 @@ pub struct Parts {
     pub left: Option<String>,
     pub middle: Option<String>,
     pub right: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Behavior {
-    pub shorten_strategy: Option<ShortenStrategy>,
-    pub shorten_dir_length: Option<u8>,
-    pub shorten_delimiter: Option<String>,
-    pub shorten_folder_marker: Option<String>,
-    pub home_abbreviation: Option<String>,
-    pub path_separator_foreground: Option<Color>,
-    pub path_absolute: Option<bool>,
-    pub omit_first_character: Option<bool>,
-    pub path_highlight_foreground: Option<Color>,
-    pub path_highlight_bold: Option<bool>,
-    pub hyperlink: Option<bool>,
-    pub show_writable: Option<ShowWritable>,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ShortenStrategy {
-    TruncateToUnique,
-    TruncateMiddle,
-    TruncateFromRight,
-    TruncateToLast,
-    TruncateToFirstAndLast,
-    TruncateAbsolute,
-    TruncateAbsoluteChars,
-    TruncateWithFolderMarker,
-}
-
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-#[serde(untagged)]
-pub enum ShowWritable {
-    Bool(bool),
-    Version(String),
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -370,7 +333,7 @@ impl JsonSchema for Color {
 }
 
 impl Config {
-    pub fn load(explicit: Option<&Path>) -> Result<Option<Self>> {
+    pub fn load(explicit: Option<&Path>) -> Result<Option<CompiledConfig>> {
         let path = match explicit {
             Some(path) => path.to_path_buf(),
             None => {
@@ -398,6 +361,12 @@ impl Config {
                 &[("error", &error.to_string())]
             ))
         })?;
+        let config = config.compile().map_err(|error| {
+            anyhow::anyhow!(i18n::t_args(
+                "config-invalid",
+                &[("error", &format!("{}: {error}", path.display()))]
+            ))
+        })?;
         Ok(Some(config))
     }
 
@@ -419,94 +388,94 @@ impl Config {
         {
             bail!("{}", i18n::t("config-transient-invalid"));
         }
-        if let Some(ShowWritable::Version(value)) = self
-            .segments
-            .get("dir")
-            .and_then(|segment| segment.behavior.show_writable.as_ref())
-            && !matches!(value.as_str(), "v2" | "v3")
-        {
-            bail!("{}", i18n::t("config-dir-show-writable-invalid"));
-        }
-        if let Some(length) = self
-            .segments
-            .get("dir")
-            .and_then(|segment| segment.behavior.shorten_dir_length)
-            && !(1..=20).contains(&length)
-        {
-            bail!("{}", i18n::t("config-dir-shorten-length-invalid"));
-        }
-        for name in self.segments.keys() {
-            if !matches!(name.as_str(), "dir" | "text") {
-                bail!(
-                    "{}",
-                    i18n::t_args("config-unknown-segment", &[("segment", name)])
-                );
-            }
-        }
-        for line in &self.layout.left {
-            for item in line {
-                if let LineItem::Segment(name) = item
-                    && !matches!(name.as_str(), "dir" | "text")
-                {
-                    bail!(
-                        "{}",
-                        i18n::t_args("config-unknown-segment", &[("segment", name)])
-                    );
-                }
-                if let LineItem::Instance(instance) = item
-                    && !matches!(instance.segment.as_str(), "dir" | "text")
-                {
-                    bail!(
-                        "{}",
-                        i18n::t_args("config-unknown-segment", &[("segment", &instance.segment)])
-                    );
-                }
-            }
-        }
-        for line in &self.layout.right {
-            for item in line {
-                if let LineItem::Segment(name) = item
-                    && !matches!(name.as_str(), "dir" | "text")
-                {
-                    bail!(
-                        "{}",
-                        i18n::t_args("config-unknown-segment", &[("segment", name)])
-                    );
-                }
-                if let LineItem::Instance(instance) = item
-                    && !matches!(instance.segment.as_str(), "dir" | "text")
-                {
-                    bail!(
-                        "{}",
-                        i18n::t_args("config-unknown-segment", &[("segment", &instance.segment)])
-                    );
-                }
-            }
-        }
         Ok(())
     }
 
+    pub fn compile(self) -> Result<CompiledConfig> {
+        let registry = segments::registry();
+        let mut compiled = BTreeMap::new();
+        for (name, segment) in &self.segments {
+            compiled.insert(
+                name.clone(),
+                compile_segment(name, segment.behavior.as_ref(), registry)?,
+            );
+        }
+        for line in self.layout.left.iter().chain(self.layout.right.iter()) {
+            for item in line {
+                let name = match item {
+                    LineItem::Segment(name) => Some(name.as_str()),
+                    LineItem::Instance(instance) => Some(instance.segment.as_str()),
+                    LineItem::Text(_) => None,
+                };
+                if let Some(name) = name {
+                    if name == "text" {
+                        bail!("{}", i18n::t("config-text-layout-invalid"));
+                    }
+                    if !compiled.contains_key(name) {
+                        compiled.insert(name.to_string(), compile_segment(name, None, registry)?);
+                    }
+                }
+            }
+        }
+        Ok(CompiledConfig {
+            layout: self.layout,
+            segments: compiled,
+        })
+    }
+}
+
+pub struct CompiledConfig {
+    layout: Layout,
+    segments: BTreeMap<String, Box<dyn SegmentBehavior>>,
+}
+
+impl CompiledConfig {
     /// The first header row, until the renderer takes over.
     pub fn header_line(&self, cwd: &Path) -> Option<String> {
         let line = self.layout.left.first()?;
+        let context = RenderContext { cwd };
         let mut text = String::new();
         for item in line {
             match item {
-                LineItem::Segment(name) if name == "dir" => {
-                    text.push_str(&cwd.display().to_string());
-                }
-                LineItem::Instance(instance) if instance.segment == "dir" => {
-                    text.push_str(&cwd.display().to_string());
-                }
                 LineItem::Text(item) => text.push_str(&item.text),
-                LineItem::Segment(_) | LineItem::Instance(_) => {}
+                LineItem::Segment(name) => self.append_segment(name, &context, &mut text),
+                LineItem::Instance(instance) => {
+                    self.append_segment(&instance.segment, &context, &mut text);
+                }
             }
         }
         (!text.is_empty()).then_some(text)
     }
+
+    fn append_segment(&self, name: &str, context: &RenderContext, text: &mut String) {
+        if let Some(behavior) = self.segments.get(name)
+            && let Some(output) = behavior.render(context)
+        {
+            text.push_str(&output.content);
+        }
+    }
 }
 
-pub fn load(explicit: Option<&Path>) -> Result<Option<Config>> {
+fn compile_segment(
+    name: &str,
+    behavior: Option<&serde_json::Value>,
+    registry: &BTreeMap<&'static str, &'static dyn segments::Segment>,
+) -> Result<Box<dyn SegmentBehavior>> {
+    let Some(segment) = registry.get(name) else {
+        bail!(
+            "{}",
+            i18n::t_args("config-unknown-segment", &[("segment", name)])
+        );
+    };
+    segment.parse_behavior(behavior).map_err(|error| {
+        anyhow::anyhow!(i18n::t_args(
+            "config-behavior-invalid",
+            &[("segment", name), ("error", &error.to_string())]
+        ))
+    })
+}
+
+pub fn load(explicit: Option<&Path>) -> Result<Option<CompiledConfig>> {
     Config::load(explicit)
 }
 
@@ -528,6 +497,10 @@ mod tests {
 
     fn parse_ok(text: &str) -> Config {
         parse(text).expect("valid config")
+    }
+
+    fn compile_ok(text: &str) -> CompiledConfig {
+        parse_ok(text).compile().expect("valid config")
     }
 
     #[test]
@@ -562,7 +535,7 @@ mod tests {
 
     #[test]
     fn rejects_unknown_segments() {
-        let error = parse(
+        let error = parse_ok(
             r#"
                 version = 1
                 [layout]
@@ -570,13 +543,73 @@ mod tests {
                 right = []
             "#,
         )
-        .unwrap_err();
+        .compile()
+        .err()
+        .expect("unknown segment");
         assert!(error.to_string().contains("unknown segment"));
     }
 
     #[test]
+    fn rejects_unknown_behavior() {
+        let error = parse_ok(
+            r#"
+                version = 1
+                [layout]
+                left = [["dir"]]
+                right = []
+
+                [segments.dir.behavior]
+                wat = true
+            "#,
+        )
+        .compile()
+        .err()
+        .expect("unknown behavior");
+        assert!(error.to_string().contains("unknown field"));
+        assert!(
+            error.to_string().contains("dir"),
+            "the error should name the segment: {error}"
+        );
+    }
+
+    #[test]
+    fn rejects_text_as_a_segment_reference() {
+        let error = parse_ok(
+            r#"
+                version = 1
+                [layout]
+                left = [["text"]]
+                right = []
+            "#,
+        )
+        .compile()
+        .err()
+        .expect("text layout reference");
+        assert!(error.to_string().contains("layout item"));
+    }
+
+    #[test]
+    fn rejects_a_text_behavior_table() {
+        let error = parse_ok(
+            r#"
+                version = 1
+                [layout]
+                left = [["dir"]]
+                right = []
+
+                [segments.text.behavior]
+                wat = true
+            "#,
+        )
+        .compile()
+        .err()
+        .expect("text behavior");
+        assert!(error.to_string().contains("text"));
+    }
+
+    #[test]
     fn renders_dir_and_text() {
-        let config = parse_ok(
+        let config = compile_ok(
             r#"
                 version = 1
                 [layout]

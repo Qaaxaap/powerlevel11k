@@ -1,11 +1,14 @@
 engine-not-a-terminal = stdout is not a terminal: p11k must run inside one
 engine-terminal-degraded = terminal type "{ $term }" has no usable terminfo entry: the prompt may not redraw correctly
-config-color-expected = expected an ANSI index, #rrggbb, default, or a color name
+config-behavior-invalid = invalid behavior for segment "{ $segment }": { $error }
+config-color-expected = an ANSI index, #rrggbb, default, or a color name
 config-dir-shorten-length-invalid = dir.shorten-dir-length must be between 1 and 20
 config-dir-show-writable-invalid = dir.show-writable must be true, false, "v2" or "v3"
 config-invalid = invalid config: { $error }
 config-read-failed = cannot read { $path }: { $error }
 config-right-indent-too-large = right-indent is too large
+config-text-behavior-invalid = the text segment has no behavior table
+config-text-layout-invalid = "text" is a layout item, not a segment reference
 config-transient-invalid = transient must be true, false or "same-dir"
 config-unknown-segment = unknown segment "{ $segment }"
 config-version-unsupported = unsupported config version { $version }
