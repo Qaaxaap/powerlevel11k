@@ -1,5 +1,6 @@
 //! p11k engine, rewriting.
 
+mod config;
 mod header;
 mod i18n;
 mod logging;
@@ -34,6 +35,10 @@ struct Cli {
     /// start the inner shell as a login shell
     #[arg(short = 'l', long = "login")]
     login: bool,
+
+    /// theme file
+    #[arg(short = 'c', long = "config", value_name = "PATH")]
+    config: Option<PathBuf>,
 }
 
 /// The real terminal in raw mode: every byte reaches the engine, and the shell in the pty
@@ -77,6 +82,7 @@ fn main() -> anyhow::Result<()> {
         );
         std::process::exit(1);
     }
+    let config = config::load(cli.config.as_deref())?;
     let selection = shell::detect(cli.shell);
     if let shell::Selection::Unsupported {
         program,
@@ -239,7 +245,9 @@ fn main() -> anyhow::Result<()> {
             }
             let forwarded = prompt_signal.push(&buf[..n]);
             stdout.write_all(&forwarded)?;
-            if prompt_signal.take_signals() > 0 {
+            if prompt_signal.take_signals() > 0
+                && let Some(config) = &config
+            {
                 let cwd = child_pid
                     .and_then(|pid| {
                         let pid = Pid::from_u32(pid);
@@ -255,7 +263,9 @@ fn main() -> anyhow::Result<()> {
                             .map(Path::to_path_buf)
                     })
                     .unwrap_or_else(|| startup_cwd.clone());
-                header::paint(&mut stdout, &cwd, terminal_cols)?;
+                if let Some(line) = config.header_line(&cwd) {
+                    header::paint(&mut stdout, &line, terminal_cols)?;
+                }
             }
             stdout.flush()?;
         }

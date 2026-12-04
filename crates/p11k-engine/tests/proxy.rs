@@ -74,6 +74,16 @@ impl Session {
         Self::spawn(shell, None, env, false, &[])
     }
 
+    fn start_with_config(shell: &str, config: &str) -> Self {
+        Self::spawn(
+            Some(shell),
+            None,
+            None,
+            false,
+            &[(".config/p11k/config.toml", config)],
+        )
+    }
+
     /// Start without `--shell` and with a caller-supplied environment assignment.
     fn start_with_env(env: &str) -> Self {
         Self::spawn(None, None, Some(env), false, &[])
@@ -342,6 +352,14 @@ fn the_engine_exports_its_log_path() {
 
 #[test]
 fn the_header_shows_the_cwd_above_the_prompt() {
+    const CONFIG: &str = r#"
+version = 1
+
+[layout]
+left = [["dir"]]
+right = []
+"#;
+
     let name = std::env::current_dir()
         .unwrap()
         .file_name()
@@ -350,7 +368,7 @@ fn the_header_shows_the_cwd_above_the_prompt() {
         .into_owned();
 
     for shell in ["zsh", "bash", "fish", "pwsh"] {
-        let session = Session::start(Some(shell));
+        let session = Session::start_with_config(shell, CONFIG);
 
         let seen = session.screen_until(&name, 1, Duration::from_secs(10));
         assert!(
@@ -386,6 +404,30 @@ fn the_header_shows_the_cwd_above_the_prompt() {
             session.screen()
         );
     }
+}
+
+#[test]
+fn no_config_means_no_header() {
+    let name = std::env::current_dir()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+
+    let session = Session::start(Some("zsh"));
+    let seen = session.screen_until("❯", 1, Duration::from_secs(10));
+    assert!(
+        !seen.contains(&name),
+        "a header was drawn without a config; screen: {seen:?}"
+    );
+
+    session.send("exit");
+    assert!(
+        session.wait_for_exit(Duration::from_secs(10)),
+        "the engine did not exit; screen: {:?}",
+        session.screen()
+    );
 }
 
 #[test]

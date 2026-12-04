@@ -44,7 +44,6 @@ dirs = "6"
 fluent-templates = { workspace = true }
 fluent-bundle = { workspace = true }
 fluent-langneg = "0.13"
-kdl = "6.5.0"
 log = "0.4"
 log4rs = { version = "1", default-features = false, features = [
   "compound_policy",
@@ -58,6 +57,10 @@ portable-pty = { workspace = true }
 rustix = { version = "1", features = ["event", "pipe", "process", "termios"] }
 signal-hook = "0.3"
 sys-locale = "0.3"
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_path_to_error = "0.1"
+toml = "1"
 unicode-width = { workspace = true }
 percent-encoding = { workspace = true }
 serde_json = { workspace = true }
