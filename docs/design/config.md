@@ -17,7 +17,7 @@ version = 1
 icon-mode = "nerdfont"
 ```
 
-`version` is required and must be `1`. `icon-mode` is `nerdfont`, `compatible` or `ascii`; the default follows the locale.
+`version` is required and must be `1`. `icon-mode` is `nerdfont`, `compatible` or `ascii`. The field is optional; the default follows the locale when the icon renderer lands.
 
 The recognized tables are `defaults`, `layout`, `segments`, `separators`, `frame`, `icons`, `dir-classes` and `vcs-remote-icons`. Unknown keys and unknown top-level tables are errors.
 
@@ -59,16 +59,18 @@ A segment with no `bg` and no `defaults.bg` is transparent.
 ```toml
 [layout]
 left = [
-  ["dir", "vcs"],
-  ["status", "time"],
+  ["dir"],
+  [{ text = "  " }],
 ]
-right = [["context"]]
+right = []
 
 prompt-add-newline = 0
 transient = false
 show-ruler = false
 right-indent = 1
 ```
+
+`vcs`, `status`, `time`, `context` and the rest of the segment catalogue are the target model. The current engine accepts `dir` and `text`; any other segment name is rejected until its renderer lands.
 
 `left` and `right` are arrays of lines. A line is an array of items. An item is one of:
 
@@ -141,7 +143,7 @@ fg = 8
 
 Inline fields win over `[segments.text]`, which wins over `[defaults]`. `[segments.text]` is a fallback, not a shared style: an inline `fg` on one item does not affect the next item.
 
-Text expands `$VAR` and `${VAR}`; `$$` is a literal `$`. An unset variable expands to an empty string.
+Text expands `$VAR` and `${VAR}`; `$$` is a literal `$`. An unset variable expands to an empty string. The first header slice renders text literally; expansion belongs to the renderer work.
 
 ## Separators
 
@@ -230,14 +232,14 @@ gitlab = ""
 ## Validation
 
 - `version` is required and must be `1`.
-- Unknown keys, unknown segment names, unknown icon names and unknown behavior keys are errors.
+- Unknown keys, unknown segment names and unknown behavior keys are errors. Icon names will be validated when the icon renderer lands.
 - A color outside the accepted forms is an error.
 - `layout.left` and `layout.right` must exist; either may be empty.
-- `prompt-add-newline` is a non-negative integer; `right-indent` is a non-negative integer.
+- `prompt-add-newline` is a non-negative integer; `right-indent` is an integer from 0 to 65535.
 - `transient` is a boolean or `"same-dir"`.
 - A layout text item accepts only `text`, `fg`, `bg` and `bold`; any other key is an error.
 - A segment name in a layout line must be one the engine implements; unknown names are errors. A missing `[segments]` definition uses engine defaults.
-- An explicit `-c` file that is missing, unreadable or invalid is an error. A missing default file is not an error; it disables the header.
+- An explicit `-c` file that is missing, unreadable or invalid is an error. A default file that exists but cannot be read or parsed is also an error. A missing default file is not an error; it disables the header.
 
 ## Crates
 
@@ -249,7 +251,15 @@ gitlab = ""
 | JSON Schema | `schemars` |
 | Later config writer | `toml_edit` |
 
-No hand-written TOML parser. The schema is generated from the Rust types and checked into the repository so editors can validate the file.
+No hand-written TOML parser. The Rust types derive `JsonSchema`; generating and checking in the schema file is still to do.
+
+## Implementation status
+
+- File discovery, parsing and validation are implemented.
+- The header renders the first `layout.left` line and only the `dir` and `text` items.
+- Text styles are parsed but not painted yet; text is rendered literally.
+- Styles, right column, separators, frame, icons, dir classes and VCS remote icons are parsed but not rendered yet.
+- The schema file and a `just` recipe for it are still to do.
 
 ## Not in scope
 

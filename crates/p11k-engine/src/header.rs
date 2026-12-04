@@ -4,8 +4,6 @@
 //! strips the signal from the byte stream and paints the header over the blank row.
 
 use std::io::Write;
-use std::path::Path;
-
 use unicode_width::UnicodeWidthChar;
 
 /// `ESC ] 1337 ; p11k ; p BEL`. The terminal ignores the unknown OSC; the engine uses it.
@@ -56,8 +54,8 @@ impl PromptSignal {
 }
 
 /// Paint one cwd row above the cursor, then restore the cursor to the prompt.
-pub fn paint(stdout: &mut impl Write, cwd: &Path, cols: u16) -> std::io::Result<()> {
-    let text = cwd.to_string_lossy().replace(['\n', '\r', '\x1b'], "?");
+pub fn paint(stdout: &mut impl Write, text: &str, cols: u16) -> std::io::Result<()> {
+    let text = text.replace(['\n', '\r', '\x1b'], "?");
     let text = truncate(&text, cols.saturating_sub(1) as usize);
     write!(stdout, "\x1b7\x1b[1A\x1b[2K{text}\x1b8")
 }
