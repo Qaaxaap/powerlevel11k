@@ -130,7 +130,11 @@ fn is_executable(path: &Path) -> bool {
 }
 
 /// Build the command that starts the selected shell.
-pub fn command(selection: &Selection, log_path: Option<&Path>) -> anyhow::Result<CommandBuilder> {
+pub fn command(
+    selection: &Selection,
+    log_path: Option<&Path>,
+    login: bool,
+) -> anyhow::Result<CommandBuilder> {
     let mut cmd = match selection {
         Selection::Supported { shell, program } => {
             let dir = session_dir()?;
@@ -139,21 +143,54 @@ pub fn command(selection: &Selection, log_path: Option<&Path>) -> anyhow::Result
             match shell {
                 // zsh reads $ZDOTDIR/.zshrc; the template is that file.
                 Shell::Zsh => {
+                    let user_zdotdir = std::env::var_os("ZDOTDIR")
+                        .filter(|value| !value.is_empty())
+                        .map(PathBuf::from)
+                        .or_else(dirs::home_dir);
+                    if let Some(path) = user_zdotdir {
+                        cmd.env("P11K_ZDOTDIR", path);
+                    }
                     cmd.env("ZDOTDIR", &dir);
+                    if login {
+                        cmd.arg("-l");
+                    }
                 }
                 // Only an interactive bash reads --rcfile.
                 Shell::Bash => {
-                    cmd.arg("--rcfile");
-                    cmd.arg(dir.join("bash.rc"));
+                    if login {
+                        cmd.arg("-l");
+                        // A login bash does not read --rcfile. The user's .bash_profile sources
+                        // this file through P11K_RC.
+                        cmd.env("P11K_RC", dir.join("bash.login.rc"));
+                    } else {
+                        cmd.arg("--rcfile");
+                        cmd.arg(dir.join("bash.rc"));
+                    }
                 }
-                // fish reads $XDG_CONFIG_HOME/fish/config.fish.
+                // fish runs --init-command after the user's config, so the prompt wins without
+                // redirecting XDG_CONFIG_HOME for the whole session.
                 Shell::Fish => {
-                    cmd.env("XDG_CONFIG_HOME", &dir);
+                    if login {
+                        cmd.arg("-l");
+                    }
+                    cmd.arg("--init-command");
+                    cmd.arg(format!(
+                        "source '{}'",
+                        dir.join("fish").join("p11k.fish").display()
+                    ));
                 }
                 // pwsh has no rcfile: -NoProfile drops the default profile and -Command runs the
                 // template before the interactive session starts.
                 Shell::Pwsh => {
-                    cmd.arg("-NoProfile");
+                    if login {
+                        // -Login has to be the first argument. It runs /etc/profile and
+                        // ~/.profile; a login pwsh also loads its PowerShell profile, so the
+                        // template must not source it again.
+                        cmd.arg("-Login");
+                        cmd.env("P11K_LOGIN", "1");
+                    } else {
+                        cmd.arg("-NoProfile");
+                    }
                     cmd.arg("-NoLogo");
                     cmd.arg("-NoExit");
                     cmd.arg("-Command");
@@ -185,13 +222,31 @@ fn session_dir() -> anyhow::Result<PathBuf> {
 }
 
 fn install_templates(dir: &Path) -> std::io::Result<()> {
-    std::fs::write(dir.join(".zshrc"), include_str!("../templates/zsh.rc"))?;
-    std::fs::write(dir.join("bash.rc"), include_str!("../templates/bash.rc"))?;
+    std::fs::write(
+        dir.join(".zshenv"),
+        include_str!("../templates/zsh/.zshenv"),
+    )?;
+    std::fs::write(
+        dir.join(".zprofile"),
+        include_str!("../templates/zsh/.zprofile"),
+    )?;
+    std::fs::write(dir.join(".zshrc"), include_str!("../templates/zsh/.zshrc"))?;
+    std::fs::write(
+        dir.join("bash.rc"),
+        include_str!("../templates/bash/bash.rc"),
+    )?;
+    std::fs::write(
+        dir.join("bash.login.rc"),
+        include_str!("../templates/bash/login.rc"),
+    )?;
     std::fs::create_dir_all(dir.join("fish"))?;
     std::fs::write(
-        dir.join("fish").join("config.fish"),
-        include_str!("../templates/fish/config.fish"),
+        dir.join("fish").join("p11k.fish"),
+        include_str!("../templates/fish/p11k.fish"),
     )?;
-    std::fs::write(dir.join("pwsh.ps1"), include_str!("../templates/pwsh.ps1"))?;
+    std::fs::write(
+        dir.join("pwsh.ps1"),
+        include_str!("../templates/pwsh/p11k.ps1"),
+    )?;
     Ok(())
 }

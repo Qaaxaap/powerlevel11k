@@ -27,6 +27,10 @@ struct Cli {
     /// inner shell to proxy
     #[arg(short = 's', long = "shell", value_enum)]
     shell: Option<shell::Shell>,
+
+    /// start the inner shell as a login shell
+    #[arg(short = 'l', long = "login")]
+    login: bool,
 }
 
 /// The real terminal in raw mode: every byte reaches the engine, and the shell in the pty
@@ -128,7 +132,7 @@ fn main() -> anyhow::Result<()> {
         pixel_height: 0,
     })?;
 
-    let cmd = shell::command(&selection, log_path.as_deref())?;
+    let cmd = shell::command(&selection, log_path.as_deref(), cli.login)?;
     let mut child = pair.slave.spawn_command(cmd)?;
     drop(pair.slave);
 

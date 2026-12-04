@@ -71,20 +71,31 @@ impl Session {
     /// nothing either.
     fn start(shell: Option<&str>) -> Self {
         let env = shell.is_none().then_some("SHELL=gunmu");
-        Self::spawn(shell, None, env)
+        Self::spawn(shell, None, env, false, &[])
     }
 
     /// Start without `--shell` and with a caller-supplied environment assignment.
     fn start_with_env(env: &str) -> Self {
-        Self::spawn(None, None, Some(env))
+        Self::spawn(None, None, Some(env), false, &[])
     }
 
     /// Start with `P11K_USER_RC` pointing at `rc` instead of `/dev/null`.
     fn start_with_rc(shell: Option<&str>, rc: Option<&str>) -> Self {
-        Self::spawn(shell, rc, None)
+        Self::spawn(shell, rc, None, false, &[])
     }
 
-    fn spawn(shell: Option<&str>, rc: Option<&str>, env_override: Option<&str>) -> Self {
+    /// Start a login shell with files written into an isolated HOME.
+    fn start_login(shell: &str, files: &[(&str, &str)]) -> Self {
+        Self::spawn(Some(shell), None, None, true, files)
+    }
+
+    fn spawn(
+        shell: Option<&str>,
+        rc: Option<&str>,
+        env_override: Option<&str>,
+        login: bool,
+        home_files: &[(&str, &str)],
+    ) -> Self {
         assert_on_path("tmux");
         let socket = socket_name();
         let state_home = std::env::temp_dir().join(format!("p11k-state-{socket}"));
@@ -112,12 +123,24 @@ impl Session {
             ),
         };
 
+        let home = state_home.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        for (name, content) in home_files {
+            let path = home.join(name);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(path, content).unwrap();
+        }
+        let login_arg = if login { " --login" } else { "" };
         let command = format!(
-            "cd '{}' && {env} XDG_STATE_HOME='{}' P11K_LOG=info P11K_LANG=en exec '{}'{}",
+            "cd '{}' && HOME='{}' {env} XDG_STATE_HOME='{}' P11K_LOG=info P11K_LANG=en exec '{}'{}{}",
             cwd.display(),
+            home.display(),
             state_home.display(),
             env!("CARGO_BIN_EXE_p11k"),
-            shell_arg
+            shell_arg,
+            login_arg
         );
         let out = tmux(
             &socket,
@@ -210,6 +233,138 @@ fn round_trips_in_every_supported_shell() {
         let log = engine_log(&session.state_home);
         assert!(log.contains("engine exit"), "{shell}: log: {log:?}");
     }
+}
+
+/// A login shell reads the user's .zprofile, .zlogin and .zlogout once, in that order.
+#[test]
+fn login_shell_reads_profile_login_and_logout() {
+    let session = Session::start_login(
+        "zsh",
+        &[
+            (".zprofile", "echo profile >> \"$HOME/p11k-log\"\n"),
+            (".zlogin", "echo login >> \"$HOME/p11k-log\"\n"),
+            (".zlogout", "echo logout >> \"$HOME/p11k-log\"\n"),
+        ],
+    );
+
+    let seen = session.screen_until("❯", 1, Duration::from_secs(10));
+    assert!(
+        seen.contains("❯"),
+        "the login shell did not prompt; screen: {seen:?}"
+    );
+
+    session.send("exit");
+    assert!(
+        session.wait_for_exit(Duration::from_secs(10)),
+        "the engine did not exit; screen: {:?}",
+        session.screen()
+    );
+
+    let log = std::fs::read_to_string(session.state_home.join("home/p11k-log"))
+        .expect("the login files wrote the marker");
+    assert_eq!(
+        log.lines().collect::<Vec<_>>(),
+        ["profile", "login", "logout"],
+        "unexpected login file order"
+    );
+}
+
+/// A login bash reads .bash_profile and .bash_logout. The profile sources the engine rc through
+/// P11K_RC, because bash does not read --rcfile in login mode.
+#[test]
+fn login_bash_loads_the_engine_rc_from_the_profile() {
+    let session = Session::start_login(
+        "bash",
+        &[
+            (
+                ".bash_profile",
+                "echo profile >> \"$HOME/p11k-log\"\n[[ -r \"${P11K_RC:-}\" ]] && source \"$P11K_RC\"\n",
+            ),
+            (".bash_logout", "echo logout >> \"$HOME/p11k-log\"\n"),
+        ],
+    );
+
+    let seen = session.screen_until("❯", 1, Duration::from_secs(10));
+    assert!(
+        seen.contains("❯"),
+        "the login bash did not load the engine prompt; screen: {seen:?}"
+    );
+
+    session.send("exit");
+    assert!(
+        session.wait_for_exit(Duration::from_secs(10)),
+        "the engine did not exit; screen: {:?}",
+        session.screen()
+    );
+
+    let log = std::fs::read_to_string(session.state_home.join("home/p11k-log"))
+        .expect("the login files wrote the marker");
+    assert_eq!(
+        log.lines().collect::<Vec<_>>(),
+        ["profile", "logout"],
+        "unexpected bash login file order"
+    );
+}
+
+/// A login pwsh runs /etc/profile and ~/.profile through /bin/sh, then the template sets prompt.
+#[test]
+fn login_pwsh_runs_the_unix_profile() {
+    let session = Session::start_login(
+        "pwsh",
+        &[(".profile", "echo profile >> \"$HOME/p11k-log\"\n")],
+    );
+
+    let seen = session.screen_until("❯", 1, Duration::from_secs(10));
+    assert!(
+        seen.contains("❯"),
+        "the login pwsh did not load the engine prompt; screen: {seen:?}"
+    );
+
+    session.send("exit");
+    assert!(
+        session.wait_for_exit(Duration::from_secs(10)),
+        "the engine did not exit; screen: {:?}",
+        session.screen()
+    );
+
+    let log = std::fs::read_to_string(session.state_home.join("home/p11k-log"))
+        .expect("the unix profile wrote the marker");
+    assert!(
+        log.contains("profile"),
+        "unexpected pwsh login log: {log:?}"
+    );
+}
+
+/// fish loads the user config in login mode, then --init-command installs the engine prompt.
+#[test]
+fn login_fish_loads_the_user_config_and_the_prompt() {
+    let session = Session::start_login(
+        "fish",
+        &[(
+            ".config/fish/config.fish",
+            "echo fish-login >> \"$HOME/p11k-log\"\n",
+        )],
+    );
+
+    let seen = session.screen_until("❯", 1, Duration::from_secs(10));
+    assert!(
+        seen.contains("❯"),
+        "the login fish did not load the engine prompt; screen: {seen:?}"
+    );
+
+    session.send("exit");
+    assert!(
+        session.wait_for_exit(Duration::from_secs(10)),
+        "the engine did not exit; screen: {:?}",
+        session.screen()
+    );
+
+    let log = std::fs::read_to_string(session.state_home.join("home/p11k-log"))
+        .expect("the fish config wrote the marker");
+    assert!(
+        log.contains("fish-login"),
+        "unexpected fish login log: {log:?}"
+    );
 }
 
 #[test]

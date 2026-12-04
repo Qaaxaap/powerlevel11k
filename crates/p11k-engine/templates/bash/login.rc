@@ -1,0 +1,11 @@
+# p11k login layer: sourced from the user's .bash_profile through $P11K_RC.
+#
+# A login bash does not read --rcfile; the user profile loads this file instead. The user's
+# .bash_profile already loads .bashrc, so this file only installs the prompt hook.
+_p11k_prompt() { PS1='❯ '; }
+if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == "declare -a"* ]]; then
+  PROMPT_COMMAND+=(_p11k_prompt)
+else
+  PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND; }_p11k_prompt"
+fi
+_p11k_prompt
