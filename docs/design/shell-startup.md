@@ -84,7 +84,7 @@ Login: `pwsh -Login` has to be the first argument. On Linux it runs `/etc/profil
 - bash login needs the `P11K_RC` line in the user profile. Without it there is no p11k prompt.
 - A user `.zshenv` or `.zprofile` that exports `ZDOTDIR` is overwritten while the engine template switches directories. The engine restores the outer value, not the value the user file set.
 - `-l` applies to the four supported shells. An unknown `SHELL`, or the `/bin/sh` fallback, ignores it.
-- A recursive launch falls back to `$SHELL` without startup files and prints the guarded bootstrap form.
+- A recursive launch falls back to `$SHELL` without startup files and prints the guarded bootstrap form. The clean shell also drops `ENV`, so an sh startup file cannot start p11k again.
 - A clean exit removes the session directory; the next start removes `run-<pid>` directories whose process is gone. A crash leaves one behind.
 - A session without the templates keeps `P11K_ENGINE` set: an unknown or unusable `SHELL`, a read-only state directory, or a login bash whose profile did not source `P11K_RC`. A manual `p11k` in such a shell is treated as recursive.
 

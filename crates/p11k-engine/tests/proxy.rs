@@ -262,6 +262,35 @@ fn a_recursive_launch_reports_and_exits() {
 }
 
 #[test]
+fn the_recursion_fallback_drops_env() {
+    let env_file = std::env::temp_dir().join(format!("p11k-env-{}", std::process::id()));
+    std::fs::write(&env_file, "echo ENV-LEAK > \"$HOME/env-leak\"\n").unwrap();
+
+    let session = Session::start_with_env(&format!(
+        "P11K_ENGINE=1 SHELL=dash ENV={}",
+        env_file.display()
+    ));
+    let seen = session.screen_until("recursive launch detected", 1, Duration::from_secs(10));
+    assert!(
+        seen.contains("recursive launch detected"),
+        "the recursive launch was not reported; screen: {seen:?}"
+    );
+
+    session.send("exit");
+    assert!(
+        session.wait_for_exit(Duration::from_secs(5)),
+        "the fallback shell did not exit; screen: {:?}",
+        session.screen()
+    );
+    assert!(
+        !session.state_home.join("home/env-leak").exists(),
+        "the clean shell inherited ENV and sourced it"
+    );
+
+    let _ = std::fs::remove_file(&env_file);
+}
+
+#[test]
 fn the_engine_clears_the_recursion_marker() {
     let session = Session::start(Some("zsh"));
     session.screen_until("❯", 1, Duration::from_secs(10));

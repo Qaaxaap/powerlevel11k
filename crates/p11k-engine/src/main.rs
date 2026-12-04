@@ -305,6 +305,9 @@ fn clean_shell_command(shell: &Path) -> std::process::Command {
         }
     }
     cmd.env_remove("P11K_ENGINE");
+    // Interactive sh reads its startup file from ENV. A bootstrap line there would start p11k
+    // again without the marker, so the clean shell must not inherit it.
+    cmd.env_remove("ENV");
     cmd
 }
 
@@ -367,6 +370,11 @@ mod tests {
             cmd.get_envs()
                 .any(|(key, value)| key == "P11K_ENGINE" && value.is_none()),
             "the clean shell must not inherit the recursion marker"
+        );
+        assert!(
+            cmd.get_envs()
+                .any(|(key, value)| key == "ENV" && value.is_none()),
+            "the clean shell must not inherit ENV"
         );
     }
 }
