@@ -1,10 +1,4 @@
-//! Prompt rendering: the prompt-ready signal and the static header.
-//!
-//! The zsh template prints a blank row, the prompt, then the zero-width signal. The engine
-//! strips the signal from the byte stream and paints the header over the blank row.
-
-use std::io::Write;
-use unicode_width::UnicodeWidthChar;
+//! The prompt-ready signal shared with the shell.
 
 /// `ESC ] 1337 ; p11k ; p BEL`. The terminal ignores the unknown OSC; the engine uses it.
 pub const PROMPT_SIGNAL: &[u8] = b"\x1b]1337;p11k;p\x07";
@@ -53,25 +47,10 @@ impl PromptSignal {
     }
 }
 
-/// Paint one cwd row above the cursor, then restore the cursor to the prompt.
-pub fn paint(stdout: &mut impl Write, text: &str, cols: u16) -> std::io::Result<()> {
-    let text = text.replace(['\n', '\r', '\x1b'], "?");
-    let text = truncate(&text, cols.saturating_sub(1) as usize);
-    write!(stdout, "\x1b7\x1b[1A\x1b[2K{text}\x1b8")
-}
-
-fn truncate(text: &str, max: usize) -> String {
-    let mut out = String::new();
-    let mut width = 0;
-    for ch in text.chars() {
-        let cell = UnicodeWidthChar::width(ch).unwrap_or(0);
-        if width + cell > max {
-            break;
-        }
-        out.push(ch);
-        width += cell;
+impl Default for PromptSignal {
+    fn default() -> Self {
+        Self::new()
     }
-    out
 }
 
 #[cfg(test)]
@@ -100,12 +79,5 @@ mod tests {
         let out = scanner.push(b"\x1b]1337;p11k;p\x07x\x1b]1337;p11k;p\x07");
         assert_eq!(out, b"x");
         assert_eq!(scanner.take_signals(), 2);
-    }
-
-    #[test]
-    fn truncates_to_the_terminal_width() {
-        assert_eq!(truncate("abcdef", 3), "abc");
-        assert_eq!(truncate("a界b", 3), "a界");
-        assert_eq!(truncate("abc", 0), "");
     }
 }
