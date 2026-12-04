@@ -70,7 +70,7 @@ show-ruler = false
 right-indent = 1
 ```
 
-`vcs`, `status`, `time`, `context` and the rest of the segment catalogue are the target model. The current engine accepts `dir` and `text`; any other segment name is rejected until its renderer lands.
+`vcs`, `status`, `time`, `context` and the rest of the segment catalogue are the target model. The current engine accepts `dir` and inline `text` items; any other segment name is rejected until its renderer lands. `"text"` is not a segment reference in a layout line; use an inline table.
 
 `left` and `right` are arrays of lines. A line is an array of items. An item is one of:
 
@@ -251,12 +251,12 @@ gitlab = ""
 | JSON Schema | `schemars` |
 | Later config writer | `toml_edit` |
 
-No hand-written TOML parser. The Rust types derive `JsonSchema`; generating and checking in the schema file is still to do.
+No hand-written TOML parser. The shared config types derive `JsonSchema`. A segment's `behavior` stays a JSON value for now, so per-segment behavior schemas are still to do; generating and checking in the schema file is also still to do.
 
 ## Implementation status
 
 - File discovery, parsing and validation are implemented.
-- The header renders the first `layout.left` line and only the `dir` and `text` items.
+- The header renders the first `layout.left` line, the `dir` segment and inline `text` items. `[segments.text]` supplies the default text style; a `"text"` segment reference is rejected.
 - Text styles are parsed but not painted yet; text is rendered literally.
 - Styles, right column, separators, frame, icons, dir classes and VCS remote icons are parsed but not rendered yet.
 - The schema file and a `just` recipe for it are still to do.

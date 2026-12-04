@@ -1,11 +1,14 @@
 engine-not-a-terminal = stdout 不是终端，p11k 必须在终端中运行
 engine-terminal-degraded = 终端类型“{ $term }”没有可用的 terminfo 条目，提示符可能无法正确重绘
-config-color-expected = 需要为 ANSI 索引、#rrggbb、default 或颜色名称
+config-behavior-invalid = 段“{ $segment }”的行为配置无效：{ $error }
+config-color-expected = ANSI 索引、#rrggbb、default 或颜色名称
 config-dir-shorten-length-invalid = dir.shorten-dir-length 必须在 1 到 20 之间
 config-dir-show-writable-invalid = dir.show-writable 必须为 true、false、“v2”或“v3”
 config-invalid = 无效的配置文件：{ $error }
 config-read-failed = 无法读取 { $path }：{ $error }
 config-right-indent-too-large = 右侧缩进过大
+config-text-behavior-invalid = text 段没有行为表
+config-text-layout-invalid = text 是一个布局中的文本项，不能作为段名引用
 config-transient-invalid = transient 必须为 true、false或“same-dir”
 config-unknown-segment = 未知段名 "{ $segment }"
 config-version-unsupported = 不支持的配置文件版本 { $version }

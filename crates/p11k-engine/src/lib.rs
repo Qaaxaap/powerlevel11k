@@ -8,6 +8,7 @@ mod logging;
 mod protocol;
 mod pty;
 pub mod render;
+pub mod segments;
 mod session;
 pub mod shell;
 
