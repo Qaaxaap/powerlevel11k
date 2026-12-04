@@ -66,16 +66,30 @@ fn main() -> anyhow::Result<()> {
         std::process::exit(1);
     }
     let selection = shell::detect(cli.shell);
-    if let shell::Selection::Unsupported { program, requested } = &selection {
+    if let shell::Selection::Unsupported {
+        program,
+        requested,
+        reason,
+    } = &selection
+    {
         let requested = requested.to_string_lossy();
         let program = program.to_string_lossy();
-        eprintln!(
-            "p11k: {}",
-            i18n::t_args(
-                "shell-unsupported",
-                &[("shell", requested.as_ref()), ("program", program.as_ref())]
-            )
-        );
+        match reason {
+            shell::UnsupportedReason::NotSet => {
+                eprintln!("p11k: {}", i18n::t("shell-not-set"))
+            }
+            shell::UnsupportedReason::Unusable => eprintln!(
+                "p11k: {}",
+                i18n::t_args(
+                    "shell-unusable",
+                    &[("shell", requested.as_ref()), ("program", program.as_ref())]
+                )
+            ),
+            shell::UnsupportedReason::Unknown => eprintln!(
+                "p11k: {}",
+                i18n::t_args("shell-unsupported", &[("shell", requested.as_ref())])
+            ),
+        }
     }
     let level: log::LevelFilter = match std::env::var("P11K_LOG") {
         Ok(value) => match value.parse() {

@@ -49,25 +49,40 @@ pub fn available(shell: Shell) -> bool {
 /// What the engine starts.
 pub enum Selection {
     /// A shell p11k supports: install the template and draw the header.
-    Supported(Shell),
+    Supported { shell: Shell, program: PathBuf },
     /// The user's `$SHELL`, or `/bin/sh` when it is missing or unusable. Start it without a
     /// template so the user still gets an interactive shell.
     Unsupported {
         program: PathBuf,
         requested: OsString,
+        reason: UnsupportedReason,
     },
+}
+
+/// Why the engine is not using `$SHELL`.
+pub enum UnsupportedReason {
+    /// `$SHELL` is unset or empty.
+    NotSet,
+    /// `$SHELL` is not executable, or a bare name is not on PATH.
+    Unusable,
+    /// `$SHELL` is executable but not one of the four shells.
+    Unknown,
 }
 
 /// `--shell` wins. Otherwise `$SHELL` is matched by its file name; an unknown shell is started
 /// as-is without the p11k layer.
 pub fn detect(cli: Option<Shell>) -> Selection {
     if let Some(shell) = cli {
-        return Selection::Supported(shell);
+        return Selection::Supported {
+            shell,
+            program: PathBuf::from(shell.name()),
+        };
     }
     let Some(requested) = std::env::var_os("SHELL").filter(|value| !value.is_empty()) else {
         return Selection::Unsupported {
             program: PathBuf::from("/bin/sh"),
             requested: OsString::new(),
+            reason: UnsupportedReason::NotSet,
         };
     };
     let shell = PathBuf::from(&requested);
@@ -75,6 +90,7 @@ pub fn detect(cli: Option<Shell>) -> Selection {
         return Selection::Unsupported {
             program: PathBuf::from("/bin/sh"),
             requested,
+            reason: UnsupportedReason::Unusable,
         };
     }
     if let Some(shell) = shell
@@ -82,11 +98,15 @@ pub fn detect(cli: Option<Shell>) -> Selection {
         .and_then(|name| name.to_str())
         .and_then(Shell::from_name)
     {
-        return Selection::Supported(shell);
+        return Selection::Supported {
+            shell,
+            program: PathBuf::from(&requested),
+        };
     }
     Selection::Unsupported {
         program: shell,
         requested,
+        reason: UnsupportedReason::Unknown,
     }
 }
 
@@ -112,10 +132,10 @@ fn is_executable(path: &Path) -> bool {
 /// Build the command that starts the selected shell.
 pub fn command(selection: &Selection, log_path: Option<&Path>) -> anyhow::Result<CommandBuilder> {
     let mut cmd = match selection {
-        Selection::Supported(shell) => {
+        Selection::Supported { shell, program } => {
             let dir = session_dir()?;
             install_templates(&dir)?;
-            let mut cmd = CommandBuilder::new(shell.name());
+            let mut cmd = CommandBuilder::new(program);
             match shell {
                 // zsh reads $ZDOTDIR/.zshrc; the template is that file.
                 Shell::Zsh => {
