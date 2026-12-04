@@ -1,9 +1,9 @@
 //! p11k engine, rewriting.
 
 mod config;
-mod header;
 mod i18n;
 mod logging;
+mod render;
 mod shell;
 
 use std::io::{Read, Write};
@@ -186,7 +186,7 @@ fn main() -> anyhow::Result<()> {
     let mut buf = [0u8; 4096];
     let startup_cwd = std::env::current_dir()?;
     let mut system = System::new().ok();
-    let mut prompt_signal = header::PromptSignal::new();
+    let mut prompt_signal = render::PromptSignal::new();
     loop {
         let (stdin_ready, master_ready, resize_ready) = {
             let stdin_fd = stdin.as_fd();
@@ -264,7 +264,7 @@ fn main() -> anyhow::Result<()> {
                     })
                     .unwrap_or_else(|| startup_cwd.clone());
                 if let Some(line) = config.header_line(&cwd) {
-                    header::paint(&mut stdout, &line, terminal_cols)?;
+                    render::paint(&mut stdout, &line, terminal_cols)?;
                 }
             }
             stdout.flush()?;

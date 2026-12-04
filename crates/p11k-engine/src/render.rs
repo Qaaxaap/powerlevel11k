@@ -1,4 +1,4 @@
-//! The prompt-ready signal and the static header.
+//! Prompt rendering: the prompt-ready signal and the static header.
 //!
 //! The zsh template prints a blank row, the prompt, then the zero-width signal. The engine
 //! strips the signal from the byte stream and paints the header over the blank row.
