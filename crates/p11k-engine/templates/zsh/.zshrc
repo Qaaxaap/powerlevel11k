@@ -11,7 +11,10 @@ fi
 # A user precmd may set PROMPT on every prompt. Register after the user rc, so this hook runs
 # last and wins.
 autoload -Uz add-zsh-hook
-_p11k_prompt() { PROMPT='❯ '; unset P11K_ENGINE }
+_p11k_prompt() {
+  PROMPT=$'\n❯ %{\e]1337;p11k;p\a%}'
+  unset P11K_ENGINE
+}
 add-zsh-hook precmd _p11k_prompt
 _p11k_prompt
 

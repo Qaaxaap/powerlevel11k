@@ -1,5 +1,6 @@
 //! p11k engine, rewriting.
 
+mod header;
 mod i18n;
 mod logging;
 mod shell;
@@ -151,6 +152,8 @@ fn main() -> anyhow::Result<()> {
     };
     let mut child = pair.slave.spawn_command(cmd)?;
     drop(pair.slave);
+    let child_pid = child.process_id();
+    let mut terminal_cols = cols;
 
     let master = pair.master;
     let mut reader = master.try_clone_reader()?;
@@ -174,6 +177,8 @@ fn main() -> anyhow::Result<()> {
 
     let mut stdout = std::io::stdout();
     let mut buf = [0u8; 4096];
+    let startup_cwd = std::env::current_dir()?;
+    let mut prompt_signal = header::PromptSignal::new();
     loop {
         let (stdin_ready, master_ready, resize_ready) = {
             let stdin_fd = stdin.as_fd();
@@ -212,6 +217,7 @@ fn main() -> anyhow::Result<()> {
                     pixel_width: 0,
                     pixel_height: 0,
                 })?;
+                terminal_cols = cols;
             }
         }
 
@@ -229,7 +235,14 @@ fn main() -> anyhow::Result<()> {
             if n == 0 {
                 break;
             }
-            stdout.write_all(&buf[..n])?;
+            let forwarded = prompt_signal.push(&buf[..n]);
+            stdout.write_all(&forwarded)?;
+            if prompt_signal.take_signals() > 0 {
+                let cwd = child_pid
+                    .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/cwd")).ok())
+                    .unwrap_or_else(|| startup_cwd.clone());
+                header::paint(&mut stdout, &cwd, terminal_cols)?;
+            }
             stdout.flush()?;
         }
     }

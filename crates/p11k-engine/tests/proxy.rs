@@ -125,6 +125,9 @@ impl Session {
 
         let home = state_home.join("home");
         std::fs::create_dir_all(&home).unwrap();
+        // zsh runs its newuser-install wizard when HOME has no .zshrc, and the wizard consumes
+        // the first keystrokes. The tests need a plain interactive shell.
+        std::fs::write(home.join(".zshrc"), "").unwrap();
         for (name, content) in home_files {
             let path = home.join(name);
             if let Some(parent) = path.parent() {
@@ -331,6 +334,51 @@ fn the_engine_exports_its_log_path() {
     );
     let log = engine_log(&session.state_home);
     assert!(log.contains("engine start"), "log: {log:?}");
+}
+
+#[test]
+fn the_header_shows_the_cwd_above_the_prompt() {
+    let session = Session::start(Some("zsh"));
+    let name = std::env::current_dir()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+
+    let seen = session.screen_until(&name, 1, Duration::from_secs(10));
+    assert!(
+        seen.contains(&name),
+        "the header did not show cwd; screen: {seen:?}"
+    );
+    let seen = session.screen_until("❯", 1, Duration::from_secs(5));
+    let header_line = seen
+        .lines()
+        .position(|line| line.contains(&name))
+        .expect("header line");
+    let prompt_line = seen
+        .lines()
+        .position(|line| line.contains('❯'))
+        .expect("prompt line");
+    assert!(
+        header_line < prompt_line,
+        "the header is not above the prompt; screen: {seen:?}"
+    );
+
+    session.send("cd /tmp");
+    session.send("echo HEADER-CWD");
+    let seen = session.screen_until("HEADER-CWD", 2, Duration::from_secs(5));
+    assert!(
+        seen.lines().any(|line| line.trim() == "/tmp"),
+        "the header did not follow cd; screen: {seen:?}"
+    );
+
+    session.send("exit");
+    assert!(
+        session.wait_for_exit(Duration::from_secs(10)),
+        "the engine did not exit; screen: {:?}",
+        session.screen()
+    );
 }
 
 #[test]
