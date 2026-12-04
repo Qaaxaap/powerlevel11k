@@ -76,6 +76,7 @@ Login: `pwsh -Login` has to be the first argument. On Linux it runs `/etc/profil
 | `P11K_ZDOTDIR` | user's `ZDOTDIR`, or `HOME`, used by the zsh templates |
 | `P11K_RC` | login rc path, read by the user's `.bash_profile` |
 | `P11K_LOGIN` | login marker, read by the pwsh template |
+| `P11K_ENGINE` | recursion marker, cleared by the prompt hook |
 | `P11K_LOG_FILE` | session log path |
 
 ## Limits
@@ -83,8 +84,9 @@ Login: `pwsh -Login` has to be the first argument. On Linux it runs `/etc/profil
 - bash login needs the `P11K_RC` line in the user profile. Without it there is no p11k prompt.
 - A user `.zshenv` or `.zprofile` that exports `ZDOTDIR` is overwritten while the engine template switches directories. The engine restores the outer value, not the value the user file set.
 - `-l` applies to the four supported shells. An unknown `SHELL`, or the `/bin/sh` fallback, ignores it.
-- The session directory is not removed yet. A later cleanup pass has to remove dead `run-<pid>` directories.
-- The templates are written to disk. A read-only state directory makes the engine fail before the shell starts.
+- A recursive launch falls back to `$SHELL` without startup files and prints the guarded bootstrap form.
+- A clean exit removes the session directory; the next start removes `run-<pid>` directories whose process is gone. A crash leaves one behind.
+- A session without the templates keeps `P11K_ENGINE` set: an unknown or unusable `SHELL`, a read-only state directory, or a login bash whose profile did not source `P11K_RC`. A manual `p11k` in such a shell is treated as recursive.
 
 ## Tests
 

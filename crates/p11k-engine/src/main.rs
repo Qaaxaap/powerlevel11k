@@ -6,6 +6,7 @@ mod shell;
 
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::path::{Path, PathBuf};
 
 use clap::Parser;
 use portable_pty::{PtySize, native_pty_system};
@@ -60,6 +61,11 @@ impl Drop for RawMode {
 fn main() -> anyhow::Result<()> {
     i18n::init();
     let cli = Cli::parse();
+    // A p11k started by an unguarded bootstrap line inside another p11k session sees the marker
+    // set by its parent. Degrade to a clean shell instead of nesting again.
+    if std::env::var_os("P11K_ENGINE").is_some_and(|value| !value.is_empty()) {
+        recursive_launch();
+    }
     if let Some(shell) = cli.shell
         && !shell::available(shell)
     {
@@ -132,7 +138,17 @@ fn main() -> anyhow::Result<()> {
         pixel_height: 0,
     })?;
 
-    let cmd = shell::command(&selection, log_path.as_deref(), cli.login)?;
+    let session = shell::session_dir();
+    let cmd = match &session {
+        Ok(session) => shell::command(&selection, log_path.as_deref(), cli.login, session)?,
+        Err(error) => {
+            eprintln!(
+                "p11k: {}",
+                i18n::t_args("template-dir-failed", &[("error", &error.to_string())])
+            );
+            shell::command_without_templates(&selection, log_path.as_deref(), cli.login)?
+        }
+    };
     let mut child = pair.slave.spawn_command(cmd)?;
     drop(pair.slave);
 
@@ -223,6 +239,7 @@ fn main() -> anyhow::Result<()> {
     let status = child.wait()?;
     log::info!("engine exit: status={}", status.exit_code());
     drop(raw);
+    drop(session);
     std::process::exit(status.exit_code() as i32);
 }
 
@@ -254,6 +271,70 @@ fn warn_on_degraded_terminal() {
     }
 }
 
+/// The shell to fall back to after a recursive launch: `$SHELL`, or `/bin/sh` when it is unset.
+fn clean_shell() -> PathBuf {
+    std::env::var_os("SHELL")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/bin/sh"))
+}
+
+/// The user's shell started without its startup files, so an unguarded bootstrap line cannot run
+/// again. Each shell spells "skip the startup files" differently.
+fn clean_shell_command(shell: &Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new(shell);
+    match shell
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("")
+    {
+        "bash" => {
+            cmd.arg("--noprofile");
+            cmd.arg("--norc");
+        }
+        "fish" => {
+            cmd.arg("--no-config");
+        }
+        "pwsh" => {
+            cmd.arg("-NoProfile");
+            cmd.arg("-NoLogo");
+        }
+        // zsh and the other shells that follow sh's `-f`.
+        _ => {
+            cmd.arg("-f");
+        }
+    }
+    cmd.env_remove("P11K_ENGINE");
+    cmd
+}
+
+/// Report the recursion, then replace this engine with a clean shell.
+fn recursive_launch() -> ! {
+    let shell = clean_shell();
+    let name = shell
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| shell.display().to_string());
+    let suggestion = shell::Shell::from_name(&name)
+        .map(|shell| format!(" --shell {}", shell.name()))
+        .unwrap_or_default();
+    eprintln!(
+        "p11k: {}\n\
+         p11k: {}\n\
+         p11k:   [[ -z \"$P11K_ENGINE\" ]] && exec p11k{}",
+        i18n::t("main-recursive-launch"),
+        i18n::t("main-bootstrap-hint"),
+        suggestion
+    );
+    use std::os::unix::process::CommandExt;
+    let error = clean_shell_command(&shell).exec();
+    eprintln!(
+        "p11k: {}",
+        i18n::t_args("main-cannot-exec-shell", &[("detail", &error.to_string())])
+    );
+    std::process::exit(1);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,5 +343,30 @@ mod tests {
     fn powershell_is_an_alias_for_pwsh() {
         let cli = Cli::try_parse_from(["p11k", "--shell", "powershell"]).expect("known alias");
         assert_eq!(cli.shell, Some(shell::Shell::Pwsh));
+    }
+
+    #[test]
+    fn the_recursion_fallback_skips_each_shells_startup_files() {
+        let args = |shell: &str| {
+            clean_shell_command(Path::new(shell))
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(args("/bin/zsh"), ["-f"]);
+        assert_eq!(args("/usr/bin/bash"), ["--noprofile", "--norc"]);
+        assert_eq!(args("/usr/bin/fish"), ["--no-config"]);
+        assert_eq!(args("/usr/bin/pwsh"), ["-NoProfile", "-NoLogo"]);
+        assert_eq!(args("/usr/local/bin/dash"), ["-f"]);
+    }
+
+    #[test]
+    fn the_recursion_fallback_clears_the_marker() {
+        let cmd = clean_shell_command(Path::new("/bin/zsh"));
+        assert!(
+            cmd.get_envs()
+                .any(|(key, value)| key == "P11K_ENGINE" && value.is_none()),
+            "the clean shell must not inherit the recursion marker"
+        );
     }
 }
