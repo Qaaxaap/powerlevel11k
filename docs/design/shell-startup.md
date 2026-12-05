@@ -45,11 +45,11 @@ A login bash does not read `--rcfile`. It reads `/etc/profile`, then the first o
 
 ### fish
 
-fish starts with `--init-command "source '<session>/fish/p11k.fish'"`. fish loads the user's `config.fish` and `conf.d` normally; the init command runs after that, sources `P11K_USER_RC` when set, and defines `fish_prompt`. `XDG_CONFIG_HOME` is not changed, so child processes keep the user's config directory.
+fish starts with `--init-command 'source "$P11K_FISH_INIT"'` and `P11K_FISH_INIT=<session>/fish/p11k.fish`. fish loads the user's `config.fish` and `conf.d` normally; the init command runs after that, sources `P11K_USER_RC` when set, and defines `fish_prompt`. `XDG_CONFIG_HOME` is not changed, so child processes keep the user's config directory.
 
 ### pwsh
 
-Non-login: `pwsh -NoProfile -NoLogo -NoExit -Command ". '<session>/pwsh.ps1'"`. The template sources `P11K_USER_RC` or `$PROFILE`, then defines `prompt`.
+Non-login: `pwsh -NoProfile -NoLogo -NoExit -Command '. $env:P11K_PWSH_INIT'` with `P11K_PWSH_INIT=<session>/pwsh.ps1`. The template sources `P11K_USER_RC` or `$PROFILE`, then defines `prompt`.
 
 Login: `pwsh -Login` has to be the first argument. On Linux it runs `/etc/profile` and `~/.profile` through `/bin/sh`; pwsh also loads its PowerShell profile because `-NoProfile` is absent. The template sees `P11K_LOGIN=1` and only defines `prompt`, so the profile is not sourced twice. `P11K_USER_RC` does not replace the profile on this path.
 
@@ -76,6 +76,8 @@ Login: `pwsh -Login` has to be the first argument. On Linux it runs `/etc/profil
 | `P11K_ZDOTDIR` | user's `ZDOTDIR`, or `HOME`, used by the zsh templates |
 | `P11K_RC` | login rc path, read by the user's `.bash_profile` |
 | `P11K_LOGIN` | login marker, read by the pwsh template |
+| `P11K_FISH_INIT` | fish init-command path, read by fish |
+| `P11K_PWSH_INIT` | pwsh startup script path, read by pwsh |
 | `P11K_ENGINE` | recursion marker, cleared by the prompt hook |
 | `P11K_LOG_FILE` | session log path |
 

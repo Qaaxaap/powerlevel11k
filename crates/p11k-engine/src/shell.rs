@@ -174,11 +174,9 @@ pub fn command(
                     if login {
                         cmd.arg("-l");
                     }
+                    cmd.env("P11K_FISH_INIT", dir.join("fish").join("p11k.fish"));
                     cmd.arg("--init-command");
-                    cmd.arg(format!(
-                        "source '{}'",
-                        dir.join("fish").join("p11k.fish").display()
-                    ));
+                    cmd.arg("source \"$P11K_FISH_INIT\"");
                 }
                 // pwsh has no rcfile: -NoProfile drops the default profile and -Command runs the
                 // template before the interactive session starts.
@@ -194,8 +192,9 @@ pub fn command(
                     }
                     cmd.arg("-NoLogo");
                     cmd.arg("-NoExit");
+                    cmd.env("P11K_PWSH_INIT", dir.join("pwsh.ps1"));
                     cmd.arg("-Command");
-                    cmd.arg(format!(". '{}'", dir.join("pwsh.ps1").display()));
+                    cmd.arg(". $env:P11K_PWSH_INIT");
                 }
             }
             cmd.env("P11K_SHELL", shell.name());
@@ -245,4 +244,57 @@ fn finish_command(
     }
     cmd.cwd(std::env::current_dir()?);
     Ok(cmd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::SessionDir;
+
+    fn supported(shell: Shell) -> Selection {
+        Selection::Supported {
+            shell,
+            program: PathBuf::from(shell.name()),
+        }
+    }
+
+    #[test]
+    fn fish_and_pwsh_pass_the_template_path_through_the_environment() {
+        // The test owns the directory, so SessionDir's drop removes exactly this one. The quote is
+        // the character that broke the old inline quoting.
+        let base = std::env::temp_dir().join(format!("p11k-shell-{}-'quote", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("quote directory");
+        let dir = SessionDir::at(base.clone());
+
+        let fish = command(&supported(Shell::Fish), None, false, &dir).unwrap();
+        let fish_init = base.join("fish").join("p11k.fish");
+        assert_eq!(fish.get_env("P11K_FISH_INIT"), Some(fish_init.as_os_str()));
+        assert!(
+            fish.get_argv()
+                .iter()
+                .any(|arg| arg == "source \"$P11K_FISH_INIT\"")
+        );
+        assert!(
+            !fish
+                .get_argv()
+                .iter()
+                .any(|arg| arg.to_string_lossy().contains("'quote"))
+        );
+
+        let pwsh = command(&supported(Shell::Pwsh), None, false, &dir).unwrap();
+        let pwsh_init = base.join("pwsh.ps1");
+        assert_eq!(pwsh.get_env("P11K_PWSH_INIT"), Some(pwsh_init.as_os_str()));
+        assert!(
+            pwsh.get_argv()
+                .iter()
+                .any(|arg| arg == ". $env:P11K_PWSH_INIT")
+        );
+        assert!(
+            !pwsh
+                .get_argv()
+                .iter()
+                .any(|arg| arg.to_string_lossy().contains("'quote"))
+        );
+    }
 }

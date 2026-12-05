@@ -153,7 +153,7 @@ impl Session {
         }
         let login_arg = if login { " --login" } else { "" };
         let command = format!(
-            "cd '{}' && unset ZDOTDIR XDG_CONFIG_HOME && HOME='{}' XDG_STATE_HOME='{}' P11K_LOG=info P11K_LANG=en {env} exec '{}'{}{}",
+            "cd '{}' && unset ZDOTDIR XDG_CONFIG_HOME P11K_ENGINE && HOME='{}' XDG_STATE_HOME='{}' P11K_LOG=info P11K_LANG=en {env} exec '{}'{}{}",
             cwd.display(),
             home.display(),
             state_home.display(),
