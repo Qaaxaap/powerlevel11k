@@ -60,6 +60,7 @@ sys-locale = "0.3"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_path_to_error = "0.1"
+termini = "1"
 toml = "1"
 unicode-width = { workspace = true }
 percent-encoding = { workspace = true }

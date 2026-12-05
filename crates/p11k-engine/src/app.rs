@@ -96,7 +96,7 @@ pub fn run() -> anyhow::Result<()> {
     let Some((rows, cols)) = tty_size() else {
         anyhow::bail!("{}", i18n::t("engine-not-a-terminal"));
     };
-    warn_on_degraded_terminal();
+    warn_on_degraded_terminal(&selection);
 
     let pair = native_pty_system().openpty(PtySize {
         rows,
