@@ -1,8 +1,10 @@
 //! Real-terminal setup and terminal size.
 
 use rustix::termios::{OptionalActions, Termios, tcgetattr, tcgetwinsize, tcsetattr};
+use termini::{StringCapability, TermInfo};
 
 use crate::i18n;
+use crate::shell::{Selection, Shell};
 
 pub(crate) struct RawMode {
     stdin: std::io::Stdin,
@@ -29,16 +31,23 @@ pub(crate) fn tty_size() -> Option<(u16, u16)> {
     (size.ws_col > 0 && size.ws_row > 0).then_some((size.ws_row, size.ws_col))
 }
 
-/// zsh consults terminfo when it redraws the prompt. An empty or `dumb` terminal has no usable
-/// entry, so the prompt may be painted in the wrong place. The shell still starts; this is a
-/// warning, not a reason to exit.
+/// zsh consults terminfo when it redraws the prompt. A terminal without a usable entry or
+/// cursor-addressing capability may paint the prompt in the wrong place. The shell still starts;
+/// this is a warning, not a reason to exit.
 ///
-/// bash will be exempt once it is supported: readline does not need terminfo.
-pub(crate) fn warn_on_degraded_terminal() {
+/// bash is exempt: readline does not need terminfo.
+pub(crate) fn warn_on_degraded_terminal(selection: &Selection) {
+    if matches!(
+        selection,
+        Selection::Supported {
+            shell: Shell::Bash,
+            ..
+        }
+    ) {
+        return;
+    }
     let term = std::env::var("TERM").ok();
-    let usable = term
-        .as_deref()
-        .is_some_and(|value| !value.is_empty() && !value.eq_ignore_ascii_case("dumb"));
+    let usable = term.as_deref().is_some_and(terminal_is_usable);
     if !usable {
         let name = term
             .as_deref()
@@ -48,5 +57,30 @@ pub(crate) fn warn_on_degraded_terminal() {
             "p11k: {}",
             i18n::t_args("engine-terminal-degraded", &[("term", name)])
         );
+    }
+}
+
+fn terminal_is_usable(term: &str) -> bool {
+    if term.is_empty() || term.eq_ignore_ascii_case("dumb") {
+        return false;
+    }
+    TermInfo::from_name(term).is_ok_and(|info| {
+        info.raw_string_cap(StringCapability::CursorAddress)
+            .is_some()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dumb_is_not_usable() {
+        assert!(!terminal_is_usable("dumb"));
+    }
+
+    #[test]
+    fn a_missing_entry_is_not_usable() {
+        assert!(!terminal_is_usable("p11k-no-such-terminal"));
     }
 }
