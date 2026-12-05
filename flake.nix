@@ -128,6 +128,9 @@
             # blocks until the reply arrives, so its tests drive a tmux session: a bare pty never
             # answers, and without the answer pwsh's redraws land on wrong coordinates.
             tmux
+            # The SIGTERM startup test stops the engine after raw mode is entered, injects the
+            # signal and checks that the handler exits cleanly and restores the pty.
+            gdb
             # Task runner, changelog generator, and the dependency and spelling checks:
             # `just check`, `just changelog`, `just deny`, `just spell`. They live here so CI
             # runs the same commands a developer runs.

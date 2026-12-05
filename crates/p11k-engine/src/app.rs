@@ -3,13 +3,14 @@
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use clap::Parser;
-use portable_pty::{PtySize, native_pty_system};
+use portable_pty::{Child, ExitStatus, PtySize, native_pty_system};
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::io::Errno;
 use rustix::pipe::{PipeFlags, pipe_with};
-use signal_hook::consts::SIGWINCH;
+use signal_hook::consts::{SIGTERM, SIGWINCH};
 use signal_hook::low_level::pipe as signal_pipe;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
@@ -124,13 +125,20 @@ pub fn run() -> anyhow::Result<()> {
     let mut reader = master.try_clone_reader()?;
     let mut writer = master.take_writer()?;
 
-    let raw = RawMode::enter(std::io::stdin())?;
-
     // SIGWINCH wakes the loop through a non-blocking pipe. signal-hook writes one byte from the
     // handler; the read end is one more poll descriptor.
     let (resize_read, resize_write) = pipe_with(PipeFlags::NONBLOCK)?;
     signal_pipe::register(SIGWINCH, resize_write.as_raw_fd())?;
     let _resize_write = resize_write;
+    // SIGTERM restores the terminal before the engine exits. A handler cannot call tcsetattr
+    // directly, so it wakes the loop through a second pipe and the normal cleanup runs. Install
+    // the handlers before raw mode: a SIGTERM in the gap would kill the engine with the terminal
+    // still raw.
+    let (terminate_read, terminate_write) = pipe_with(PipeFlags::NONBLOCK)?;
+    signal_pipe::register(SIGTERM, terminate_write.as_raw_fd())?;
+    let _terminate_write = terminate_write;
+
+    let raw = RawMode::enter(std::io::stdin())?;
 
     let mut stdin = std::io::stdin();
     let master_fd = master
@@ -145,13 +153,15 @@ pub fn run() -> anyhow::Result<()> {
     let startup_cwd = std::env::current_dir()?;
     let mut system = System::new().ok();
     let mut prompt_signal = PromptSignal::new();
+    let mut terminated = false;
     loop {
-        let (stdin_ready, master_ready, resize_ready) = {
+        let (stdin_ready, master_ready, resize_ready, terminate_ready) = {
             let stdin_fd = stdin.as_fd();
             let mut fds = [
                 PollFd::new(&stdin_fd, PollFlags::IN),
                 PollFd::new(&master_fd, PollFlags::IN),
                 PollFd::new(&resize_read, PollFlags::IN),
+                PollFd::new(&terminate_read, PollFlags::IN),
             ];
             match poll(&mut fds, None) {
                 Ok(_) => {}
@@ -162,8 +172,14 @@ pub fn run() -> anyhow::Result<()> {
                 fds[0].revents().intersects(PollFlags::IN | PollFlags::HUP),
                 fds[1].revents().intersects(PollFlags::IN | PollFlags::HUP),
                 fds[2].revents().intersects(PollFlags::IN),
+                fds[3].revents().intersects(PollFlags::IN),
             )
         };
+
+        if terminate_ready {
+            terminated = true;
+            break;
+        }
 
         if resize_ready {
             let mut drain = [0u8; 64];
@@ -231,11 +247,34 @@ pub fn run() -> anyhow::Result<()> {
 
     drop(reader);
     drop(master);
-    let status = child.wait()?;
-    log::info!("engine exit: status={}", status.exit_code());
     drop(raw);
+    let status = match wait_for_child(&mut *child, Duration::from_secs(2))? {
+        Some(status) => status,
+        None => {
+            log::warn!("the shell ignored SIGHUP; killing it");
+            child.kill()?;
+            child.wait()?
+        }
+    };
+    log::info!("engine exit: status={}", status.exit_code());
     drop(session);
+    if terminated {
+        std::process::exit(128 + SIGTERM);
+    }
     std::process::exit(status.exit_code() as i32);
+}
+
+fn wait_for_child(child: &mut dyn Child, timeout: Duration) -> anyhow::Result<Option<ExitStatus>> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn clean_shell() -> PathBuf {
@@ -335,5 +374,27 @@ mod tests {
                 .any(|(key, value)| key == "ENV" && value.is_none()),
             "the clean shell must not inherit ENV"
         );
+    }
+
+    #[test]
+    fn waiting_for_a_child_has_a_deadline() {
+        let pair = native_pty_system()
+            .openpty(PtySize::default())
+            .expect("open pty");
+        let mut command = portable_pty::CommandBuilder::new("sleep");
+        command.arg("5");
+        let mut child = pair.slave.spawn_command(command).expect("spawn sleep");
+        drop(pair.slave);
+
+        let started = Instant::now();
+        assert!(
+            wait_for_child(&mut *child, Duration::from_millis(50))
+                .expect("wait")
+                .is_none()
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        child.kill().expect("kill sleep");
+        child.wait().expect("reap sleep");
     }
 }

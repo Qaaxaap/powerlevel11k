@@ -14,6 +14,11 @@ impl SessionDir {
     pub fn path(&self) -> &Path {
         &self.dir
     }
+
+    #[cfg(test)]
+    pub(crate) fn at(dir: PathBuf) -> Self {
+        Self { dir }
+    }
 }
 
 impl Drop for SessionDir {

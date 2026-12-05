@@ -307,14 +307,11 @@ impl<'de> Deserialize<'de> for Color {
 
 fn parse_hex(value: &str) -> Option<(u8, u8, u8)> {
     let value = value.strip_prefix('#')?;
-    if value.len() != 6 {
+    if value.len() != 6 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
-    Some((
-        u8::from_str_radix(&value[0..2], 16).ok()?,
-        u8::from_str_radix(&value[2..4], 16).ok()?,
-        u8::from_str_radix(&value[4..6], 16).ok()?,
-    ))
+    let rgb = u32::from_str_radix(value, 16).ok()?;
+    Some(((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8))
 }
 
 impl JsonSchema for Color {
@@ -531,6 +528,11 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("unknown field"));
+    }
+
+    #[test]
+    fn rejects_a_non_ascii_hex_color_without_panicking() {
+        assert_eq!(parse_hex("#界abc"), None);
     }
 
     #[test]
