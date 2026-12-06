@@ -323,3 +323,96 @@ fn rejects_a_segment_that_cannot_render_in_the_input_row() {
         .is_err()
     );
 }
+
+#[test]
+fn reports_a_missing_registry_entry_as_internal() {
+    let mut metadata = BTreeMap::new();
+    metadata.insert(
+        "blocked".to_owned(),
+        Metadata {
+            states: BTreeSet::new(),
+            roles: BTreeSet::new(),
+            variables: Vec::new(),
+            input_row: InputRow::Yes,
+        },
+    );
+    let icons = BTreeSet::new();
+    let segments = BTreeMap::new();
+    let behaviors = BTreeMap::new();
+    let context = CompileContext {
+        metadata: &metadata,
+        icons: &icons,
+        segments: &segments,
+        behaviors: &behaviors,
+    };
+    let error = match compile_item(&Item::Segment("blocked".into()), "path", &context, false) {
+        Ok(_) => panic!("missing registry entry must fail"),
+        Err(error) => error,
+    };
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("internal compiler invariant failed"),
+        "{message}"
+    );
+    assert!(!message.contains("unknown segment"), "{message}");
+}
+
+#[test]
+fn reports_a_missing_compiled_segment_as_internal() {
+    let mut metadata = BTreeMap::new();
+    metadata.insert(
+        "dir".to_owned(),
+        Metadata {
+            states: BTreeSet::new(),
+            roles: BTreeSet::new(),
+            variables: Vec::new(),
+            input_row: InputRow::Yes,
+        },
+    );
+    let icons = BTreeSet::new();
+    let segments = BTreeMap::new();
+    let behaviors = BTreeMap::new();
+    let context = CompileContext {
+        metadata: &metadata,
+        icons: &icons,
+        segments: &segments,
+        behaviors: &behaviors,
+    };
+    let error = match compile_item(&Item::Segment("dir".into()), "path", &context, false) {
+        Ok(_) => panic!("missing compiled segment must fail"),
+        Err(error) => error,
+    };
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("internal compiler invariant failed"),
+        "{message}"
+    );
+    assert!(
+        message.contains("missing from the compiled layout"),
+        "{message}"
+    );
+}
+
+#[test]
+fn reports_an_unknown_segment_as_a_config_error() {
+    let metadata = BTreeMap::new();
+    let icons = BTreeSet::new();
+    let segments = BTreeMap::new();
+    let behaviors = BTreeMap::new();
+    let context = CompileContext {
+        metadata: &metadata,
+        icons: &icons,
+        segments: &segments,
+        behaviors: &behaviors,
+    };
+    let error = match compile_item(&Item::Segment("missing".into()), "path", &context, false) {
+        Ok(_) => panic!("unknown segment must fail"),
+        Err(error) => error,
+    };
+    let message = format!("{error:#}");
+    assert!(message.contains("unknown segment"), "{message}");
+    assert!(
+        !message.contains("internal compiler invariant"),
+        "{message}"
+    );
+}
