@@ -43,7 +43,9 @@ impl ThemeFile {
         let mut compiled = BTreeMap::new();
         for (name, raw_presentation) in &self.segments {
             let segment = resolve_segment(name, registry)?;
-            let meta = metadata.get(name.as_str()).expect("metadata");
+            let meta = metadata.get(name.as_str()).ok_or_else(|| {
+                internal_error(&format!("metadata for segment \"{name}\" is missing"))
+            })?;
             let path = format!("segments.{name}");
             let presentation = compile_presentation(name, &path, raw_presentation, meta, &icons)?;
             let behavior = compile_behavior(segment, raw_presentation.behavior.as_ref(), &path)?;
@@ -64,7 +66,9 @@ impl ThemeFile {
                 continue;
             }
             let segment = resolve_segment(&name, registry)?;
-            let meta = metadata.get(name.as_str()).expect("metadata");
+            let meta = metadata.get(name.as_str()).ok_or_else(|| {
+                internal_error(&format!("metadata for segment \"{name}\" is missing"))
+            })?;
             let path = format!("segments.{name}");
             let presentation =
                 compile_presentation(&name, &path, &Presentation::default(), meta, &icons)?;
@@ -116,6 +120,10 @@ fn resolve_segment<'a>(
 
 pub(super) fn unknown_segment(name: &str) -> String {
     i18n::t_args("config-unknown-segment", &[("segment", name)])
+}
+
+pub(super) fn internal_error(detail: &str) -> anyhow::Error {
+    anyhow::anyhow!("internal compiler invariant failed: {detail}")
 }
 
 pub(super) fn behavior_error(name: &str, error: anyhow::Error) -> anyhow::Error {

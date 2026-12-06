@@ -3,11 +3,13 @@ use anyhow::{Context, Result, bail};
 use super::super::raw::{Item, LayoutFile, Presentation, TextItem};
 use super::behavior::{compile_behavior, is_empty_behavior, merged_behavior};
 use super::presentation::{compile_presentation, compile_text_presentation};
-use super::types::{CompileContext, CompiledInput, CompiledItem, CompiledLayout, Metadata};
-use super::unknown_segment;
+use super::types::{
+    CompileContext, CompiledInput, CompiledItem, CompiledLayout, CompiledSegment, Metadata,
+};
+use super::{internal_error, unknown_segment};
 use crate::i18n;
 use crate::segments::{self, InputRow};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 pub(super) fn compile_layout(
     layout: &LayoutFile,
@@ -95,6 +97,42 @@ pub(super) fn compile_item(
     }
 }
 
+struct ResolvedUse<'a> {
+    meta: &'a Metadata,
+    segment: &'a dyn segments::Segment,
+    compiled: &'a CompiledSegment,
+}
+
+fn resolve_use<'a>(
+    name: &str,
+    context: &'a CompileContext<'_>,
+    input: bool,
+) -> Result<ResolvedUse<'a>> {
+    let meta = context
+        .metadata
+        .get(name)
+        .ok_or_else(|| anyhow::anyhow!(unknown_segment(name)))?;
+    if input && meta.input_row == InputRow::No {
+        bail!(
+            "{}",
+            i18n::t_args("config-input-row-unsupported", &[("segment", name)])
+        );
+    }
+    let segment = segments::registry().get(name).copied().ok_or_else(|| {
+        internal_error(&format!("segment \"{name}\" is missing from the registry"))
+    })?;
+    let compiled = context.segments.get(name).ok_or_else(|| {
+        internal_error(&format!(
+            "segment \"{name}\" is missing from the compiled layout"
+        ))
+    })?;
+    Ok(ResolvedUse {
+        meta,
+        segment,
+        compiled,
+    })
+}
+
 fn compile_segment_item(
     name: &str,
     joined: bool,
@@ -103,25 +141,15 @@ fn compile_segment_item(
     context: &CompileContext<'_>,
     input: bool,
 ) -> Result<CompiledItem> {
-    validate_segment_use(name, context.metadata, input).with_context(|| path.to_owned())?;
-    let meta = context.metadata.get(name).expect("metadata");
-    let segment = segments::registry()
-        .get(name)
-        .copied()
-        .expect("metadata comes from the registry");
+    let resolved = resolve_use(name, context, input).with_context(|| path.to_owned())?;
     let default = Presentation::default();
     let raw = presentation.unwrap_or(&default);
-    let presentation = compile_presentation(name, path, raw, meta, context.icons)?;
+    let presentation = compile_presentation(name, path, raw, resolved.meta, context.icons)?;
     let behavior = if raw.behavior.is_none() || is_empty_behavior(raw.behavior.as_ref()) {
-        context
-            .segments
-            .get(name)
-            .expect("segment is compiled from the layout")
-            .behavior
-            .clone()
+        resolved.compiled.behavior.clone()
     } else {
         compile_behavior(
-            segment,
+            resolved.segment,
             merged_behavior(
                 context.behaviors.get(name).and_then(Option::as_ref),
                 raw.behavior.as_ref(),
@@ -144,23 +172,13 @@ fn compile_text_item(
     context: &CompileContext<'_>,
     input: bool,
 ) -> Result<CompiledItem> {
-    validate_segment_use("text", context.metadata, input).with_context(|| path.to_owned())?;
-    let meta = context.metadata.get("text").expect("text is registered");
-    let segment = segments::registry()
-        .get("text")
-        .copied()
-        .expect("text is registered");
-    let presentation = compile_text_presentation(item, path, meta, context.icons)?;
+    let resolved = resolve_use("text", context, input).with_context(|| path.to_owned())?;
+    let presentation = compile_text_presentation(item, path, resolved.meta, context.icons)?;
     let behavior = if item.behavior.is_none() || is_empty_behavior(item.behavior.as_ref()) {
-        context
-            .segments
-            .get("text")
-            .expect("text is compiled from the layout")
-            .behavior
-            .clone()
+        resolved.compiled.behavior.clone()
     } else {
         compile_behavior(
-            segment,
+            resolved.segment,
             merged_behavior(
                 context.behaviors.get("text").and_then(Option::as_ref),
                 item.behavior.as_ref(),
@@ -210,21 +228,4 @@ fn collect_item_name(item: &Item, names: &mut BTreeSet<String>) {
             names.insert("text".to_owned());
         }
     }
-}
-
-pub(super) fn validate_segment_use(
-    name: &str,
-    metadata: &BTreeMap<String, Metadata>,
-    input: bool,
-) -> Result<()> {
-    let Some(meta) = metadata.get(name) else {
-        bail!("{}", unknown_segment(name));
-    };
-    if input && meta.input_row == InputRow::No {
-        bail!(
-            "{}",
-            i18n::t_args("config-input-row-unsupported", &[("segment", name)])
-        );
-    }
-    Ok(())
 }
