@@ -1208,7 +1208,6 @@ dependencies = [
  "fluent-bundle",
  "fluent-langneg",
  "fluent-templates",
- "globset",
  "insta",
  "inventory",
  "jiff",

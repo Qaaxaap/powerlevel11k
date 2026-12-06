@@ -20,9 +20,24 @@ pub struct SegmentOutput {
     pub content: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputRow {
+    Yes,
+    Snapshot,
+    No,
+}
+
 /// A segment implementation, registered once.
 pub trait Segment: Sync {
     fn name(&self) -> &'static str;
+
+    fn states(&self) -> &'static [&'static str];
+
+    fn roles(&self) -> &'static [&'static str];
+
+    fn variables(&self) -> &'static [&'static str];
+
+    fn input_row(&self) -> InputRow;
 
     /// The JSON Schema for `[segments.<name>.behavior]`.
     fn behavior_schema(&self) -> Schema;

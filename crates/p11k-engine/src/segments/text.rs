@@ -3,7 +3,7 @@
 use anyhow::{Result, bail};
 use schemars::Schema;
 
-use super::{Registration, RenderContext, Segment, SegmentBehavior, SegmentOutput};
+use super::{InputRow, Registration, RenderContext, Segment, SegmentBehavior, SegmentOutput};
 use crate::i18n;
 
 pub struct Text;
@@ -17,6 +17,22 @@ inventory::submit! {
 impl Segment for Text {
     fn name(&self) -> &'static str {
         "text"
+    }
+
+    fn states(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn roles(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn variables(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn input_row(&self) -> InputRow {
+        InputRow::Yes
     }
 
     fn behavior_schema(&self) -> Schema {
