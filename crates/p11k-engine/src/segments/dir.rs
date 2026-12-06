@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use schemars::{JsonSchema, Schema};
 use serde::Deserialize;
 
-use super::{Registration, RenderContext, Segment, SegmentBehavior, SegmentOutput};
+use super::{InputRow, Registration, RenderContext, Segment, SegmentBehavior, SegmentOutput};
 use crate::i18n;
 
 pub struct Dir;
@@ -18,6 +18,22 @@ inventory::submit! {
 impl Segment for Dir {
     fn name(&self) -> &'static str {
         "dir"
+    }
+
+    fn states(&self) -> &'static [&'static str] {
+        &["NOT_WRITABLE", "NON_EXISTENT"]
+    }
+
+    fn roles(&self) -> &'static [&'static str] {
+        &["ANCHOR", "SHORTENED"]
+    }
+
+    fn variables(&self) -> &'static [&'static str] {
+        &["cwd"]
+    }
+
+    fn input_row(&self) -> InputRow {
+        InputRow::Yes
     }
 
     fn behavior_schema(&self) -> Schema {
@@ -62,6 +78,9 @@ impl DirBehavior {
             && !(1..=20).contains(&length)
         {
             bail!("{}", i18n::t("config-dir-shorten-length-invalid"));
+        }
+        if let Some(marker) = &self.shorten_folder_marker {
+            crate::config::pattern::validate(marker)?;
         }
         Ok(())
     }
@@ -180,5 +199,15 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn rejects_an_invalid_folder_marker_pattern() {
+        assert!(
+            Dir.parse_behavior(Some(&serde_json::json!({
+                "shorten-folder-marker": "["
+            })))
+            .is_err()
+        );
     }
 }

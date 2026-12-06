@@ -16,8 +16,11 @@ use serde::de::{self, Visitor};
 use crate::i18n;
 use crate::segments::{self, RenderContext, SegmentBehavior};
 
+pub mod compile;
+pub mod pattern;
 pub mod raw;
 pub mod schema;
+pub mod template;
 
 /// The whole config file.
 #[derive(Debug, Deserialize, JsonSchema)]

@@ -252,7 +252,7 @@ pub struct TextItem {
     pub behavior: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Presentation {
     pub fg: Option<Color>,
@@ -271,7 +271,7 @@ pub struct Presentation {
     pub behavior: Option<serde_json::Value>,
 }
 
-#[derive(Debug, JsonSchema)]
+#[derive(Clone, Debug, JsonSchema)]
 #[serde(untagged)]
 pub enum IconSpec {
     Name(String),
@@ -321,7 +321,7 @@ pub enum AutoMode {
     Auto,
 }
 
-#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Parts {
     pub left: Option<Part>,
@@ -329,7 +329,7 @@ pub struct Parts {
     pub right: Option<Part>,
 }
 
-#[derive(Debug, JsonSchema)]
+#[derive(Clone, Debug, JsonSchema)]
 #[serde(untagged)]
 pub enum Part {
     Text(String),
@@ -357,7 +357,7 @@ impl<'de> Deserialize<'de> for Part {
     }
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct StyledPart {
     pub text: String,
@@ -366,7 +366,7 @@ pub struct StyledPart {
     pub bold: Option<bool>,
 }
 
-#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Role {
     pub fg: Option<Color>,
@@ -374,7 +374,7 @@ pub struct Role {
     pub bold: Option<bool>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct State {
     pub fg: Option<Color>,
@@ -444,7 +444,7 @@ pub struct RulerFile {
     pub fg: Option<Color>,
 }
 
-#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Icon {
     pub nf: Option<String>,
