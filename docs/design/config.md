@@ -1,6 +1,12 @@
 # Configuration
 
-The engine reads one TOML file. This document defines the file discovery, the style model and the error policy. It does not define every engine segment; those arrive with their renderers.
+The engine reads one TOML file. This document is the target configuration model. The current parser still implements the earlier partial layout; the status section at the end records the migration order.
+
+`version` is the configuration format version. The phrase "initial implementation" below means the first complete implementation of this document, not `version = 1`.
+
+The old KDL specification has been removed. TOML is the only config language.
+
+Everything through the p10k compatibility section is normative. The implementation-status section is a roadmap and does not define accepted configuration.
 
 ## File discovery
 
@@ -8,167 +14,666 @@ The engine reads one TOML file. This document defines the file discovery, the st
 
 Without `-c`, the engine reads `dirs::config_dir()/p11k/config.toml`. If that file does not exist, the engine starts the shell without a header. There are no presets yet.
 
-There is no environment variable, `include`, `extends` or built-in preset fallback. A future preset feature can add one, but the file format does not reserve a field for it now.
+No environment variable selects a config file, a preset or an include. `dirs::config_dir()` may consult the platform's standard config-directory environment, but that is library behavior, not a config discovery feature.
 
-## Top-level
+There is no `include`, `extends` or built-in preset fallback. A future preset feature can add one, but the file format does not reserve a field for it now.
+
+## Top-level tables
 
 ```toml
 version = 1
 icon-mode = "nerdfont"
+
+[defaults]
+fg = 250
+bg = "none"
+bold = false
+
+[layout]
+left = [["dir"]]
+right = []
+
+[segments.dir]
+fg = 39
+
+[separators]
+icon-padding = "moderate"
+
+[frame]
+[ruler]
+char = "─"
+fg = 8
+
+[icons.folder]
+nf = "󰉋"
+compat = ""
+ascii = "f"
+
+[[dir-classes]]
+pattern = "~/work/**"
+state = "WORK"
+
+[[vcs-remote-icons]]
+pattern = "github"
+icon = "git"
 ```
 
-`version` is required and must be `1`. `icon-mode` is `nerdfont`, `compatible` or `ascii`. The field is optional; the default follows the locale when the icon renderer lands.
+`version` is required and must be `1`. `icon-mode` is optional.
 
-The recognized tables are `defaults`, `layout`, `segments`, `separators`, `frame`, `icons`, `dir-classes` and `vcs-remote-icons`. Unknown keys and unknown top-level tables are errors.
+`layout` is required and must contain `left` and `right`. All other tables are optional. A missing optional table means "use built-in defaults"; a missing `layout` is an error. The top-level example is a complete file; later examples are fragments.
+
+Unknown keys, unknown tables, unknown segment names, unknown states, unknown roles, unknown variables, unknown behavior keys and unknown icon names are errors.
+
+The top-level set is closed:
+
+| Key | TOML type | Required | Default |
+| --- | --- | --- | --- |
+| `version` | integer `1` | yes | none |
+| `icon-mode` | string enum | no | locale-derived |
+| `defaults` | table | no | all built-in style values |
+| `layout` | table with `left` and `right` arrays | yes | none |
+| `segments` | table of segment names to segment definitions | no | empty |
+| `separators` | table | no | built-in separators |
+| `frame` | table | no | no frame decoration |
+| `ruler` | table | no | built-in ruler |
+| `icons` | table of icon names to icon definitions | no | built-in icons |
+| `dir-classes` | array of tables | no | empty |
+| `vcs-remote-icons` | array of tables | no | empty |
+
+No other top-level key is legal.
+
+`version = 1` fixes this grammar and the meaning of the keys above. It does not freeze the segment vocabulary: adding a segment module makes a new name legal within the same version. A configuration that names a segment absent from the running engine is an error, so a file is portable only across engines that implement the names it uses.
+
+## Identifiers
+
+The grammar is part of the spec:
+
+| Kind | Grammar | Example |
+| --- | --- | --- |
+| segment name | `[a-z][a-z0-9_]*` | `dir`, `prompt_char` |
+| state name | `[A-Z][A-Z0-9_]*` | `WORK`, `REMOTE_SUDO` |
+| role name | `[A-Z][A-Z0-9_]*` | `ANCHOR` |
+| variable name | `[a-z][a-z0-9_]*` | `host_short` |
+| environment variable | `[A-Za-z_][A-Za-z0-9_]*` | `HOME` |
+| icon name | `[a-z][a-z0-9_-]*` | `git`, `git-branch` |
+
+Segment and variable names are case-sensitive and lowercase. State and role names are case-sensitive and uppercase. `dir-classes.state` uses the state grammar. TOML field names such as `icon-before-content` are not identifiers; they are fixed keys defined by this document.
+
+## Template grammar
+
+`content` and `parts` text are templates. The scanner is:
+
+```text
+{{                 -> literal {
+}}                 -> literal }
+{name}             -> segment variable named by the variable grammar
+{env:VAR}          -> environment variable named by the environment grammar
+```
+
+Scanning is left to right. `{{{name}}}` is `{{` + `{name}` + `}}`, producing a literal `{`, the value, and a literal `}`. A single unmatched `{` or `}` is an error. Variable values are inserted verbatim and are not parsed again, so a value containing braces does not create another placeholder.
+
+`frame` pieces, `separators` strings and `ruler.char` are literal strings, not templates. They never expand `{}` or environment variables.
 
 ## Colors
 
-A color is one of:
-
-- an integer `0`–`255` for the 256-color palette;
-- a string `#rrggbb` for truecolor;
-- `"default"` for the terminal default;
-- one of `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white` and their `bright` variants.
-
-## Styles
-
-A style has three optional fields:
+Colors are TOML values. Integers may be bare; everything else is a quoted string:
 
 ```toml
-[segments.dir.style]
 fg = 39
-bg = 238
-bold = false
+bg = "none"
+
+# alternative values for one key:
+# fg = "#rrggbb"
+# fg = "default"
+# fg = "brightred"
 ```
 
-`fg` and `bg` are colors; `bold` is a boolean. An omitted field inherits from the next level.
+Accepted forms:
 
-`[defaults]` is the root style for segments:
+- integer `0`–`255` for the 256-color palette;
+- string `"#rrggbb"` for truecolor;
+- string `"default"` for the terminal default;
+- string `"none"` for no background; valid only for `bg`;
+- the lowercase names `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, `brightblack`, `brightred`, `brightgreen`, `brightyellow`, `brightblue`, `brightmagenta`, `brightcyan`, `brightwhite`.
+
+Names are lowercase. `#rrggbb` and names must be quoted because TOML does not allow a bare `#` or an unquoted color name.
+
+A segment is transparent when its effective background is `none`. A missing `bg` inherits through the fallback chain; it is transparent only when no level sets a background and `defaults.bg` is absent or `none`.
+
+## Defaults and built-in values
 
 ```toml
 [defaults]
-fg = "default"
-bg = "default"
+fg = 250
+bg = "none"
 bold = false
 ```
 
-A segment with no `bg` and no `defaults.bg` is transparent.
+`defaults` contains only `fg`, `bg` and `bold`. It never provides content, icon, parts or behavior.
+
+Built-in values, used when no configuration level sets the property:
+
+| Property | Built-in |
+| --- | --- |
+| `defaults.fg` | `"default"` |
+| `defaults.bg` | `"none"` |
+| `defaults.bold` | `false` |
+| `segment.icon-before-content` | `"auto"` |
+| `segment.parts.left` / `right` | `""` |
+| `segment.parts.middle` | `" "` when both icon and content exist |
+| `separators.*.segment` / `sub` | `""` |
+| `separators.left.start` / `right.end` | `""` |
+| `separators.left.end` | `separators.left.segment` |
+| `separators.right.start` | `separators.right.segment` |
+| `separators.*.left-space` / `right-space` | `" "` |
+| `separators.*.sub-fg` | `"default"` |
+| `separators.icon-padding` | `"moderate"` |
+| `layout.prompt-add-newline` | `0` |
+| `layout.show-ruler` | `false` |
+| `layout.right-indent` | `1` |
+| `ruler.char` | `"─"` |
+| `ruler.fg` | `"default"` |
+| frame pieces | absent; no decoration |
+| frame style | inherits `defaults.fg` and `defaults.bold`; `bg = "none"` |
+| `icon-fg` | resolved foreground of the instance |
+
+If a frame table is absent, that decoration is not drawn. If `[separators]` is absent, separator glyphs are empty and boundary spaces use the built-in one space.
+
+## Fallback model
+
+A segment has a definition-level configuration and any number of layout instances. The same segment may appear several times with different overrides.
+
+Every presentation property resolves independently:
+
+```text
+instance state
+→ instance base
+→ segment state
+→ segment base
+→ defaults
+→ built-in default
+```
+
+`defaults` is a style fallback, not a source of segment content. Segment behavior is not part of this chain; it supplies the default content, icon, state list and variables, not presentation properties.
+
+A segment reports a state list, most specific first. At each level, states are tried in that order. The first state that sets the property wins. States the configuration does not mention are skipped, and only after the whole chain has no value does the level's base value apply.
+
+The level order is deliberate. An explicit `fg` on a layout instance overrides the segment's state color for that position. p10k has no instance level, so its state lookup looks more specific; here the position override is the stronger statement.
+
+`behavior` is separate from presentation and resolves as:
+
+```text
+instance behavior
+→ segment behavior
+```
+
+An instance behavior table overrides individual keys of the segment behavior table. It is a shallow overlay; nested tables are replaced as a whole. Unknown behavior keys are errors for that segment.
+
+`states`, `roles` and `parts` are overlays, not whole-table replacements:
+
+- a state entry only supplies the fields it contains; missing fields continue down the chain;
+- a role entry only supplies `fg`, `bg` and `bold`; missing style fields continue down the chain;
+- a part's text and each style field resolve independently; an instance part with only `fg` keeps the segment part's text.
+
+`content` and `icon` are whole-value overrides, not property merges. The first configured value wins; `""` stops the search and hides that part.
+
+The field-specific chains are:
+
+```text
+content:
+instance state → instance → segment state → segment → behavior default
+
+icon:
+instance state → instance → segment state → segment → behavior default icon
+
+parts.<PART>:
+text: instance state → instance → segment state → segment → built-in default
+style: the main presentation chain, including defaults; the highest part piece that sets the field wins
+
+icon-fg:
+the main presentation chain; if no level sets it, the resolved foreground of the instance
+```
+
+`icon-before-content` follows the main presentation chain. `behavior` values are not part of any presentation chain.
 
 ## Layout
 
 ```toml
 [layout]
 left = [
-  ["dir"],
-  [{ text = "  " }],
+  ["context", "dir"],
+  ["vcs"],
 ]
-right = []
+right = [
+  ["time"],
+]
 
 prompt-add-newline = 0
-transient = false
 show-ruler = false
 right-indent = 1
+
+[layout.input]
+left = [["context", "dir", "prompt_char"]]
+right = [["time"]]
 ```
 
-`vcs`, `status`, `time`, `context` and the rest of the segment catalogue are the target model. The current engine accepts `dir` and inline `text` items; any other segment name is rejected until its renderer lands. `"text"` is not a segment reference in a layout line; use an inline table.
+`left` and `right` are arrays of header rows. A row is an array of segment instances. `layout.input` is optional and has at most one left row and one right row; it is the row the user types on.
 
-`left` and `right` are arrays of lines. A line is an array of items. An item is one of:
+Header rows are paired by index after padding the shorter side. When `right` has more rows, the `left` column is padded at the top. When `left` has more rows, the `right` column is padded at the bottom. Empty rows are preserved; the engine never collapses a declared row. A p10k `newline` element maps to a row boundary in the corresponding array.
 
-- a segment name: `"dir"`;
-- an inline table with `text` and its own optional style: `{ text = "  ", fg = 8 }`;
-- an inline table with `segment` and optional `joined`: `{ segment = "vcs", joined = true }`.
+`prompt-add-newline` inserts that many blank rows before the ruler and header. The rows belong to the fixed prompt geometry and count toward the reserved header height. `show-ruler` draws one ruler row immediately below those blank rows and above the first header row. `right-indent` reserves columns to the right of the right column, from 0 to 65535.
 
-The string form is shorthand for `{ segment = "dir" }`. `joined` removes the separator between this item and the item on its left. It replaces the old `_joined` name suffix.
+A header row's right side is omitted when the row's left side, right side, frame pieces and `right-indent` do not fit in the terminal width. The left side stays intact. Each header row makes this decision independently. If the left side alone exceeds the terminal width, the left content is clipped to the terminal width; it is not wrapped. Input-row fitting is the shell's responsibility.
 
-`prompt-add-newline` inserts blank lines between prompts. `transient` is `false`, `true` or `"same-dir"`. `show-ruler` draws a full-width ruler above the header. `right-indent` reserves columns to the right of the right column.
+When `layout.input` is absent, the engine contributes no input segments. `frame.last` is ignored and the shell keeps its existing prompt.
 
-A line with no items is written `[]`. The engine does not invent a line that the configuration does not declare.
+When `layout.input` is present but both rows are empty, the input segment area is empty; `frame.last` is still applied.
+
+Transient prompts are postponed. zsh can implement them with ZLE's `reset-prompt`; fish 4.2 and later has `fish_transient_prompt`; bash and pwsh have no equivalent hook.
+
+### Layout items
+
+Every item is a segment instance:
+
+```toml
+left = [[
+  "dir",
+  { segment = "vcs", joined = true },
+  { segment = "text", content = "hello", icon = "star", fg = 2 },
+  { text = "hello", fg = 2 },
+]]
+```
+
+- `"dir"` is shorthand for `{ segment = "dir" }`.
+- `{ text = "hello" }` is shorthand for `{ segment = "text", content = "hello" }`.
+- An item must contain exactly one of `segment` or `text`. `{ text = "a", content = "b" }` is an error.
+- `joined = true` removes the separator and the `left-space` before this instance. The previous instance's `right-space` remains, so the boundary can still contain that text. It does not merge backgrounds, styles or content, and it has no effect on the first visible item.
+- Instance fields override the segment definition according to the fallback model.
+
+### Row assembly
+
+A header row is assembled in this order:
+
+```text
+frame.<row>.prefix
+→ separators.left.start, when the left column is non-empty
+→ left blocks and their separators
+→ separators.left.end, when the left column is non-empty
+→ separators.right.start, when the right column is non-empty
+→ right blocks and their separators
+→ separators.right.end, when the right column is non-empty
+→ frame.<row>.suffix
+```
+
+An input row is assembled as:
+
+```text
+frame.last.prefix
+→ separators.left.start, when the left column is non-empty
+→ layout.input.left
+→ separators.left.end, when the left column is non-empty
+→ separators.right.start, when the shell has a right prompt and layout.input.right is non-empty
+→ layout.input.right, under the same condition
+→ separators.right.end, under the same condition
+→ frame.last.suffix, when the shell has a right prompt and layout.input.right is non-empty
+   or as a separate right-prompt string at the right edge, when the shell has a right prompt but input.right is empty
+   or after the left column, on bash/pwsh
+```
+
+For header fitting, the left side includes the frame prefix, `separators.left.start`, the left blocks, `separators.left.end` and their spaces. The right side includes `separators.right.start`, the right blocks, `separators.right.end` and their spaces, plus `frame.<row>.suffix` and `right-indent`. The row's right side is omitted when left plus right exceeds the terminal width.
+
+The right column's items are ordered left-to-right as displayed. The whole right column is aligned to the right edge. `separators.right.start` precedes the first visible item and `separators.right.end` follows the last visible item.
 
 ## Segments
 
+A segment definition provides defaults for every instance:
+
 ```toml
 [segments.dir]
+fg = 39
+bg = 238
+bold = false
 icon = "folder"
 icon-fg = 39
 icon-before-content = false
-disabled = false
 
-[segments.dir.style]
-fg = 39
-bg = 238
-
-[segments.dir.states.ANCHOR.style]
+[segments.dir.roles.ANCHOR]
 fg = 39
 
-[segments.dir.behavior]
-shorten-strategy = "truncate_to_unique"
-shorten-dir-length = 1
+[segments.dir.roles.SHORTENED]
+fg = 8
 
 [segments.dir.parts]
 left = ""
 middle = ""
 right = ""
+
+[segments.dir.behavior]
+shorten-strategy = "truncate_to_unique"
+shorten-dir-length = 1
 ```
 
-`icon` names an entry in `[icons]`. When omitted, the segment uses its built-in icon name. `icon-fg` overrides the icon color; otherwise the icon uses the segment foreground. `icon-before-content` puts the icon on the left of the content. `disabled` keeps the definition but skips rendering.
+The presentation fields are:
 
-`style` is the segment's base style. `states.<NAME>.style` overrides it for a state, and `states.<NAME>.char` replaces the segment's glyph for glyph segments. State names are uppercase. The fallback is state style, then segment style, then `[defaults]`.
+```text
+fg, bg, bold
+icon, icon-fg, icon-before-content
+content
+parts.left, parts.middle, parts.right
+roles.<NAME>
+states.<NAME>
+```
 
-`behavior` is a separate table from `style`. A key in `behavior` belongs to the segment implementation, not to the presentation layer. Unknown behavior keys are errors. This separation is deliberate: presentation can be styled without knowing what a segment measures.
+`states.<NAME>` has the same presentation fields except nested `states`. It may contain `roles.<NAME>` style overrides. `roles.<NAME>` contains only `fg`, `bg` and `bold`; it never contains content, icon or parts.
 
-`parts.left`, `parts.middle` and `parts.right` attach text around the icon and content. `left` precedes the icon, `middle` sits between icon and content, `right` follows the content. They inherit the segment style and expand environment variables.
+`content` is a template, not the segment's only source of text. When absent, the segment behavior supplies its default content. When set to `""`, the text is explicitly hidden. A configured `content` produces one span with no role, so role styles do not apply to it.
 
-## Static text
-
-Every layout text item carries its own style. Two text items on the same line are independent:
+`icon` may be:
 
 ```toml
-left = [
-  [
-    { text = "A", fg = 1, bg = 0, bold = true },
-    { text = "B", fg = 2 },
-    "dir",
-  ],
-]
+icon = "folder"                              # named entry in [icons]
+icon = { nf = "…", compat = "…", ascii = "f" } # inline mode table
+icon = ""                                    # explicitly hidden
 ```
 
-`A` uses `fg = 1`, `bg = 0`, `bold = true`; `B` uses `fg = 2` and inherits the rest. They do not share a style.
-
-A text item with no style fields uses the `[segments.text]` style:
+Instances may override presentation fields, `states`, `roles` and `behavior`:
 
 ```toml
-[segments.text.style]
-fg = 8
+left = [[
+  { segment = "dir", fg = 1, icon = "" },
+  { segment = "dir", behavior = { shorten-dir-length = 2 } },
+  { segment = "dir", states = { SHORTENED = { fg = 2 } } },
+]]
 ```
 
-Inline fields win over `[segments.text]`, which wins over `[defaults]`. `[segments.text]` is a fallback, not a shared style: an inline `fg` on one item does not affect the next item.
+### Segment catalogue
 
-Text expands `$VAR` and `${VAR}`; `$$` is a literal `$`. An unset variable expands to an empty string. The first header slice renders text literally; expansion belongs to the renderer work.
+Segment names use the identifier grammar `[a-z][a-z0-9_]*`. The registry declares, for each segment name, its states, roles, variables, behavior schema and input-row support.
+
+This table is the normative initial catalogue:
+
+| Segment | Status | States | Roles | Variables | Default content | Default icon | Input row |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `dir` | implemented | `NOT_WRITABLE`, `NON_EXISTENT`, plus class states | `ANCHOR`, `SHORTENED` | `cwd` | current path | `folder` | yes |
+| `text` | implemented | none | none | `env:*` | empty | none | yes |
+| `context` | planned | `ROOT`, `REMOTE_SUDO`, `REMOTE`, `SUDO`, `DEFAULT` | none | `user`, `host`, `host_short` | `{user}@{host_short}` | none | yes |
+| `vcs` | planned | `CLEAN`, `MODIFIED`, `UNTRACKED`, `LOADING`, `CONFLICTED` | none | `branch`, `staged`, `unstaged`, `untracked`, `conflicted`, `ahead`, `behind`, `stash`, `commit`, `remote` | built-in formatter | `git` | snapshot |
+| `time` | planned | none | none | `time` | `{time}` | `time` | yes |
+| `prompt_char` | planned | `OK`, `ERROR` | none | none | `❯` | none | yes |
+
+`env:*` means that `text` accepts `{env:VAR}` but declares no ordinary variable names. The `vcs` row is snapshot-only because its data can be expensive and the input row is not refreshed while typing.
+
+The input-row capability is one of `yes`, `snapshot` or `no`. `yes` may be rendered on every prompt. `snapshot` is legal in `layout.input`; its data is computed once per prompt and reused by repeated instances, while the input row is never refreshed while typing. `no` makes a segment illegal in `layout.input`. A segment repeated in one input row is allowed unless its schema says otherwise.
+
+`dir` also has built-in classes:
+
+| State | Pattern | Default icon |
+| --- | --- | --- |
+| `HOME` | `~` | `home` |
+| `HOME_SUBFOLDER` | `~/**` | `home-sub` |
+| `ETC` | `/etc/**` | `etc` |
+| `DEFAULT` | `**` | `folder` |
+
+`ETC` matches `/etc` itself and every path below it; `HOME_SUBFOLDER` matches paths below the home directory.
+
+If `dir-classes` is present, including an empty array, it replaces the built-in class table; if the key is absent, the built-in classes above are used. An empty array therefore leaves every path without a class. User classes are matched in declaration order. A path that matches none of them has no class state. Because the replacement removes the built-ins, a user class may reuse a built-in state name such as `HOME` or `DEFAULT` without a conflict.
+
+The `dir` behavior schema:
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `shorten-strategy` | enum: `truncate_to_unique`, `truncate_middle`, `truncate_from_right`, `truncate_to_last`, `truncate_to_first_and_last`, `truncate_absolute`, `truncate_absolute_chars`, `truncate_with_folder_marker`, `truncate_with_package_name` | `truncate_to_unique` | path shortening strategy |
+| `shorten-dir-length` | integer `1..=20` | `1` | shortened component length |
+| `shorten-delimiter` | string | `"…"` | delimiter inserted by shortening |
+| `shorten-folder-marker` | glob string | built-in marker set | directory entries that make a component an anchor |
+| `home-abbreviation` | string | `"~"` | replacement for the home directory |
+| `path-absolute` | boolean | `false` | always show an absolute path |
+| `omit-first-character` | boolean | `false` | omit the leading path separator when shortened |
+| `path-separator-foreground` | color | unset | foreground for path separators |
+| `path-highlight-foreground` | color | unset | foreground for the last component |
+| `path-highlight-bold` | boolean | `false` | bold the last component |
+| `show-writable` | `false`, `true`, `"v2"`, `"v3"` | `false` | writability state selection |
+
+These `dir` keys are part of the normative schema. The current renderer may validate a key without painting it; the schema-only keys are listed in the implementation status.
+
+The `vcs` behavior schema:
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `branch-icon` | icon name or `""` | `"git-branch"` | branch glyph |
+| `untracked-icon` | icon name or `""` | `"git-untracked"` | untracked glyph |
+| `commit-icon` | icon name or `""` | `"git-commit"` | commit glyph |
+| `max-num-staged` | integer `-1..` | `1` | `-1` unlimited, `0` hide, `1` icon only, `>1` cap |
+| `max-num-unstaged` | integer `-1..` | `1` | same encoding |
+| `max-num-untracked` | integer `-1..` | `1` | same encoding |
+| `max-num-conflicted` | integer `-1..` | `1` | same encoding |
+| `max-index-size-dirty` | integer `-1..` | `-1` | above this many index files, counts are unknown; `-1` disables |
+| `disabled-workdir-pattern` | path glob | unset | skip repositories whose absolute workdir matches |
+| `backends` | array of enum (`git`, `svn`, `hg`) | `["git"]` | VCS backends |
+
+`disabled-workdir-pattern` uses the same simple glob grammar as `dir-classes.pattern`, anchored against the absolute workdir path. zsh extended glob alternation is not part of that grammar and is listed as a gap.
+
+`text`, `context` and `prompt_char` have an empty behavior schema. `time` has one field:
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `format` | strftime string | `"%H:%M:%S"` | format of `{time}` |
+
+The initial implementation provides only `dir` and `text`. The planned rows are normative target schemas, not currently registered names; the engine rejects them until their modules exist. Adding a module makes a new segment name legal within `version = 1`.
+
+The p10k compatibility table maps configuration concepts, not every p10k segment parameter. p10k segments not registered in this engine, including `status`, `background_jobs`, `history`, `command_execution_time`, `kubecontext`, language runtimes, cloud segments and the other entries in the p10k prompt arrays, are not implemented yet; the registry rejects them until their modules exist.
+
+### States
+
+State names and their order come from the segment implementation. The configuration may only provide overlays for declared states.
+
+A segment returns a state chain, most specific first. Most segments return one state, such as `MODIFIED` or `CLEAN`. `context` returns exactly one of `ROOT`, `REMOTE_SUDO`, `REMOTE`, `SUDO` or `DEFAULT`; those states are mutually exclusive and do not layer. A state the configuration does not mention is skipped; the base value applies only after the whole chain has no value.
+
+`dir-classes` may introduce class states such as `WORK`. The compiler adds the base state and its derived state names to the `dir` state set, so they can be styled even when `show-writable` is disabled. Derived states are emitted only when the behavior enables them.
+
+### Roles
+
+A segment's content is a list of spans. A span may carry a role declared by the segment:
+
+```text
+content = [normal, { role = "ANCHOR", text = "~" }, …]
+```
+
+This is segment output, not configuration syntax. The configuration styles roles:
+
+```toml
+[[dir-classes]]
+pattern = "~/work/**"
+state = "WORK"
+```
+
+```toml
+[segments.dir.roles.ANCHOR]
+fg = 39
+
+[segments.dir.states.WORK.roles.ANCHOR]
+fg = 2
+```
+
+For a role span, each style property resolves as:
+
+```text
+instance state roles.<ROLE>
+→ instance roles.<ROLE>
+→ instance state
+→ instance base
+→ segment state roles.<ROLE>
+→ segment roles.<ROLE>
+→ segment state
+→ segment base
+→ defaults
+→ built-in default
+```
+
+The first source that sets the property wins. All instance-level sources come before all segment-level sources. A role that sets only `fg` leaves `bg` and `bold` to the state, segment and defaults chain.
+
+A configured `content` template replaces the segment's span list and produces one span with no role. Role styles are then unused for that instance.
+
+### Visibility
+
+A block is visible when at least one of these is non-empty after rendering:
+
+- the content;
+- the icon;
+- `parts.left`;
+- `parts.middle`;
+- `parts.right`.
+
+A configured `content = ""` hides content. A configured `icon = ""` hides the icon. An icon whose active mode slot has no glyph is hidden. A template that renders to an empty string is hidden. `parts.middle` renders only when both icon and content exist.
+
+A hidden block does not participate in separator calculation and is skipped when `joined` looks for the previous visible instance. `prompt_char` is usually the only reason an otherwise empty input row remains visible.
+
+## Content templates
+
+The scanner is defined in Template grammar. `content` and `parts` text use it with these rules:
+
+- Variable names are declared by the segment implementation. An unknown name is a compile-time error.
+- `{env:VAR}` accepts any environment variable name; it is not declared per segment. An unset environment variable expands to an empty string. The engine reads its own environment, which it inherits from the shell that started it.
+- Every segment variable is optional. A declared variable that has no value at render time expands to an empty string.
+- There is no conditional, default value, date formatting or inline color syntax.
+- A segment that needs formatted data exposes formatted variables, for example `{time}`.
+- No zsh evaluation, command substitution or prompt escape expansion.
+
+## Icons
+
+```toml
+[icons.folder]
+nf = "󰉋"
+compat = ""
+ascii = "f"
+```
+
+The slots are `nf`, `compat` and `ascii`. An empty slot means that mode has no glyph. An omitted slot falls back to the engine's built-in glyph for that icon name.
+
+The initial built-in icon names are `folder`, `home`, `home-sub`, `etc`, `git`, `git-branch`, `git-untracked`, `git-commit`, `user`, `lock`, `ok`, `error`, `star` and `time`. Their glyphs are engine assets; this document fixes the names, not the code points.
+
+`[icons.<name>]` defines a new icon or overrides a built-in one with the same name. An inline table accepts only `nf`, `compat` and `ascii`; any other key is an error. A referenced icon name that is neither built in nor defined in `[icons]` is an error. `dir-classes.icon` and the `vcs` behavior icon fields accept an icon name or `""`; they do not accept an inline table.
+
+`icon-mode` maps to a slot:
+
+| `icon-mode` | Slot |
+| --- | --- |
+| `nerdfont` | `nf` |
+| `compatible` | `compat` |
+| `ascii` | `ascii` |
+
+When `icon-mode` is absent, a UTF-8 locale selects `nerdfont`; a non-UTF-8 locale selects `ascii`.
+
+A built-in named icon that omits the active mode slot uses the built-in glyph for its name. A custom `[icons.<name>]` that omits the active mode slot falls back to its `nf` slot; if `nf` is also absent, no glyph is shown. An inline icon table follows the same custom-icon fallback.
+
+`icon-fg` resolves through the same fallback chain as the other presentation fields. When it is unset at every level, the icon uses the resolved foreground of the instance; if that is also unset, it uses `defaults.fg`.
+
+`icon-before-content` is `"auto"`, `true` or `false`. `"auto"` puts the icon before the content on a left column and after it on a right column. The built-in value is `"auto"`.
+
+`icon-padding` is an enum:
+
+```toml
+[separators]
+icon-padding = "moderate"
+```
+
+- `none`: no automatic space between icon and content.
+- `moderate`: a space only when both icon and content exist.
+- `always`: a space whenever an icon exists.
+
+The automatic padding sits between the icon and the content, on the content side, regardless of `icon-before-content`. The default is `moderate`.
+
+Automatic padding and `parts.middle` stack. With the default `moderate` padding and the default `parts.middle`, an icon and content are separated by two spaces.
+
+## Parts
+
+`parts` are attached text around the icon and content:
+
+```text
+parts.left
+→ icon
+→ automatic icon padding
+→ parts.middle
+→ content
+→ parts.right
+```
+
+A part is a string or a styled piece:
+
+```toml
+[segments.dir.parts]
+left = { text = "in ", fg = 8 }
+middle = " "
+right = ""
+```
+
+- `parts.left` precedes the icon.
+- `parts.middle` sits between icon and content and is rendered only when both exist.
+- `parts.right` follows the content.
+- Part text uses the part chain above. Each style field uses the main presentation chain; a styled piece's field is the highest value before that chain.
+- Part text uses the same template language as `content`.
+- When unset, `parts.middle` defaults to one space. An explicit empty string disables it.
+
+A styled part requires `text` and accepts only `text`, `fg`, `bg` and `bold`; it has no icon or nested `parts`.
+
+When `icon-before-content = false`, or on a right column under `"auto"`, the visual order is:
+
+```text
+parts.left
+→ content
+→ parts.middle
+→ automatic icon padding
+→ icon
+→ parts.right
+```
+
+`parts.left` and `parts.right` stay at the line-facing edges; `parts.middle` stays on the content/icon boundary.
+
+The initial implementation has one `parts.middle` per segment. p10k's separate `RIGHT_MIDDLE_WHITESPACE` is not implemented yet; it can be added as a second field without changing the fallback model.
 
 ## Separators
 
 ```toml
 [separators]
-segment = ""
-sub = ""
-gap = ""
-sub-fg = "default"
-gap-fg = "default"
+icon-padding = "moderate"
 
 [separators.left]
+segment = ""
+sub = ""
 start = ""
 end = ""
+left-space = ""
+right-space = ""
+sub-fg = "default"
 
 [separators.right]
+segment = ""
+sub = ""
 start = ""
 end = ""
+left-space = ""
+right-space = ""
+sub-fg = "default"
 ```
 
-`segment` separates two segments. `sub` separates segments with the same background, so it sits on that background. `gap` fills the space between the left and right columns.
+`segment` separates two visible segment blocks. `sub` separates neighbours with the same background. `start` and `end` bracket the column. `left-space` and `right-space` are boundary text on each side of a block. `sub-fg` colors the sub separator.
 
-`left.start` and `left.end` bracket the left column; `right.start` and `right.end` bracket the right column. `sub-fg` colors the sub separator; `gap-fg` colors the gap filler. The powerline arrows themselves use the neighboring segment backgrounds and need no separate color.
+Separator strings are literal text, not templates.
 
-## Frame
+`left-space` and `right-space` inherit the style of the block they touch. At a column edge with no block, they use `defaults`.
+
+Separator colors are not independent of the blocks:
+
+- A left `segment` arrow uses the previous block's background as its foreground and the current block's background as its background.
+- A right `segment` arrow uses the current block's background as its foreground and the previous block's background as its background.
+- `start` and `end` use the adjacent block's background as their foreground; their background stays at the terminal default.
+- A `sub` separator uses the current block's background and `sub-fg`.
+
+A `segment` or `sub` separator requires two adjacent blocks with backgrounds. When either block is transparent, no arrow is emitted. `start` and `end` are emitted only for a non-empty column. When no block background is available, their foreground falls back to the terminal default and their background stays at the terminal default. An empty column emits neither.
+
+`joined = true` suppresses the `segment`, the `sub`, and the `left-space` of the joined instance. The previous instance's `right-space` remains. It does not merge backgrounds.
+
+## Frame and ruler
 
 ```toml
 [frame.style]
@@ -184,29 +689,111 @@ suffix = "│"
 
 [frame.last]
 prefix = "╰─"
-suffix = "❯ "
+suffix = ""
 ```
 
-`frame.style` is the default for every piece. A piece is a string or an inline table with `text` and optional `fg`, `bg`, `bold`.
+A frame piece is a string or a styled piece with `text`, `fg`, `bg` and `bold`. A piece resolves its own fields first, then `frame.style`, then `defaults` for `fg` and `bold`. It never inherits `defaults.bg`; an explicit `frame.style.bg` applies.
 
-`first` is the first header row. `newline` is each later header row. `last` is the input line; `last.prefix` and `last.suffix` are part of the shell prompt and do not affect header geometry.
+A styled frame piece requires `text`; the only accepted keys are `text`, `fg`, `bg` and `bold`. A string piece is literal text. Frame pieces and separator strings are never templates.
 
-Frame pieces inherit `fg` and `bold` from `[defaults]`, but not `bg`. A frame background stays transparent unless the piece sets it.
+`frame.first` decorates the first header row, `frame.newline` later header rows, and `frame.last` the input row.
 
-## Icons
+`frame.last.prefix` precedes `layout.input.left`. `frame.last.suffix` is the line-end decoration. The input prompt glyph belongs in `layout.input.left` as a text or `prompt_char` item; it is not the frame suffix.
+
+On zsh and fish, `frame.last.suffix` follows `layout.input.right` when its rendered string is non-empty. When the row is absent or renders empty, the suffix is a separate right-prompt string at the right edge; it does not follow `layout.input.left`. On bash and pwsh, which have no right prompt, `separators.right.start` and `right.end` are omitted and the suffix is appended after the left column; it is not right-aligned.
 
 ```toml
-[icons.folder]
-nf = "󰉋"
-compat = ""
-ascii = ""
+[ruler]
+char = "─"
+fg = 8
 ```
 
-The slots are `nf`, `compat` and `ascii`. An empty string means that mode has no glyph. An omitted slot falls back to the engine's built-in glyph for that icon name and mode.
+The ruler is drawn below `prompt-add-newline` blank rows and above the first header row when `layout.show-ruler` is true. `ruler.char` must be exactly one Unicode scalar with display width 1; it is repeated to the terminal width. An empty, multi-character or zero/wide character is a compile-time error.
 
-The icon name is the key: `folder`, `git`, `python`, `ok`, `error` and so on. Segments reference a name through `segments.<name>.icon`, or use their built-in name when the field is absent.
+## Prompt character
 
-The glyph color comes from `segments.<name>.icon-fg`, then the segment foreground, then `[defaults]`. Icons do not carry their own style.
+`prompt_char` is an ordinary segment. The input row usually places it at the end of `layout.input.left`:
+
+```toml
+[layout.input]
+left = [["context", "dir", "prompt_char"]]
+
+[segments.prompt_char]
+content = "❯"
+
+[segments.prompt_char.states.OK]
+content = "❯"
+
+[segments.prompt_char.states.ERROR]
+content = "✘"
+```
+
+`prompt_char` uses the last command's exit status to select `OK` or `ERROR` at prompt time. p10k's keymap dimension (`VIINS`, `VICMD`, `VIVIS`, `VIOWR`) is postponed with live input-line refresh. The input row is not refreshed on keymap changes in the initial implementation, so `states.OK_VICMD` and the other keymap combinations are not exposed yet.
+
+## Input row
+
+`layout.input` uses the same segment instances and fallback model as the header. It has three constraints:
+
+- It is rendered once at prompt time and is not refreshed while the user types. Live input-line refresh is postponed, not permanently excluded; it has no target version.
+- zsh has `zle-line-pre-redraw`, fish has explicit widgets or `commandline -f repaint`, and bash/pwsh have no general per-keystroke prompt hook. A future version may add zsh-only or per-shell refresh, but the initial implementation does not promise it.
+- The right side is rendered only for zsh and fish. bash and pwsh have no native right prompt; the engine logs once and ignores `layout.input.right` for them.
+
+In this document, "the shell has a right prompt" means zsh or fish. `layout.input.right` is non-empty when its rendered string is non-empty; an absent row or a row whose segments all render empty counts as empty.
+
+The rendered left and right sides are encoded in the target shell's prompt syntax. zsh uses its prompt escapes, bash uses `PS1`, fish uses `fish_prompt`/`fish_right_prompt`, and pwsh uses its `prompt` function. The encoder escapes shell metacharacters such as `%` for zsh; templates produce text, not pre-escaped prompt strings.
+
+The input row cannot be painted after the shell prints it. It must reach the shell before the prompt is displayed. The handshake is:
+
+```text
+shell announces prompt state
+→ engine renders header and input row
+→ engine returns header row count, input left/right and right indent
+→ shell installs the prompt strings
+→ shell prints the reserved rows, the prompt-ready signal and the input row
+→ engine paints the header when the signal reaches it
+```
+
+The header row count is the number of lines the shell reserves above the input row. It includes `prompt-add-newline` blank rows and the ruler row. When `layout.input` is absent, the handshake still reserves the header rows; the ack carries empty input strings and `frame.last` is ignored.
+
+The exact wire format belongs to the protocol design.
+
+The initial implementation renders synchronously. Slow segments delay the prompt; no loading placeholder or background repaint exists yet. The render context and segment boundary are designed so asynchronous header updates can be added later without changing the input row contract.
+
+## Context
+
+`context` is an ordinary segment. It reads the render context:
+
+```text
+user, host, host_short
+cwd
+shell
+terminal columns
+last exit code, pipestatus, command duration
+background jobs
+sudo, remote (SSH), root
+```
+
+Example:
+
+```toml
+[segments.context]
+content = "{user}@{host_short}"
+
+[segments.context.states.SUDO]
+fg = 178
+
+[segments.context.states.REMOTE]
+content = "{user}@{host}"
+
+[segments.context.states.ROOT]
+bold = true
+```
+
+p10k's `CONTEXT_TEMPLATE` becomes `content`; state-specific templates become `states.<STATE>.content`; state colors become `states.<STATE>.fg`; `CONTEXT_*_VISUAL_IDENTIFIER_EXPANSION` becomes the icon override.
+
+The segment does not execute zsh. `{user}`, `{host}` and `{host_short}` are declared variables supplied by the Rust implementation. `ROOT` is selected alone when the user is root, so root styling never inherits `REMOTE_*` or `SUDO` state values. Otherwise the segment selects `REMOTE_SUDO`, `REMOTE`, `SUDO` or `DEFAULT`.
+
+The render-context list above is not a template-variable list. Only variables declared by the segment can appear in `content`.
 
 ## Directory classes
 
@@ -214,57 +801,195 @@ The glyph color comes from `segments.<name>.icon-fg`, then the segment foregroun
 [[dir-classes]]
 pattern = "~/work/**"
 state = "WORK"
-icon = "star"
+icon = "folder"
 ```
 
-`dir` matches `$PWD` against each class in order. The first match picks the state and icon. `pattern` supports `~`, `*`, `?`, `[...]` within a path component and `**` across components. The class table replaces the old flat `dir-classes` node.
+`pattern` and `state` are required; `icon` is optional. An omitted `icon` keeps the segment's default icon. `dir` matches the current directory against each class in order. The first match picks the base state and icon.
 
-## Remote icons
+`pattern` matches the whole path. `~` is expanded only at the start. `*`, `?` and `[...]` match within one path component; `**` matches zero or more components. Matching is case-sensitive; dotfiles are matched normally.
+
+Inside `[...]`, ranges (`a-z`) and negation (`!` or `^` as the first character) are supported. A backslash escapes the next character. `**` matches zero or more complete components, so `a/**/b` matches `a/b`. `~user` is not expanded. An invalid pattern is a compile-time error.
+
+The class state and the names it can derive are added to the `dir` state set at compile time. `show-writable` controls how the state is selected:
+
+| `show-writable` | Non-writable | Non-existent |
+| --- | --- | --- |
+| `false` or absent | base state | base state |
+| `true` | `NOT_WRITABLE` (no class suffix) | `NOT_WRITABLE` |
+| `"v2"` | `<CLASS>_NOT_WRITABLE` | `<CLASS>_NOT_WRITABLE` |
+| `"v3"` | `<CLASS>_NOT_WRITABLE` | `<CLASS>_NON_EXISTENT` |
+
+When no class matches, the classless `NOT_WRITABLE` and `NON_EXISTENT` names are emitted. With a matched class, `"v2"` and `"v3"` emit that class's `<CLASS>_...` form. A class entry provides the base state. The compiler registers classless `NOT_WRITABLE` and `NON_EXISTENT`, and, for each class, `<CLASS>_NOT_WRITABLE` and `<CLASS>_NON_EXISTENT` for validation. The bare suffixes `_NOT_WRITABLE` and `_NON_EXISTENT` are not state names.
+
+`truncate_to_unique` uses the terminal column count as its width budget. It does not reserve columns for the command line the user is typing; p10k's command-line-aware budgets are not implemented yet.
+
+## VCS remote icons
 
 ```toml
-[vcs-remote-icons]
-github = ""
-gitlab = ""
+[[vcs-remote-icons]]
+pattern = "github"
+icon = "git"
 ```
 
-`vcs` matches the remote URL against these keys in declaration order. An unmatched remote uses the default git icon.
+`pattern` is required and must be non-empty. `vcs` lowercases both the remote URL and the pattern, removes embedded credentials, and matches the pattern as a substring of the remaining URL. The first matching array entry wins. An omitted `icon` keeps the segment's default icon; `icon = ""` disables it. An unmatched remote uses the built-in git icon. A custom `[icons.git]` overrides that built-in glyph.
 
-## Validation
+The `vcs` behavior owns the icons and counters inside its content:
 
-- `version` is required and must be `1`.
-- Unknown keys, unknown segment names and unknown behavior keys are errors. Icon names will be validated when the icon renderer lands.
-- A color outside the accepted forms is an error.
-- `layout.left` and `layout.right` must exist; either may be empty.
+```toml
+[segments.vcs.behavior]
+branch-icon = "git-branch"
+untracked-icon = "git-untracked"
+commit-icon = "git-commit"
+max-num-staged = 2
+max-num-unstaged = 2
+max-num-untracked = 2
+```
+
+These icon values are icon names in `[icons]`, not the segment's visual identifier. The `vcs` behavior schema defines these initial icon, cap, index-size, workdir-pattern and backend fields; other p10k `VCS_*` fields are not defined yet. They are validated like any other icon name.
+
+## Validation and schema
+
+Validation runs in this order, and the first failure stops:
+
+1. TOML syntax.
+2. Top-level closed set and value types.
+3. `defaults` shape: only `fg`, `bg` and `bold`.
+4. `layout` presence, row shape and item shape.
+5. Segment definition, instance, state, role and part shape, including required part `text`.
+6. `dir-classes` and `vcs-remote-icons` entry shape, required keys and unknown keys.
+7. Colors, frame/separator pieces and icon specifications.
+8. Collect `dir-classes` base states.
+9. Resolve segment names in `[segments]` and layout instances.
+10. Validate state and role names against the registry.
+11. Validate `behavior` against the segment schema.
+12. Resolve icon names and custom `[icons]` entries.
+13. Parse and validate templates, including variable names.
+14. Cross-checks.
+
+Validation failure is fatal before the shell starts and prints the failing path. The engine does not continue with a partial theme.
+
+Errors are reported in these categories: TOML syntax, table/field shape, unknown name, out-of-range value, behavior-schema violation, template error and semantic cross-check. The first error stops validation; later independent errors are not collected into one report.
+
+Step 14 checks these rules:
+
+- a `vcs-remote-icons.pattern` must be non-empty;
+- two `dir-classes` entries must not produce the same base state;
+- a segment used in `layout.input` must declare `input-row = "yes"` or `"snapshot"`; a `"snapshot"` segment is computed once per prompt, reused by repeated instances and is not refreshed while typing;
+- a segment definition with no configured fields is valid; it uses the segment defaults.
+
+- `version` must be `1`.
+- `layout` is required and must contain `left` and `right`.
+- Optional tables may be omitted; a missing table uses built-in defaults.
+- Unknown keys, tables, segment names, states, roles, variables, behavior keys and icon names are errors.
+- Colors outside the accepted forms are errors. `"none"` is accepted only for `bg`.
+- `layout.input` has at most one row on each side; an empty row is allowed.
 - `prompt-add-newline` is a non-negative integer; `right-indent` is an integer from 0 to 65535.
-- `transient` is a boolean or `"same-dir"`.
-- A layout text item accepts only `text`, `fg`, `bg` and `bold`; any other key is an error.
-- A segment name in a layout line must be one the engine implements; unknown names are errors. A missing `[segments]` definition uses engine defaults.
-- An explicit `-c` file that is missing, unreadable or invalid is an error. A default file that exists but cannot be read or parsed is also an error. A missing default file is not an error; it disables the header.
+- A layout item must contain exactly one of `segment` or `text`; the string form is a segment shorthand.
+- `joined` is valid only on a layout instance.
+- `roles.<NAME>` contains only `fg`, `bg` and `bold`; `states.<NAME>` must not contain nested `states`.
+- `icon-before-content` is `"auto"`, `true` or `false`.
+- `show-writable` is `false`, `true`, `"v2"` or `"v3"`.
+- Each `dir-classes` entry has `pattern` and `state`; each `vcs-remote-icons` entry has `pattern`.
+- A custom `[icons.<name>]` adds that name to the set of known icon names.
+- An explicit `-c` file that is missing, unreadable or invalid is an error and prevents the shell from starting. A default file that exists but cannot be read or parsed, including semantic validation errors, has the same effect. A missing default file disables only the header; the shell still starts.
 
-## Crates
+Segment implementations expose their states, roles, variables and behavior schema to the registry. The schema generator builds `segments.<name>.behavior` from those declarations. `behavior` stays a JSON value during raw parsing and is handed to the segment's typed parser at compile time.
 
-| Role | Crate |
+State, role and variable descriptions are added when the documentation and schema generators consume them.
+
+## p10k compatibility
+
+| p10k | New model |
 | --- | --- |
-| TOML | `toml` |
-| Serde types | `serde` |
-| Error path | `serde_path_to_error` |
-| JSON Schema | `schemars` |
-| Later config writer | `toml_edit` |
+| `LEFT_PROMPT_ELEMENTS` / `RIGHT_PROMPT_ELEMENTS` | `layout.left` / `layout.right` |
+| `_joined` suffix | `joined = true` |
+| `DISABLE_RPROMPT` | `layout.right = []`, no non-empty `layout.input.right`, and clear `frame.*.suffix` |
+| `FOREGROUND` / `BACKGROUND` | `fg` / `bg` |
+| `BACKGROUND` empty | `bg = "none"` |
+| `CONTENT_EXPANSION` | `content` template, not zsh |
+| `VISUAL_IDENTIFIER_EXPANSION` | `icon` name or inline mode table; no arbitrary text |
+| `ICON_BEFORE_CONTENT` | `icon-before-content`; `"auto"` reproduces the side-dependent default |
+| `PREFIX` / `SUFFIX` | `parts.left` / `parts.right`, literal text and templates only |
+| `LEFT_MIDDLE_WHITESPACE` | `parts.middle`, only with icon and content |
+| `ICON_PADDING` | no direct equivalent; `separators.icon-padding` only controls automatic icon/content spacing |
+| `CONTEXT_TEMPLATE` | `segments.context.content` |
+| `CONTEXT_<STATE>_TEMPLATE` | `segments.context.states.<STATE>.content` |
+| `CONTEXT_<STATE>_FOREGROUND` | `segments.context.states.<STATE>.fg` |
+| `DIR_ANCHOR_*` / `DIR_SHORTENED_*` | `segments.dir.roles.ANCHOR` / `SHORTENED` |
+| `DIR_WORK_ANCHOR_*` | `segments.dir.states.WORK.roles.ANCHOR` |
+| `<SEGMENT>_<STATE>_*` | `segments.<SEGMENT>.states.<STATE>` |
+| `MODE=nerdfont-complete` / `MODE=nerdfont-fontconfig` | `icon-mode = "nerdfont"` (complete icon table); `nerdfont-v3` is not mapped |
+| `SHOW_RULER` / `RULER_CHAR` / `RULER_FOREGROUND` | `layout.show-ruler` / `[ruler]` |
+| `PROMPT_ADD_NEWLINE` / `_COUNT` | `layout.prompt-add-newline`; migrate `enabled ? count : 0` |
+| `MULTILINE_*_PROMPT_PREFIX/SUFFIX` | `frame.first/newline/last`; embedded `%F...%f` colors must be split into frame `fg` |
+| `LEFT/RIGHT_SEGMENT_SEPARATOR` | `separators.left/right.segment` |
+| `LEFT/RIGHT_SUBSEGMENT_SEPARATOR` | `separators.left/right.sub`; embedded colors must be split into `sub-fg` |
+| `{LEFT,RIGHT}_PROMPT_FIRST_SEGMENT_START_SYMBOL` / `{LEFT,RIGHT}_PROMPT_LAST_SEGMENT_END_SYMBOL` | `separators.left/right.start/end`; the built-in `left.end` and `right.start` fall back to the side's `segment` |
+| `LEFT/RIGHT_{LEFT,RIGHT}_WHITESPACE` | `separators.left/right.{left,right}-space` |
+| `WHITESPACE_BETWEEN_{LEFT,RIGHT}_SEGMENTS` | the default for both `separators.left/right.left-space` and `right-space` |
+| `VCS_GIT_REMOTE_ICONS` | `vcs-remote-icons`; substring patterns, not zsh extended glob |
+| `SHORTEN_STRATEGY` | `segments.dir.behavior.shorten-strategy` |
+| `SHORTEN_DIR_LENGTH` | `segments.dir.behavior.shorten-dir-length` |
+| `SHORTEN_DELIMITER` | `segments.dir.behavior.shorten-delimiter` |
+| `DIR_SHOW_WRITABLE` | `segments.dir.behavior.show-writable` |
+| `SHORTEN_FOLDER_MARKER` | `segments.dir.behavior.shorten-folder-marker`; simple glob, not zsh extended glob |
+| `VCS_DISABLED_WORKDIR_PATTERN` | `segments.vcs.behavior.disabled-workdir-pattern`; simple glob, not zsh extended glob |
+| `VCS_BACKENDS` | `segments.vcs.behavior.backends`; `git`, `svn` and `hg` are accepted, but only `git` is implemented |
+| `DIR_CLASSES` | `dir-classes`; the key's presence, including an empty array, replaces the built-in HOME/HOME_SUBFOLDER/ETC/DEFAULT table |
+| `POWERLEVEL9K_BACKGROUND` | `defaults.bg`; frame backgrounds remain explicit |
+| `VCS_BRANCH_ICON` / `VCS_UNTRACKED_ICON` / `VCS_COMMIT_ICON` | `segments.vcs.behavior.{branch,untracked,commit}-icon`, values reference `[icons]` |
+| `PROMPT_CHAR_*_CONTENT_EXPANSION` | no direct equivalent; `segments.prompt_char.states.{OK,ERROR}.content` covers prompt-time OK/ERROR only |
 
-No hand-written TOML parser. The shared config types derive `JsonSchema`. A segment's `behavior` stays a JSON value for now, so per-segment behavior schemas are still to do; generating and checking in the schema file is also still to do.
+### Status of gaps
+
+The items below are not equivalent to "impossible". They are separated by what would have to change.
+
+Shell limitations:
+
+- live input-line refresh is postponed. zsh could do it through `zle-line-pre-redraw`, fish only through explicit widgets or `commandline -f repaint`, and bash/pwsh have no general per-keystroke prompt hook; a future version may support it per shell;
+- right prompt: zsh and fish expose one; bash and pwsh do not.
+
+Deliberate configuration boundaries:
+
+- arbitrary zsh in `CONTENT_EXPANSION`, `VISUAL_IDENTIFIER_EXPANSION`, `PREFIX` and `SUFFIX`;
+- embedded prompt escapes in separator or frame strings; use `fg`/`bg` fields instead;
+- p10k `custom_*` segments and the shell segment API.
+
+These could be added by embedding a shell evaluator or a plugin ABI, but they would make the config executable and bypass compile-time validation.
+
+Requires a config-model extension:
+
+- `nerdfont-v3`, `flat`, `awesome-*` and the remaining icon tables; `icon-mode` has only three values;
+- `PROMPT_ON_NEWLINE`, `RPROMPT_ON_NEWLINE`, `EMPTY_LINE_*` and multiline gap characters; they need new layout fields;
+- per-segment first/last column symbols; only column-level separators exist;
+- `RIGHT_MIDDLE_WHITESPACE` as a value separate from `parts.middle`;
+- p10k `ICON_PADDING` glyph-table transformations;
+- zsh extended glob syntax in `DIR_CLASSES`, `VCS_GIT_REMOTE_ICONS`, `SHORTEN_FOLDER_MARKER` and `VCS_DISABLED_WORKDIR_PATTERN`;
+- hyperlinks and delimiters for tab completion;
+- italic, underline and other text effects beyond `fg`, `bg` and `bold`.
+
+Requires engine/protocol work:
+
+- `*_SHOW_ON_COMMAND` and keymap-driven `prompt_char` updates; they depend on live input-line refresh;
+- transient prompts; zsh can use ZLE, fish has `fish_transient_prompt`, bash and pwsh have no equivalent;
+- instant prompt, `p10k display` and asynchronous header repaint;
+- `svn` and `hg` VCS backends; the schema accepts them, but only `git` is implemented;
+- right-column overlap handling beyond hiding a row's whole right side.
+
+Behavior fields still to be defined by segment modules:
+
+- `DIR_MAX_LENGTH`, `DIR_MIN_COMMAND_COLUMNS(_PCT)` and `DIR_TRUNCATE_BEFORE_MARKER`;
+- the remaining p10k `VCS_*` behavior fields not covered by the `vcs` behavior schema;
+- `*_SHOW_ON_UPGLOB`; it is a prompt-time filesystem visibility check and does not need live input refresh.
 
 ## Implementation status
 
-- File discovery, parsing and validation are implemented.
-- The header renders the first `layout.left` line, the `dir` segment and inline `text` items. `[segments.text]` supplies the default text style; a `"text"` segment reference is rejected.
-- Text styles are parsed but not painted yet; text is rendered literally.
-- Styles, right column, separators, frame, icons, dir classes and VCS remote icons are parsed but not rendered yet.
-- The schema file and a `just` recipe for it are still to do.
+This document is the target model. The current parser and renderer still implement the earlier partial layout. Migration follows this document in this order:
 
-## Not in scope
+The current `dir` renderer paints the unshortened current path only. All `[segments.dir.behavior]` keys, including `shorten-strategy` and `shorten-dir-length`, are schema-only; no shortening strategy, including `truncate_to_unique`, is painted yet. The other schema-only keys are `shorten-delimiter`, `shorten-folder-marker`, `home-abbreviation`, `path-absolute`, `omit-first-character`, `path-separator-foreground`, `path-highlight-foreground`, `path-highlight-bold` and `show-writable`.
 
-- Presets.
-- `include` / `extends`.
-- Environment variables for file discovery.
-- Config as code.
-- Per-instance style overrides beyond inline `text`.
+1. Compiled layout, segment instances and fallback.
+2. Header assembly, styles and roles.
+3. Input row encoding and the prompt handshake.
+4. Segment catalogue and p10k compatibility.
+5. Schema and documentation generators.

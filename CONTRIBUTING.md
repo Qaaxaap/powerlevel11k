@@ -74,7 +74,7 @@ cargo install iai-callgrind-runner --version 0.16.1   # must match iai-callgrind
 
 ## Config language
 
-The theme config language has its own spec, maintained in step with the engine: [docs/user/config-language.md](docs/user/config-language.md). Changing config parsing or rendering must follow it.
+The theme config language has its own spec, maintained in step with the engine: [docs/design/config.md](docs/design/config.md). Changing config parsing or rendering must follow it.
 
 ## Demo images
 

@@ -6,7 +6,7 @@ A prompt engine that continues powerlevel10k, written in Rust.
 
 ![p11k in zsh: git status, a test run with its execution time, a background job](docs/images/demo.gif)
 
-p11k is still in development. It is feature-complete and used daily by its developer, but not settled: the config language can still change.
+p11k is still in development. The engine and config model are being rewritten on this branch; the segment vocabulary and behavior schemas can still change. The TOML grammar is versioned.
 
 powerlevel10k entered pure maintenance mode in 2024. It gets no new features, most bugs stay unfixed, issues go unanswered, and the repository will not be handed over. It still works well today, but nothing past v1.20.0 is coming. p11k takes over from there, with the look and the speed of p10k and the whole chain rewritten in Rust.
 
@@ -24,13 +24,13 @@ Anything else is under [Installing](#installing).
 
 ## One theme, every shell
 
-The header is drawn by the engine, not by the shell, so one theme file gives the same prompt under zsh, bash and fish.
+The header is drawn by the engine, not by the shell, so one theme file gives the same header under zsh, bash and fish. The right prompt is zsh/fish only; bash has no native right prompt.
 
 ![the same theme in zsh, bash and fish](docs/images/shells.png)
 
 ## Presets
 
-`--preset lean|classic|rainbow|pure` picks a starting point without writing a config. `p11k configure` walks through the same choices as p10k's wizard and writes out the KDL. All four are ordinary themes, and anything in them can be edited.
+Presets are planned. No `--preset` flag or `p11k configure` wizard exists yet. The intended `--preset lean|classic|rainbow|pure` picks a starting point without writing a config. All four are ordinary themes, and anything in them can be edited.
 
 The four palettes are shown in one layout so that they can be compared. A preset also carries a layout of its own: lean and pure are single-line and unframed. Colours come from the preset, and a segment a preset does not define keeps the terminal's default.
 
@@ -38,20 +38,13 @@ The four palettes are shown in one layout so that they can be compared. A preset
 
 ## Features
 
-- **Multi-line header**: p10k style, generated from a KDL v2 config.
-- **Instant prompt**: the prompt is on screen as soon as the terminal opens, without waiting for the shell to finish loading its config.
-- **Transient prompt**: the header folds into a single `❯` line once a command is submitted. Currently zsh only.
-- **vi_mode / history / loose layout**: vi mode indicator, history command number, `prompt-add-newline` blank lines and the like, enabled per config.
-- **80+ built-in segments**, matching p10k's set one for one:
-  - `dir`, `vcs`, `status`, `time`, `command_execution_time`, `background_jobs`
-  - language versions: go, rust, node, php, java, dotnet, swift
-  - cloud: aws, azure, gcloud, kube, terraform
-  - network: ip, vpn, wifi, public_ip
-  - system: load, ram, swap, battery, disk
-  - environment indicators: virtualenv, pyenv, rvm, nvm
+- **Multi-line header**: p10k style, generated from a TOML config.
+- **Planned instant prompt**: the prompt appears as soon as the terminal opens, without waiting for the shell to finish loading its config. Not implemented yet.
+- **Planned transient prompt**: the header folds into a single `❯` line once a command is submitted. Not implemented yet.
+- **Segment catalogue**: initially `dir` and `text`; the target is p10k's full segment set, registered one module at a time.
 - **git status**: computed on a background thread, so even a huge repository does not block the prompt.
-- **KDL v2 theme language**: `layout` / `segments` / `defaults` / `separators` / `frame` / `vcs-remote-icons` / `mode` / `icon`. See [docs/user/config-language.md](docs/user/config-language.md). Visuals are not hardcoded in the engine, so swapping the config swaps the theme.
-- **Three icon sets**: `nerdfont` / `compatible` / `ascii`, picked to match the font in use. A non-UTF-8 locale falls back to `ascii` automatically. A top-level `icon{}` overrides individual characters per tier.
+- **TOML theme language**: `version` plus `layout` / `segments` / `defaults` / `separators` / `frame` / `ruler` / `dir-classes` / `vcs-remote-icons` / `icon-mode` / `icons`. See [docs/design/config.md](docs/design/config.md). Visuals are not hardcoded in the engine, so swapping the config swaps the theme.
+- **Three icon sets**: `nerdfont` / `compatible` / `ascii`, picked to match the font in use. A non-UTF-8 locale falls back to `ascii` automatically. A top-level `[icons.<name>]` overrides individual characters per tier.
 
 ## How the engine works
 
@@ -135,7 +128,7 @@ For PowerShell, put this in `$PROFILE`:
 if (-not $env:P11K_ENGINE) { & '/path/to/p11k' --shell pwsh; exit }
 ```
 
-`--shell` may be left out: `shell "zsh"` in the theme config names the shell instead. With neither, the engine falls back to `$SHELL`, which may not be the shell you expect.
+`--shell` may be left out. The engine then falls back to `$SHELL`, which may not be the shell you expect.
 
 The engine execs over the shell that started it and inherits its environment. The inner shell re-sources the user config, except for the theme. `P11K_ENGINE` prevents recursive startup.
 
@@ -143,18 +136,11 @@ Because of that, keep the p11k bootstrap line at the top of your rc file. The li
 
 ## Theme configuration
 
-The theme is a KDL v2 file. The syntax is in [docs/user/config-language.md](docs/user/config-language.md).
+The theme is a TOML file. The syntax is in [docs/design/config.md](docs/design/config.md).
 
-The engine reads `$XDG_CONFIG_HOME/p11k/p11k.kdl` and falls back to the built-in lean theme when that file does not exist. The `p11k configure` wizard writes its config there. `--config <path>` names a different file, and `--preset <name>` selects a built-in theme (lean / classic / rainbow / pure).
+The engine reads `dirs::config_dir()/p11k/config.toml` (on Linux this is normally `$XDG_CONFIG_HOME/p11k/config.toml`). If that file is absent, the shell starts without a header. `--config <path>` names a different file.
 
-`p11k reload` makes a running session re-read the theme file, with no need to restart the shell:
-
-```bash
-$EDITOR ~/.config/p11k/p11k.kdl
-p11k reload
-```
-
-The engine repaints the header and restarts its git worker, so `vcs` properties take effect as well. A file that fails to parse is reported by the command, and the theme in use is kept. The width of the input line is fixed when the engine starts. A `prompt_char` of a different width is ignored and recorded in the engine log. Colours, layout, segments, separators and the frame apply immediately.
+`p11k reload` is planned. No reload command exists yet; restart the shell after editing the theme file.
 
 ## Interface language
 
@@ -185,23 +171,29 @@ That branch is not the main line of development. `main` carries the engine, but 
 
 ## Status
 
-Done:
+Current:
 
-- gitstatusd-compatible core (v1.5.5 protocol) and the performance core: index parsing, `fstatat` scanning, parallel shards, untracked cache
-- prompt-ready signal protocol: self-consistent multi-line geometry across zsh / bash / fish / pwsh
-- instant / transient prompt, vi_mode, history, loose layout
-- 80+ segments, the KDL theme language, three icon tiers and `icon{}` overrides
-- the `p11k configure` wizard, Fluent catalogues (zh-CN), CI
-- `p11k reload`, and p10k feature parity up to the extended status states (`OK_PIPE` / `ERROR_PIPE` / `ERROR_SIGNAL`) and `VCS_DISABLED_WORKDIR_PATTERN`
-- p10k knobs: `ICON_PADDING`, `ICON_BEFORE_CONTENT` and `TRANSIENT_PROMPT` match p10k at every setting, including `moderate`, explicit per-segment overrides and `same-dir`
-- release artifacts: a Nix flake, and for x86_64 and aarch64 with gnu or musl libc, a `.deb` and a tarball per binary
+- pty proxy, shell bootstrap and signal handling
+- gitstatus daemon restored from the previous engine
+- partial TOML config loading and the initial `dir` / `text` segment registry
+- the configuration design in [docs/design/config.md](docs/design/config.md)
 
-Not done:
+Not current:
 
-- `LEGACY_ICON_SPACING` will not be implemented. It reproduces a powerlevel9k layout bug.
-- `DIR_MAX_LENGTH` and `DIR_MIN_COMMAND_COLUMNS(_PCT)` cannot be implemented. They need to read zle's buffer, which the engine never sees.
+- the compiled layout, role spans, input-row handshake and segment catalogue from the target model
+- instant / transient prompt and asynchronous header repaint
+- the p10k segment catalogue, presets, `p11k configure` and `p11k reload`
+- schema and generated documentation
 - macOS support
 - long-term maintenance and hardening of the daemon and the engine
+
+Deferred:
+
+- `DIR_MAX_LENGTH` and `DIR_MIN_COMMAND_COLUMNS(_PCT)`; they need command-buffer data that the current engine does not have
+
+Not planned:
+
+- `LEGACY_ICON_SPACING`; it reproduces a powerlevel9k layout bug
 
 ## Contributing
 
