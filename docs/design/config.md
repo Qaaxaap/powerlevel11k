@@ -77,7 +77,7 @@ The top-level set is closed:
 | `frame` | table | no | no frame decoration |
 | `ruler` | table | no | built-in ruler |
 | `icons` | table of icon names to icon definitions | no | built-in icons |
-| `dir-classes` | array of tables | no | empty |
+| `dir-classes` | array of tables | no | absent (built-in classes) |
 | `vcs-remote-icons` | array of tables | no | empty |
 
 No other top-level key is legal.
@@ -894,6 +894,8 @@ Step 14 checks these rules:
 - An explicit `-c` file that is missing, unreadable or invalid is an error and prevents the shell from starting. A default file that exists but cannot be read or parsed, including semantic validation errors, has the same effect. A missing default file disables only the header; the shell still starts.
 
 Segment implementations expose their states, roles, variables and behavior schema to the registry. The schema generator builds `segments.<name>.behavior` from those declarations. `behavior` stays a JSON value during raw parsing and is handed to the segment's typed parser at compile time.
+
+The generated schema is committed at `docs/reference/config.schema.json`. `just schema` writes it; `just schema-check` verifies that the committed file is current. The schema reflects the segments compiled into the engine, so adding a segment module also changes the generated file.
 
 State, role and variable descriptions are added when the documentation and schema generators consume them.
 

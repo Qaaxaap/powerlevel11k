@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use anyhow::Result;
+use schemars::Schema;
 
 pub mod dir;
 pub mod text;
@@ -22,6 +23,9 @@ pub struct SegmentOutput {
 /// A segment implementation, registered once.
 pub trait Segment: Sync {
     fn name(&self) -> &'static str;
+
+    /// The JSON Schema for `[segments.<name>.behavior]`.
+    fn behavior_schema(&self) -> Schema;
 
     /// Parse the `[segments.<name>.behavior]` table.
     fn parse_behavior(&self, value: Option<&serde_json::Value>)

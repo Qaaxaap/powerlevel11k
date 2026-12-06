@@ -17,6 +17,10 @@ impl Segment for TestSegment {
         "test"
     }
 
+    fn behavior_schema(&self) -> schemars::Schema {
+        schemars::schema_for!(EmptyBehavior)
+    }
+
     fn parse_behavior(
         &self,
         _: Option<&serde_json::Value>,
@@ -26,6 +30,9 @@ impl Segment for TestSegment {
 }
 
 struct TestBehavior;
+
+#[derive(schemars::JsonSchema)]
+struct EmptyBehavior;
 
 impl SegmentBehavior for TestBehavior {
     fn render(&self, _: &RenderContext) -> Option<SegmentOutput> {

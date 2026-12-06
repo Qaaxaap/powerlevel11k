@@ -1,0 +1,93 @@
+version = 1
+icon-mode = "nerdfont"
+
+[defaults]
+fg = 250
+bg = "none"
+bold = false
+
+[layout]
+left = [
+  ["dir", { segment = "text", content = " ", icon = "" }],
+  [{ segment = "dir", joined = true, fg = 1 }],
+]
+right = [["time"]]
+prompt-add-newline = 0
+show-ruler = false
+right-indent = 1
+
+[layout.input]
+left = [["dir", { text = "> ", fg = 1 }]]
+right = []
+
+[segments.dir]
+fg = 39
+bg = 238
+icon = "folder"
+icon-fg = 39
+icon-before-content = false
+content = "{cwd}"
+parts = { left = { text = "in ", fg = 8 }, middle = " " }
+roles = { ANCHOR = { fg = 1 } }
+states = { WORK = { fg = 2 } }
+
+[segments.dir.behavior]
+shorten-strategy = "truncate_to_unique"
+shorten-dir-length = 1
+show-writable = "v3"
+
+[segments.text]
+icon = ""
+
+[separators]
+icon-padding = "moderate"
+
+[separators.left]
+segment = ""
+sub = ""
+start = ""
+end = ""
+left-space = " "
+right-space = " "
+sub-fg = "default"
+
+[separators.right]
+segment = ""
+sub = ""
+start = ""
+end = ""
+left-space = " "
+right-space = " "
+sub-fg = "default"
+
+[frame.style]
+fg = 8
+
+[frame.first]
+prefix = "╭─"
+suffix = "╮"
+
+[frame.last]
+prefix = "╰─"
+suffix = ""
+
+[ruler]
+char = "─"
+fg = 8
+
+[icons.folder]
+nf = "󰉋"
+compat = ""
+ascii = "f"
+
+[icons.git]
+nf = "git"
+
+[[dir-classes]]
+pattern = "~/work/**"
+state = "WORK"
+icon = "folder"
+
+[[vcs-remote-icons]]
+pattern = "github"
+icon = "git"

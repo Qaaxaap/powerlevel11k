@@ -53,8 +53,8 @@ jobs:
           fi
           printf '%s\n' "$paths" | tools/ci/classify-changes.sh >> "$GITHUB_OUTPUT"
 
-  # The whole lint set: formatting, nix formatting, clippy, typos, actionlint and zizmor. It
-  # runs once, on one architecture, because none of it depends on the target.
+  # The whole lint set: formatting, nix formatting, clippy, typos, actionlint, zizmor and schema
+  # freshness. It runs once, on one architecture, because none of it depends on the target.
   lint:
     name: lint
     needs: changes

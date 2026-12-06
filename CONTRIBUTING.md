@@ -19,7 +19,7 @@ just build         # the binaries: p11k and p11k-d
 
 CI runs the same recipes as separate jobs, not one aggregate: `just lint` once on x86_64, `just test` and `just differential` on x86_64 and aarch64, `just deny`, `just msrv`, `just nix-verify` and `just render-check`. A workflow step that does not call `just` is a defect, apart from checking out the repository, classifying the change list and publishing a release. The recipes in detail:
 
-- `just lint`: formatting, nix formatting, clippy, typos, actionlint and zizmor
+- `just lint`: formatting, nix formatting, clippy, typos, actionlint, zizmor and schema freshness
 - `just deny`: dependency licences, bans and advisories
 - `just spell`: typos alone
 - `just changelog`: regenerate `CHANGELOG.md` from the commit history
