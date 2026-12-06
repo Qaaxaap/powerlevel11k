@@ -11,6 +11,7 @@ mod commit_msg;
 mod dist;
 mod msrv;
 mod release;
+mod schema;
 mod target;
 mod workspace;
 
@@ -33,6 +34,8 @@ enum Commands {
     Msrv,
     /// Check a release tag against the manifest and CHANGELOG.md
     ReleaseCheck(release::Args),
+    /// Write or check the generated configuration schema
+    Schema(schema::Args),
 }
 
 fn main() -> Result<()> {
@@ -42,5 +45,6 @@ fn main() -> Result<()> {
         Commands::CommitMsg(args) => commit_msg::run(args),
         Commands::Msrv => msrv::run(),
         Commands::ReleaseCheck(args) => release::run(args),
+        Commands::Schema(args) => schema::run(args),
     }
 }

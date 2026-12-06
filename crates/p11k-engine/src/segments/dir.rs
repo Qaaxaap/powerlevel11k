@@ -1,6 +1,7 @@
 //! The current directory segment.
 
 use anyhow::{Result, bail};
+use schemars::{JsonSchema, Schema};
 use serde::Deserialize;
 
 use super::{Registration, RenderContext, Segment, SegmentBehavior, SegmentOutput};
@@ -19,6 +20,10 @@ impl Segment for Dir {
         "dir"
     }
 
+    fn behavior_schema(&self) -> Schema {
+        schemars::schema_for!(DirBehavior)
+    }
+
     fn parse_behavior(
         &self,
         value: Option<&serde_json::Value>,
@@ -34,10 +39,11 @@ impl Segment for Dir {
 }
 
 #[allow(dead_code)] // Fields land before every dir behavior is rendered.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct DirBehavior {
     shorten_strategy: Option<ShortenStrategy>,
+    #[schemars(range(min = 1, max = 20))]
     shorten_dir_length: Option<u8>,
     shorten_delimiter: Option<String>,
     shorten_folder_marker: Option<String>,
@@ -47,17 +53,11 @@ struct DirBehavior {
     omit_first_character: Option<bool>,
     path_highlight_foreground: Option<crate::config::Color>,
     path_highlight_bold: Option<bool>,
-    hyperlink: Option<bool>,
     show_writable: Option<ShowWritable>,
 }
 
 impl DirBehavior {
     fn validate(&self) -> Result<()> {
-        if let Some(ShowWritable::Version(value)) = &self.show_writable
-            && !matches!(value.as_str(), "v2" | "v3")
-        {
-            bail!("{}", i18n::t("config-dir-show-writable-invalid"));
-        }
         if let Some(length) = self.shorten_dir_length
             && !(1..=20).contains(&length)
         {
@@ -77,7 +77,7 @@ impl SegmentBehavior for DirBehavior {
 
 #[allow(dead_code)]
 #[allow(clippy::enum_variant_names)] // The names mirror the documented strategies.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum ShortenStrategy {
     TruncateToUnique,
@@ -88,12 +88,97 @@ enum ShortenStrategy {
     TruncateAbsolute,
     TruncateAbsoluteChars,
     TruncateWithFolderMarker,
+    TruncateWithPackageName,
 }
 
 #[allow(dead_code)]
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, JsonSchema)]
 #[serde(untagged)]
 enum ShowWritable {
     Bool(bool),
-    Version(String),
+    Version(ShowWritableVersion),
+}
+
+impl<'de> Deserialize<'de> for ShowWritable {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        match value {
+            serde_json::Value::Bool(value) => Ok(Self::Bool(value)),
+            serde_json::Value::String(value) if value == "v2" => {
+                Ok(Self::Version(ShowWritableVersion::V2))
+            }
+            serde_json::Value::String(value) if value == "v3" => {
+                Ok(Self::Version(ShowWritableVersion::V3))
+            }
+            _ => Err(serde::de::Error::custom(i18n::t(
+                "config-dir-show-writable-invalid",
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum ShowWritableVersion {
+    V2,
+    V3,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_every_documented_shorten_strategy() {
+        for strategy in [
+            "truncate_to_unique",
+            "truncate_middle",
+            "truncate_from_right",
+            "truncate_to_last",
+            "truncate_to_first_and_last",
+            "truncate_absolute",
+            "truncate_absolute_chars",
+            "truncate_with_folder_marker",
+            "truncate_with_package_name",
+        ] {
+            Dir.parse_behavior(Some(&serde_json::json!({ "shorten-strategy": strategy })))
+                .unwrap_or_else(|error| panic!("{strategy}: {error}"));
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_show_writable() {
+        assert!(
+            Dir.parse_behavior(Some(&serde_json::json!({ "show-writable": "foo" })))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn accepts_every_documented_show_writable() {
+        for value in [
+            serde_json::json!(false),
+            serde_json::json!(true),
+            serde_json::json!("v2"),
+            serde_json::json!("v3"),
+        ] {
+            Dir.parse_behavior(Some(&serde_json::json!({ "show-writable": value })))
+                .expect("documented show-writable value");
+        }
+    }
+
+    #[test]
+    fn rejects_shorten_length_outside_the_documented_range() {
+        for length in [0, 21] {
+            assert!(
+                Dir.parse_behavior(Some(&serde_json::json!({
+                    "shorten-dir-length": length
+                })))
+                .is_err()
+            );
+        }
+    }
 }

@@ -16,6 +16,9 @@ use serde::de::{self, Visitor};
 use crate::i18n;
 use crate::segments::{self, RenderContext, SegmentBehavior};
 
+pub mod raw;
+pub mod schema;
+
 /// The whole config file.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -323,7 +326,16 @@ impl JsonSchema for Color {
         schemars::json_schema!({
             "oneOf": [
                 { "type": "integer", "minimum": 0, "maximum": 255 },
-                { "type": "string" }
+                { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+                {
+                    "type": "string",
+                    "enum": [
+                        "default",
+                        "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+                        "brightblack", "brightred", "brightgreen", "brightyellow",
+                        "brightblue", "brightmagenta", "brightcyan", "brightwhite"
+                    ]
+                }
             ]
         })
     }

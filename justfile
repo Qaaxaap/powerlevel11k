@@ -28,8 +28,8 @@ workflows:
     actionlint .github/workflows/*.yml
     zizmor --min-severity medium .github/workflows
 
-# Lint without running the tests: formatting, clippy, spelling and the workflow files.
-lint: fmt-check nix-fmt-check spell workflows
+# Lint without running the tests: formatting, clippy, spelling, workflows and schema freshness.
+lint: fmt-check nix-fmt-check spell workflows schema-check
     cargo clippy --all-targets --locked -- -D warnings
 
 # Check the Conventional Commit subjects in a range. Defaults to the last commit.
@@ -54,6 +54,14 @@ msrv:
 # Check dependency licences, bans and advisories.
 deny:
     cargo deny check
+
+# Write the generated configuration schema.
+schema:
+    cargo xtask schema
+
+# Check that the committed configuration schema is current.
+schema-check:
+    cargo xtask schema --check
 
 # The fast local gate.
 check: lint test

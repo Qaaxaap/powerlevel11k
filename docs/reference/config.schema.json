@@ -1,0 +1,1328 @@
+{
+  "$defs": {
+    "AutoMode": {
+      "enum": [
+        "auto"
+      ],
+      "type": "string"
+    },
+    "BgColor": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Color"
+        },
+        {
+          "$ref": "#/$defs/NoneColor"
+        }
+      ]
+    },
+    "Color": {
+      "oneOf": [
+        {
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "type": "string"
+        },
+        {
+          "enum": [
+            "default",
+            "black",
+            "red",
+            "green",
+            "yellow",
+            "blue",
+            "magenta",
+            "cyan",
+            "white",
+            "brightblack",
+            "brightred",
+            "brightgreen",
+            "brightyellow",
+            "brightblue",
+            "brightmagenta",
+            "brightcyan",
+            "brightwhite"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "DirClass": {
+      "additionalProperties": false,
+      "properties": {
+        "icon": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pattern": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern",
+        "state"
+      ],
+      "type": "object"
+    },
+    "FrameFile": {
+      "additionalProperties": false,
+      "properties": {
+        "first": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameRow"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameRow"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "newline": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameRow"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "style": {
+          "$ref": "#/$defs/StyleFile"
+        }
+      },
+      "type": "object"
+    },
+    "FrameRow": {
+      "additionalProperties": false,
+      "properties": {
+        "prefix": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Part"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "suffix": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Part"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Icon": {
+      "additionalProperties": false,
+      "properties": {
+        "ascii": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "compat": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nf": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "IconBefore": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/AutoMode"
+        }
+      ]
+    },
+    "IconMode": {
+      "enum": [
+        "nerdfont",
+        "compatible",
+        "ascii"
+      ],
+      "type": "string"
+    },
+    "IconPadding": {
+      "enum": [
+        "none",
+        "moderate",
+        "always"
+      ],
+      "type": "string"
+    },
+    "IconSpec": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/Icon"
+        }
+      ]
+    },
+    "InputFile": {
+      "additionalProperties": false,
+      "properties": {
+        "left": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/Item"
+            },
+            "type": "array"
+          },
+          "maxItems": 1,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "right": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/Item"
+            },
+            "type": "array"
+          },
+          "maxItems": 1,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Instance": {
+      "additionalProperties": false,
+      "properties": {
+        "behavior": true,
+        "bg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BgColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bold": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "content": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IconSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "icon-before-content": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IconBefore"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "icon-fg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "joined": {
+          "default": false,
+          "type": "boolean"
+        },
+        "parts": {
+          "$ref": "#/$defs/Parts"
+        },
+        "roles": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Role"
+          },
+          "type": "object"
+        },
+        "segment": {
+          "type": "string"
+        },
+        "states": {
+          "additionalProperties": {
+            "$ref": "#/$defs/State"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "segment"
+      ],
+      "type": "object"
+    },
+    "Item": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/Instance"
+        },
+        {
+          "$ref": "#/$defs/TextItem"
+        }
+      ]
+    },
+    "LayoutFile": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputFile"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "left": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/Item"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "prompt-add-newline": {
+          "default": 0,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "right": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/Item"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "right-indent": {
+          "default": 1,
+          "format": "uint32",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "show-ruler": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "left",
+        "right"
+      ],
+      "type": "object"
+    },
+    "NoneColor": {
+      "enum": [
+        "none"
+      ],
+      "type": "string"
+    },
+    "Part": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/StyledPart"
+        }
+      ]
+    },
+    "Parts": {
+      "additionalProperties": false,
+      "properties": {
+        "left": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Part"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "middle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Part"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "right": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Part"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Presentation": {
+      "additionalProperties": false,
+      "properties": {
+        "behavior": true,
+        "bg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BgColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bold": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "content": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IconSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "icon-before-content": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IconBefore"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "icon-fg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "parts": {
+          "$ref": "#/$defs/Parts"
+        },
+        "roles": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Role"
+          },
+          "type": "object"
+        },
+        "states": {
+          "additionalProperties": {
+            "$ref": "#/$defs/State"
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "Role": {
+      "additionalProperties": false,
+      "properties": {
+        "bg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BgColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bold": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "fg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RulerFile": {
+      "additionalProperties": false,
+      "properties": {
+        "char": {
+          "description": "One display-width-1 character.",
+          "maxLength": 1,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SeparatorFile": {
+      "additionalProperties": false,
+      "properties": {
+        "icon-padding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IconPadding"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "left": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SeparatorSide"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "right": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SeparatorSide"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SeparatorSide": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "left-space": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "right-space": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "segment": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sub": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sub-fg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "State": {
+      "additionalProperties": false,
+      "properties": {
+        "bg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BgColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bold": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "content": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IconSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "icon-before-content": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IconBefore"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "icon-fg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "parts": {
+          "$ref": "#/$defs/Parts"
+        },
+        "roles": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Role"
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "StyleFile": {
+      "additionalProperties": false,
+      "properties": {
+        "bg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BgColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bold": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "fg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "StyledPart": {
+      "additionalProperties": false,
+      "properties": {
+        "bg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BgColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bold": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "fg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "TextItem": {
+      "additionalProperties": false,
+      "properties": {
+        "behavior": true,
+        "bg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BgColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bold": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "fg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IconSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "icon-before-content": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IconBefore"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "icon-fg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "joined": {
+          "default": false,
+          "type": "boolean"
+        },
+        "parts": {
+          "$ref": "#/$defs/Parts"
+        },
+        "roles": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Role"
+          },
+          "type": "object"
+        },
+        "states": {
+          "additionalProperties": {
+            "$ref": "#/$defs/State"
+          },
+          "type": "object"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "VcsRemoteIcon": {
+      "additionalProperties": false,
+      "properties": {
+        "icon": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pattern": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "type": "object"
+    },
+    "dir.Color": {
+      "oneOf": [
+        {
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "type": "string"
+        },
+        {
+          "enum": [
+            "default",
+            "black",
+            "red",
+            "green",
+            "yellow",
+            "blue",
+            "magenta",
+            "cyan",
+            "white",
+            "brightblack",
+            "brightred",
+            "brightgreen",
+            "brightyellow",
+            "brightblue",
+            "brightmagenta",
+            "brightcyan",
+            "brightwhite"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "dir.ShortenStrategy": {
+      "enum": [
+        "truncate_to_unique",
+        "truncate_middle",
+        "truncate_from_right",
+        "truncate_to_last",
+        "truncate_to_first_and_last",
+        "truncate_absolute",
+        "truncate_absolute_chars",
+        "truncate_with_folder_marker",
+        "truncate_with_package_name"
+      ],
+      "type": "string"
+    },
+    "dir.ShowWritable": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/dir.ShowWritableVersion"
+        }
+      ]
+    },
+    "dir.ShowWritableVersion": {
+      "enum": [
+        "v2",
+        "v3"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "defaults": {
+      "$ref": "#/$defs/StyleFile"
+    },
+    "dir-classes": {
+      "description": "When the key is absent the built-in classes are used; an empty array replaces them.",
+      "items": {
+        "$ref": "#/$defs/DirClass"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "frame": {
+      "$ref": "#/$defs/FrameFile"
+    },
+    "icon-mode": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/IconMode"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "icons": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Icon"
+      },
+      "type": "object"
+    },
+    "layout": {
+      "$ref": "#/$defs/LayoutFile"
+    },
+    "ruler": {
+      "$ref": "#/$defs/RulerFile"
+    },
+    "segments": {
+      "additionalProperties": false,
+      "properties": {
+        "dir": {
+          "additionalProperties": false,
+          "properties": {
+            "behavior": {
+              "additionalProperties": false,
+              "properties": {
+                "home-abbreviation": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "omit-first-character": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "path-absolute": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "path-highlight-bold": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "path-highlight-foreground": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/dir.Color"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "path-separator-foreground": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/dir.Color"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "shorten-delimiter": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "shorten-dir-length": {
+                  "format": "uint8",
+                  "maximum": 20,
+                  "minimum": 1,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "shorten-folder-marker": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "shorten-strategy": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/dir.ShortenStrategy"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "show-writable": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/dir.ShowWritable"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "title": "DirBehavior",
+              "type": "object"
+            },
+            "bg": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BgColor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "bold": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "content": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fg": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Color"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "icon": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/IconSpec"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "icon-before-content": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/IconBefore"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "icon-fg": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Color"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "parts": {
+              "$ref": "#/$defs/Parts"
+            },
+            "roles": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Role"
+              },
+              "type": "object"
+            },
+            "states": {
+              "additionalProperties": {
+                "$ref": "#/$defs/State"
+              },
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "text": {
+          "additionalProperties": false,
+          "properties": {
+            "behavior": {
+              "additionalProperties": false,
+              "properties": {},
+              "type": "object"
+            },
+            "bg": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BgColor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "bold": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "content": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fg": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Color"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "icon": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/IconSpec"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "icon-before-content": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/IconBefore"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "icon-fg": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Color"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "parts": {
+              "$ref": "#/$defs/Parts"
+            },
+            "roles": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Role"
+              },
+              "type": "object"
+            },
+            "states": {
+              "additionalProperties": {
+                "$ref": "#/$defs/State"
+              },
+              "type": "object"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "separators": {
+      "$ref": "#/$defs/SeparatorFile"
+    },
+    "vcs-remote-icons": {
+      "items": {
+        "$ref": "#/$defs/VcsRemoteIcon"
+      },
+      "type": "array"
+    },
+    "version": {
+      "format": "uint32",
+      "maximum": 1,
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version",
+    "layout"
+  ],
+  "title": "ThemeFile",
+  "type": "object"
+}
