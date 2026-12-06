@@ -61,8 +61,8 @@ review, with two exceptions: the change classifier in `tools/ci/`, and publishin
 
 ## Text
 
-- English is the working language of this repository. Write code, comments, commit messages, the interface and the documentation in English.
-- The maintainer maintains the Chinese documentation and the Chinese interface in sync with the English text. Do not change the Chinese versions.
+- English is the working language of this repository. Write code, comments, commit messages, the interface and the documentation in English. The maintenance notes under `docs/design/notes/` are the exception: they are maintained in Chinese only.
+- The maintainer maintains the Chinese documentation and the Chinese interface. Chinese documents are synced periodically, not necessarily with every English change. Do not change the Chinese versions without permission.
 - Terminology follows `docs/reference/glossary.md`.
 - Comments explain causes, constraints, units and failure modes. Do not restate what the code already says.
 - User-facing strings are Fluent messages: keys live in `crates/p11k-engine/locales/en.ftl` and `locales/zh-CN.ftl`. The English value follows the original style: lowercase start, no closing period, details after a colon.
@@ -98,6 +98,6 @@ metadata or the dependency list belongs in the xtask, not in the workflow.
 ## Routing
 
 - Contribution process, code style, commit conventions, AI policy: `CONTRIBUTING.md`
-- Config language: `docs/user/config-language.md`
+- Config language: `docs/design/config.md`
 - Terminology: `docs/reference/glossary.md`
 - Demo images: the Demo images section of `CONTRIBUTING.md`
