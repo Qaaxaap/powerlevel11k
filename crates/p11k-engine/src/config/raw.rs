@@ -9,10 +9,13 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::de;
-use unicode_width::UnicodeWidthChar;
 
 use super::Color;
 use crate::i18n;
+
+mod theme;
+
+pub use theme::ThemeFile;
 
 #[derive(Debug, Clone, JsonSchema, PartialEq, Eq)]
 #[serde(untagged)]
@@ -40,69 +43,6 @@ impl<'de> Deserialize<'de> for BgColor {
 #[serde(rename_all = "kebab-case")]
 pub enum NoneColor {
     None,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub struct ThemeFile {
-    #[schemars(range(min = 1, max = 1))]
-    pub version: u32,
-    #[serde(default)]
-    pub icon_mode: Option<IconMode>,
-    #[serde(default)]
-    pub defaults: StyleFile,
-    pub layout: LayoutFile,
-    #[serde(default)]
-    pub segments: BTreeMap<String, Presentation>,
-    #[serde(default)]
-    pub separators: SeparatorFile,
-    #[serde(default)]
-    pub frame: FrameFile,
-    #[serde(default)]
-    pub ruler: RulerFile,
-    #[serde(default)]
-    pub icons: BTreeMap<String, Icon>,
-    /// When the key is absent the built-in classes are used; an empty array replaces them.
-    #[serde(default)]
-    pub dir_classes: Option<Vec<DirClass>>,
-    #[serde(default)]
-    pub vcs_remote_icons: Vec<VcsRemoteIcon>,
-}
-
-impl ThemeFile {
-    /// Validate the parts that do not need the segment registry.
-    pub fn validate(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            self.version == 1,
-            i18n::t_args(
-                "config-version-unsupported",
-                &[("version", &self.version.to_string())]
-            )
-        );
-        anyhow::ensure!(
-            self.layout.right_indent <= u32::from(u16::MAX),
-            i18n::t("config-right-indent-too-large")
-        );
-        if let Some(input) = &self.layout.input {
-            for rows in [&input.left, &input.right]
-                .into_iter()
-                .filter_map(|rows| rows.as_ref())
-            {
-                anyhow::ensure!(rows.len() <= 1, i18n::t("config-input-row-too-many-rows"));
-            }
-        }
-        if let Some(ruler) = &self.ruler.char {
-            let mut chars = ruler.chars();
-            let Some(character) = chars.next() else {
-                anyhow::bail!(i18n::t("config-ruler-char-invalid"));
-            };
-            anyhow::ensure!(
-                chars.next().is_none() && character.width() == Some(1),
-                i18n::t("config-ruler-char-invalid")
-            );
-        }
-        Ok(())
-    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -468,160 +408,4 @@ pub struct VcsRemoteIcon {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const MINIMAL: &str = r#"
-        version = 1
-
-        [layout]
-        left = [["dir"]]
-        right = []
-    "#;
-
-    #[test]
-    fn parses_the_minimal_file() {
-        let theme: ThemeFile = toml::from_str(MINIMAL).expect("minimal config parses");
-        assert_eq!(theme.version, 1);
-        assert_eq!(theme.layout.left.len(), 1);
-        assert!(theme.layout.input.is_none());
-        assert!(theme.dir_classes.is_none());
-    }
-
-    #[test]
-    fn keeps_the_input_row() {
-        let theme: ThemeFile = toml::from_str(
-            r#"
-                version = 1
-
-                [layout]
-                left = []
-                right = []
-
-                [layout.input]
-                left = [["dir", { segment = "text", content = "> ", fg = 1 }]]
-                right = [[]]
-            "#,
-        )
-        .expect("input row parses");
-        let input = theme.layout.input.expect("input table");
-        let left = input.left.expect("left rows");
-        assert_eq!(left.len(), 1);
-        assert_eq!(left[0].len(), 2);
-        assert!(input.right.expect("right rows").iter().all(Vec::is_empty));
-    }
-
-    #[test]
-    fn distinguishes_absent_and_empty_dir_classes() {
-        let absent: ThemeFile = toml::from_str(MINIMAL).expect("minimal config parses");
-        assert!(absent.dir_classes.is_none());
-
-        let empty: ThemeFile = toml::from_str(
-            r#"
-                version = 1
-                dir-classes = []
-
-                [layout]
-                left = []
-                right = []
-            "#,
-        )
-        .expect("empty class table parses");
-        assert!(empty.dir_classes.is_some_and(|classes| classes.is_empty()));
-    }
-
-    #[test]
-    fn rejects_unknown_top_level_keys() {
-        let error = toml::from_str::<ThemeFile>(
-            r#"
-                version = 1
-                shell = "zsh"
-
-                [layout]
-                left = []
-                right = []
-            "#,
-        )
-        .expect_err("unknown key must fail");
-        assert!(error.to_string().contains("unknown field"), "{error}");
-    }
-
-    #[test]
-    fn rejects_unknown_instance_fields() {
-        let error = toml::from_str::<ThemeFile>(
-            r#"
-                version = 1
-
-                [layout]
-                left = [[{ segment = "dir", unknown = 1 }]]
-                right = []
-            "#,
-        )
-        .expect_err("unknown instance field must fail");
-        assert!(error.to_string().contains("unknown field"), "{error}");
-    }
-
-    #[test]
-    fn rejects_text_plus_content() {
-        let error = toml::from_str::<ThemeFile>(
-            r#"
-                version = 1
-
-                [layout]
-                left = [[{ text = "a", content = "b" }]]
-                right = []
-            "#,
-        )
-        .expect_err("text and content must not coexist");
-        assert!(
-            error
-                .to_string()
-                .contains(&i18n::t("config-text-content-conflict")),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn rejects_a_non_boolean_joined() {
-        let error = toml::from_str::<ThemeFile>(
-            r#"
-                version = 1
-
-                [layout]
-                left = [[{ segment = "dir", joined = "yes" }]]
-                right = []
-            "#,
-        )
-        .expect_err("joined must be boolean");
-        assert!(
-            error
-                .to_string()
-                .contains(&i18n::t("config-layout-instance-joined")),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn parses_states_roles_and_parts() {
-        let theme: ThemeFile = toml::from_str(
-            r#"
-                version = 1
-
-                [layout]
-                left = [[{ segment = "dir", states = { WORK = { fg = 2 } } }]]
-                right = []
-
-                [segments.dir]
-                content = "{cwd}"
-                icon = ""
-                parts = { left = { text = "in ", fg = 8 }, middle = " " }
-                [segments.dir.roles.ANCHOR]
-                fg = 1
-            "#,
-        )
-        .expect("presentation parses");
-        let dir = theme.segments.get("dir").expect("dir definition");
-        assert!(dir.parts.left.is_some());
-        assert!(dir.roles.contains_key("ANCHOR"));
-    }
-}
+mod tests;
