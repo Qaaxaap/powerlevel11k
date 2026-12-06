@@ -5,6 +5,10 @@
 //! A handler installed before raw mode catches the signal, restores the pty and exits with 143.
 //! The old ordering (raw mode first) is killed by the default action and never reaches the
 //! assertion.
+//!
+//! The termios baseline is captured at the breakpoint, before `RawMode::enter` reads it. Reading
+//! it before gdb starts is unreliable: gdb or the pty owner may change `IUTF8` while setting up
+//! the inferior tty.
 
 #![cfg(target_os = "linux")]
 
@@ -30,19 +34,6 @@ impl Drop for Cleanup {
 fn write(path: &Path, content: &str) {
     std::fs::write(path, content)
         .unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
-}
-
-fn tty_state(tty: &str) -> String {
-    let output = Command::new("stty")
-        .args(["-F", tty, "-g"])
-        .output()
-        .expect("run stty");
-    assert!(
-        output.status.success(),
-        "stty failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
 #[test]
@@ -94,7 +85,6 @@ fn a_sigterm_after_raw_mode_is_caught() {
     );
     let tty = String::from_utf8_lossy(&pane.stdout).trim().to_string();
     assert!(tty.starts_with("/dev/pts/"), "unexpected pane tty: {tty}");
-    let before = tty_state(&tty);
 
     let script = root.join("gdb.cmd");
     write(
@@ -107,13 +97,23 @@ set inferior-tty {tty}
 handle SIGTERM nostop noprint pass
 break p11k_engine::pty::RawMode::enter
 run --shell zsh
+python
+import subprocess
+print(\"P11K_TTY_BEFORE\", subprocess.check_output([\"stty\", \"-F\", \"{tty}\", \"-g\"]).decode().strip())
+end
 finish
+python
+import subprocess
+print(\"P11K_TTY_RAW\", subprocess.check_output([\"stty\", \"-F\", \"{tty}\", \"-g\"]).decode().strip())
+end
 python
 import os, signal
 os.kill(gdb.selected_inferior().pid, signal.SIGTERM)
 end
 continue
 python
+import subprocess
+print(\"P11K_TTY_AFTER\", subprocess.check_output([\"stty\", \"-F\", \"{tty}\", \"-g\"]).decode().strip())
 try:
     print(\"P11K_EXIT\", int(gdb.parse_and_eval(\"$_exitcode\")))
 except Exception as error:
@@ -143,7 +143,6 @@ quit
         .output()
         .expect("run gdb");
 
-    let after = tty_state(&tty);
     drop(cleanup);
 
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -161,8 +160,25 @@ quit
         !combined.contains("P11K_EXIT_ERROR"),
         "the engine did not exit cleanly: {combined}"
     );
+    let before = printed_state(&combined, "P11K_TTY_BEFORE ");
+    let raw = printed_state(&combined, "P11K_TTY_RAW ");
+    let after = printed_state(&combined, "P11K_TTY_AFTER ");
+    assert!(!before.is_empty(), "the termios baseline is empty");
+    assert_ne!(
+        raw, before,
+        "the engine did not enter raw mode: before={before:?} raw={raw:?}"
+    );
     assert_eq!(
         before, after,
         "the pty termios changed across the SIGTERM: before={before:?} after={after:?}"
     );
+}
+
+fn printed_state(output: &str, label: &str) -> String {
+    output
+        .lines()
+        .find_map(|line| line.strip_prefix(label))
+        .map(str::trim)
+        .unwrap_or_else(|| panic!("missing {label:?} in gdb output:\n{output}"))
+        .to_owned()
 }
