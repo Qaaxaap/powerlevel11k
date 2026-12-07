@@ -7,23 +7,6 @@ use super::types::Metadata;
 use crate::i18n;
 use crate::segments::Segment;
 
-const BUILTIN_ICONS: &[&str] = &[
-    "folder",
-    "home",
-    "home-sub",
-    "etc",
-    "git",
-    "git-branch",
-    "git-untracked",
-    "git-commit",
-    "user",
-    "lock",
-    "ok",
-    "error",
-    "star",
-    "time",
-];
-
 const BUILTIN_DIR_CLASSES: &[&str] = &["HOME", "HOME_SUBFOLDER", "ETC", "DEFAULT"];
 
 pub(super) fn validate_states(
@@ -157,7 +140,10 @@ fn validate_dir_class(class: &DirClass) -> Result<()> {
 }
 
 pub(super) fn known_icons(icons: &BTreeMap<String, Icon>) -> Result<BTreeSet<String>> {
-    let mut known: BTreeSet<String> = BUILTIN_ICONS.iter().map(|name| (*name).into()).collect();
+    let mut known: BTreeSet<String> = crate::icons::CONFIG_NAMES
+        .iter()
+        .map(|name| (*name).into())
+        .collect();
     for name in icons.keys() {
         ensure!(
             valid_icon_name(name),
