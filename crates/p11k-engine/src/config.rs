@@ -463,7 +463,11 @@ impl CompiledConfig {
         if let Some(behavior) = self.segments.get(name)
             && let Some(output) = behavior.render(context)
         {
-            text.push_str(&output.content);
+            // The legacy header renderer paints text only; the compiled renderer owns
+            // roles, states and styling.
+            for span in output.spans {
+                text.push_str(&span.text);
+            }
         }
     }
 }
