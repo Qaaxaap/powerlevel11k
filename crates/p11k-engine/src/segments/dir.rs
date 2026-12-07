@@ -4,7 +4,9 @@ use anyhow::{Result, bail};
 use schemars::{JsonSchema, Schema};
 use serde::Deserialize;
 
-use super::{InputRow, Registration, RenderContext, Segment, SegmentBehavior, SegmentOutput};
+use super::{
+    InputRow, Registration, RenderContext, Segment, SegmentBehavior, SegmentOutput, SegmentSpan,
+};
 use crate::i18n;
 
 pub struct Dir;
@@ -89,7 +91,12 @@ impl DirBehavior {
 impl SegmentBehavior for DirBehavior {
     fn render(&self, context: &RenderContext) -> Option<SegmentOutput> {
         Some(SegmentOutput {
-            content: context.cwd.display().to_string(),
+            spans: vec![SegmentSpan {
+                text: context.cwd.display().to_string(),
+                role: None,
+            }],
+            // The full dir renderer will report writable, class and shortening states.
+            states: Vec::new(),
         })
     }
 }
@@ -209,5 +216,21 @@ mod tests {
             })))
             .is_err()
         );
+    }
+
+    #[test]
+    fn renders_the_cwd_as_one_plain_span() {
+        let output = Dir
+            .parse_behavior(None)
+            .expect("default behavior")
+            .render(&RenderContext {
+                cwd: std::path::Path::new("/tmp/project"),
+            })
+            .expect("dir renders");
+        assert_eq!(output.spans.len(), 1);
+        assert_eq!(output.spans[0].text, "/tmp/project");
+        assert_eq!(output.spans[0].role, None);
+        // State detection belongs to the full dir renderer.
+        assert!(output.states.is_empty());
     }
 }

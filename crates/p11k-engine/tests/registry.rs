@@ -1,7 +1,8 @@
 //! The registry must see a segment registered outside the library.
 
 use p11k_engine::segments::{
-    InputRow, Registration, RenderContext, Segment, SegmentBehavior, SegmentOutput, registry,
+    InputRow, Registration, RenderContext, Segment, SegmentBehavior, SegmentOutput, SegmentSpan,
+    registry,
 };
 
 struct TestSegment;
@@ -68,7 +69,11 @@ struct TestBehavior {
 impl SegmentBehavior for TestBehavior {
     fn render(&self, _: &RenderContext) -> Option<SegmentOutput> {
         Some(SegmentOutput {
-            content: format!("{}{}", self.content, self.suffix),
+            spans: vec![SegmentSpan {
+                text: format!("{}{}", self.content, self.suffix),
+                role: None,
+            }],
+            states: Vec::new(),
         })
     }
 }
@@ -112,19 +117,21 @@ fn behavior_overlays_the_segment_definition() {
     let overridden = &compiled.layout.left[0][1];
     let empty = &compiled.layout.left[0][2];
     assert_eq!(
-        plain.behavior.render(&context).expect("render").content,
+        plain.behavior.render(&context).expect("render").spans[0]
+            .text
+            .clone(),
         "definition!"
     );
     assert_eq!(
-        overridden
-            .behavior
-            .render(&context)
-            .expect("render")
-            .content,
+        overridden.behavior.render(&context).expect("render").spans[0]
+            .text
+            .clone(),
         "instance!"
     );
     assert_eq!(
-        empty.behavior.render(&context).expect("render").content,
+        empty.behavior.render(&context).expect("render").spans[0]
+            .text
+            .clone(),
         "definition!"
     );
 }
