@@ -1,6 +1,7 @@
 [package]
 name = "p11k-engine"
 description = "p11k engine: pty host that proxies a theme-less shell and draws the themed prompt"
+build = "build.rs"
 version.workspace = true
 publish = false
 edition.workspace = true
@@ -73,6 +74,8 @@ wait-timeout = { workspace = true }
 walkdir = { workspace = true }
 inventory = "0.3"
 
+[build-dependencies]
+csv = { workspace = true }
 
 [dev-dependencies]
 # Integration tests: run the engine binary in a pty and assert the passthrough and the prompt
