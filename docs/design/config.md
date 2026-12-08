@@ -388,9 +388,7 @@ left = [[
 
 ### Segment catalogue
 
-Segment names use the identifier grammar `[a-z][a-z0-9_]*`. The registry declares, for each segment name, its states, roles, variables, behavior schema and input-row support.
-
-This table is the normative initial catalogue:
+Segment names use the identifier grammar `[a-z][a-z0-9_]*`. The registry declares, for each segment name, its states, roles, variables, behavior schema and input-row support. The full target set, including p11k-specific segments and platform/refresh notes, is in [segments.md](segments.md). This table is the normative initial catalogue:
 
 | Segment | Status | States | Roles | Variables | Default content | Default icon | Input row |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -399,11 +397,11 @@ This table is the normative initial catalogue:
 | `context` | planned | `ROOT`, `REMOTE_SUDO`, `REMOTE`, `SUDO`, `DEFAULT` | none | `user`, `host`, `host_short` | `{user}@{host_short}` | none | yes |
 | `vcs` | planned | `CLEAN`, `MODIFIED`, `UNTRACKED`, `LOADING`, `CONFLICTED` | none | `branch`, `staged`, `unstaged`, `untracked`, `conflicted`, `ahead`, `behind`, `stash`, `commit`, `remote` | built-in formatter | `git` | snapshot |
 | `time` | planned | none | none | `time` | `{time}` | `time` | yes |
-| `prompt_char` | planned | `OK`, `ERROR` | none | none | `❯` | none | yes |
+| `prompt_char` | planned | `OK`, `ERROR`, `OK_VIINS`, `OK_VIOWR`, `OK_VICMD`, `OK_VIVIS`, `ERROR_VIINS`, `ERROR_VIOWR`, `ERROR_VICMD`, `ERROR_VIVIS` | none | none | `❯` | none | yes |
 
-`env:*` means that `text` accepts `{env:VAR}` but declares no ordinary variable names. The `vcs` row is snapshot-only because its data can be expensive and the input row is not refreshed while typing.
+`env:*` means that `text` accepts `{env:VAR}` but declares no ordinary variable names. The `vcs` row is snapshot-only because its data can be expensive and the input row is not refreshed while typing. `implemented` here means the module is registered; the full target catalogue marks `dir` as `partial` because shortening, classes and writable rendering are still incomplete.
 
-The input-row capability is one of `yes`, `snapshot` or `no`. `yes` may be rendered on every prompt. `snapshot` is legal in `layout.input`; its data is computed once per prompt and reused by repeated instances, while the input row is never refreshed while typing. `no` makes a segment illegal in `layout.input`. A segment repeated in one input row is allowed unless its schema says otherwise.
+The input-row capability is one of `yes`, `snapshot` or `no`. `yes` may be rendered on every prompt. `snapshot` is legal in `layout.input`; for a synchronous snapshot, its data is computed once per prompt and reused by repeated instances. For an asynchronous segment, the input row uses the last completed header result, empty until the first result, and never blocks. The snapshot is invalidated when the cwd or a declared input (environment value, file mtime) changes. The input row is not refreshed while typing in this target; per-shell live refresh may be added later. `no` makes a segment illegal in `layout.input`. A segment repeated in one input row is allowed unless its schema says otherwise.
 
 `dir` also has built-in classes:
 
@@ -453,11 +451,19 @@ The `vcs` behavior schema:
 
 `disabled-workdir-pattern` uses the same simple glob grammar as `dir-classes.pattern`, anchored against the absolute workdir path. zsh extended glob alternation is not part of that grammar and is listed as a gap.
 
-`text`, `context` and `prompt_char` have an empty behavior schema. `time` has one field:
+`text` and `context` have an empty behavior schema. `time` has one field:
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `format` | strftime string | `"%H:%M:%S"` | format of `{time}` |
+
+The format is rendered with jiff, which is locale-agnostic for `%a`/`%A`, `%b`/`%B` and `%p`/`%P`; `%c`/`%r`/`%X`/`%x` use a default unknown locale and do not consult `LC_TIME`. A realtime clock is not part of the initial implementation; `time` is a prompt-time value.
+
+`prompt_char` has one field:
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `overwrite-state` | boolean | `false` | select `VIOWR` when the shell reports overwrite |
 
 The initial implementation provides only `dir` and `text`. The planned rows are normative target schemas, not currently registered names; the engine rejects them until their modules exist. Adding a module makes a new segment name legal within `version = 1`.
 
@@ -726,15 +732,24 @@ content = "❯"
 
 [segments.prompt_char.states.ERROR]
 content = "✘"
+
+[segments.prompt_char.states.OK_VICMD]
+content = "❮"
+
+[segments.prompt_char.behavior]
+overwrite-state = true
+
+[segments.prompt_char.states.OK_VIOWR]
+content = "▶"
 ```
 
-`prompt_char` uses the last command's exit status to select `OK` or `ERROR` at prompt time. p10k's keymap dimension (`VIINS`, `VICMD`, `VIVIS`, `VIOWR`) is postponed with live input-line refresh. The input row is not refreshed on keymap changes in the initial implementation, so `states.OK_VICMD` and the other keymap combinations are not exposed yet.
+`prompt_char` uses the last command's exit status to select the base `OK` or `ERROR` state at prompt time. p10k's keymap dimension (`VIINS`, `VICMD`, `VIVIS`, `VIOWR`) is a header event: the shell reports keymap changes and the engine repaints the header with `OK_VIINS`/`OK_VIOWR`/`OK_VICMD`/`OK_VIVIS` or the matching `ERROR_*` state. `OK_VIVIS`/`ERROR_VIVIS` require the visual-region flag; `OK_VIOWR`/`ERROR_VIOWR` are selected only when `overwrite-state = true` and the shell reports overwrite. If the shell cannot report one of those flags, fall back to the base `VIINS` state for the current exit status: `OK_VIINS` or `ERROR_VIINS`. An input-row instance is not refreshed on keymap changes, so it shows only the base `OK`/`ERROR` state; the keymap combinations are header-only.
 
 ## Input row
 
 `layout.input` uses the same segment instances and fallback model as the header. It has three constraints:
 
-- It is rendered once at prompt time and is not refreshed while the user types. Live input-line refresh is postponed, not permanently excluded; it has no target version.
+- It is rendered once at prompt time and is not refreshed while the user types; per-shell live refresh is not part of this target and may be added later.
 - zsh has `zle-line-pre-redraw`, fish has explicit widgets or `commandline -f repaint`, and bash/pwsh have no general per-keystroke prompt hook. A future version may add zsh-only or per-shell refresh, but the initial implementation does not promise it.
 - The right side is rendered only for zsh and fish. bash and pwsh have no native right prompt; the engine logs once and ignores `layout.input.right` for them.
 
@@ -874,7 +889,7 @@ Step 14 checks these rules:
 
 - a `vcs-remote-icons.pattern` must be non-empty;
 - two `dir-classes` entries must not produce the same base state;
-- a segment used in `layout.input` must declare `input-row = "yes"` or `"snapshot"`; a `"snapshot"` segment is computed once per prompt, reused by repeated instances and is not refreshed while typing;
+- a segment used in `layout.input` must declare `input-row = "yes"` or `"snapshot"`; a synchronous `"snapshot"` segment is computed once per prompt, reused by repeated instances and is not refreshed while typing; an asynchronous snapshot uses the last completed header result;
 - a segment definition with no configured fields is valid; it uses the segment defaults.
 
 - `version` must be `1`.
@@ -940,7 +955,8 @@ State, role and variable descriptions are added when the documentation and schem
 | `DIR_CLASSES` | `dir-classes`; the key's presence, including an empty array, replaces the built-in HOME/HOME_SUBFOLDER/ETC/DEFAULT table |
 | `POWERLEVEL9K_BACKGROUND` | `defaults.bg`; frame backgrounds remain explicit |
 | `VCS_BRANCH_ICON` / `VCS_UNTRACKED_ICON` / `VCS_COMMIT_ICON` | `segments.vcs.behavior.{branch,untracked,commit}-icon`, values reference `[icons]` |
-| `PROMPT_CHAR_*_CONTENT_EXPANSION` | no direct equivalent; `segments.prompt_char.states.{OK,ERROR}.content` covers prompt-time OK/ERROR only |
+| `PROMPT_CHAR_*_CONTENT_EXPANSION` | `segments.prompt_char.states.{OK,ERROR,OK_VIINS,OK_VIOWR,OK_VICMD,OK_VIVIS,ERROR_VIINS,ERROR_VIOWR,ERROR_VICMD,ERROR_VIVIS}.content` covers prompt-time and keymap states |
+| `PROMPT_CHAR_OVERWRITE_STATE` | `segments.prompt_char.behavior.overwrite-state`; default `false` |
 
 ### Status of gaps
 
@@ -948,7 +964,7 @@ The items below are not equivalent to "impossible". They are separated by what w
 
 Shell limitations:
 
-- live input-line refresh is postponed. zsh could do it through `zle-line-pre-redraw`, fish only through explicit widgets or `commandline -f repaint`, and bash/pwsh have no general per-keystroke prompt hook; a future version may support it per shell;
+- live input-line refresh is not part of this target. zsh could do it through `zle-line-pre-redraw`, fish only through explicit widgets or `commandline -f repaint`, and bash/pwsh have no general per-keystroke prompt hook; a future version may support it per shell;
 - right prompt: zsh and fish expose one; bash and pwsh do not.
 
 Deliberate configuration boundaries:
@@ -972,7 +988,7 @@ Requires a config-model extension:
 
 Requires engine/protocol work:
 
-- `*_SHOW_ON_COMMAND` and keymap-driven `prompt_char` updates; they depend on live input-line refresh;
+- `*_SHOW_ON_COMMAND`; it depends on live input-line refresh, which is not part of this target. Keymap-driven `prompt_char` updates are a header event and belong to the header refresh work, not the input-row refresh;
 - transient prompts; zsh can use ZLE, fish has `fish_transient_prompt`, bash and pwsh have no equivalent;
 - instant prompt, `p10k display` and asynchronous header repaint;
 - `svn` and `hg` VCS backends; the schema accepts them, but only `git` is implemented;

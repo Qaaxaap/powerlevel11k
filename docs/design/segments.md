@@ -1,0 +1,338 @@
+# Segment catalogue
+
+This is the target segment set for p11k. p11k is not a p10k clone: p10k is a
+reference for behavior, states, variables and glyphs, while p11k keeps its own
+TOML configuration model and its own segment set. A segment does not need a p10k
+counterpart to be a first-class p11k segment.
+
+The reference p10k tree is
+[`romkatv/powerlevel10k`](https://github.com/romkatv/powerlevel10k) at commit
+`610ca4e3`. Its README "Batteries included" table is the public subset;
+`internal/p10k.zsh` is the dispatch source and `internal/icons.zsh` is the glyph
+source. A name that is absent from the README table but present in the source is
+still a normal segment here.
+
+This table is an inventory, not a behavior specification. The segment module
+and `config.md` own states, roles, variables and the behavior schema; the
+generated schema and documentation consume those, not this table. Segment
+modules live at `segments/<name>.rs`, and user-visible default text uses Fluent
+message ids. The catalogue records scope, refresh class and data source so the
+implementation and the generated documentation do not drift.
+
+## Conventions
+
+- **p10k**: `same` means the p10k segment name is the same; `—` means
+  p11k-specific with no p10k counterpart. A `—` is a normal segment, not a
+  legacy exception.
+- **Status**: `impl` is implemented today; `partial` has a working subset;
+  `target` is part of the target set; `deferred` is outside the current scope
+  but may return; `excluded` is deliberately not part of the product.
+- **Header**: `prompt` is recomputed and repainted on prompt; `event` is
+  repainted on a shell event or announce; `async` is computed in the background
+  or from a cache and repainted when ready.
+- **Input**: `yes` may appear in `layout.input` and is computed at prompt time;
+  `snap` (the table abbreviation for `snapshot`) is a prompt-time snapshot: a
+  synchronous segment computes it at prompt time, an asynchronous segment uses
+  the last completed header result, empty until the first result, and never
+  blocks. Repeated instances share the snapshot. It is invalidated when the cwd
+  or a declared input (environment value, file mtime) changes. The input row is
+  not refreshed while typing in this target; per-shell live refresh is a future
+  extension. `no` is header-only and cannot be in the input row.
+- **Shells**: `all` means zsh, bash, fish and pwsh, subject to the platform;
+  `zsh` means zsh only; `zsh first` means zsh is implemented first and the other
+  shells need their own hook.
+- **Platform**: `L/M` means Linux and macOS are target platforms; `L/M TBD`
+  means Linux is a target and macOS is a target whose data source or
+  implementation is still under survey; `L` means Linux only. Windows is not a
+  target.
+- **Data source**: `announce` is a shell prompt/header announcement, `hook` is a
+  shell hook or keymap event, `env` is a prompt-time environment snapshot
+  announced by the shell, `env-static` is inherited at engine start,
+  `gitstatus` is the gitstatus daemon, `sysinfo` is the `sysinfo` crate, `jiff`
+  is date/time formatting, `clock` is the system time and zone, `file` is a
+  config or state file, `config` is the theme configuration, `cmd` is an
+  external command, `HTTP` is a network request, and `TBD` means a crate or
+  platform API survey is still required.
+
+The header can be repainted at any time without touching the input line. Only
+the input row is limited to data available when the prompt is rendered. This is
+why a live header segment such as `vi_mode` is `no` for the input row but is
+still a normal target.
+
+## Core prompt and shell state
+
+| Segment | p10k | Status | Header | Input | Shells | Platform | Data source | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `dir` | same | partial | prompt | yes | all | L/M | announce, file | p10k shortening, classes and writable states; the current renderer paints the unshortened path; writable/class checks use the filesystem |
+| `text` | — | impl | prompt | yes | all | L/M | config | p11k-only static text; literal and `{env:VAR}` |
+| `context` | same | target | prompt | yes | all | L/M | announce, env | `user@host`; root/remote/sudo states; overlaps `user` and `host` |
+| `user` | same | target | prompt | yes | all | L/M | announce | p10k source segment; separate from `context` |
+| `host` | same | target | prompt | yes | all | L/M | announce | p10k source segment; `host` and `host_short` variables |
+| `root_indicator` | same | target | prompt | yes | all | L/M | announce | root is the shell's `%#` state, not an environment variable |
+| `prompt_char` | same | target | event | yes | all | L/M | announce, hook | `OK`/`ERROR` at prompt time; header vi states are `OK_VIINS`/`OK_VIOWR`/`OK_VICMD`/`OK_VIVIS` and `ERROR_*`; `VIOWR` only when `behavior.overwrite-state = true`; otherwise `VIOWR` falls back to the base VIINS state for the current status; input row shows only `OK`/`ERROR`; per-shell hook, zsh first |
+| `status` | same | target | prompt | yes | all | L/M | announce | exit code and `pipestatus`; pipestatus on zsh/bash/fish, pwsh has exit code only; extended states |
+| `command_execution_time` | same | target | prompt | yes | all | L/M | announce | shell-measured duration; engine fallback only; locale-independent `EPOCHREALTIME` parsing; see [Command execution time](#command-execution-time) |
+| `background_jobs` | same | target | prompt | yes | all | L/M | announce | job count |
+| `history` | same | target | prompt | yes | all | L/M | announce | history number; zsh and pwsh report it now, bash/fish need a hook |
+| `per_directory_history` | same | target | prompt | yes | zsh | L/M | announce | oh-my-zsh local/global indicator; reads the shell variable at prompt, there is no hook |
+| `vi_mode` | same | target | event | no | zsh first | L/M | hook, announce | zle keymap event; old p11k implemented it; other shells need their own hook |
+| `time` | same | target | prompt | yes | all | L/M | clock, jiff | strftime; locale-independent; 12-hour format uses English AM/PM; no live timer in the target; see [Time and locale](#time-and-locale) |
+| `date` | same | target | prompt | yes | all | L/M | clock, jiff | strftime; locale-independent; see [Time and locale](#time-and-locale) |
+| `dir_writable` | same | target | prompt | yes | all | L/M | file | writable check; may overlap `dir` states |
+| `detect_virt` | same | target | prompt | yes | all | L | TBD | p10k uses `systemd-detect-virt`; no `/proc`; macOS detection is TBD |
+| `os_icon` | same | target | prompt | yes | all | L/M | sysinfo, config | OS logo; the old p11k `os` alias is not part of the target |
+
+## Version control
+
+| Segment | p10k | Status | Header | Input | Shells | Platform | Data source | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `vcs` | same | target | async | snap | all | L/M | gitstatus | git first; `svn`/`hg` backends are deferred; input snapshot uses the last completed result |
+
+## System
+
+| Segment | p10k | Status | Header | Input | Shells | Platform | Data source | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `load` | same | target | async | snap | all | L/M | sysinfo | CPU load |
+| `ram` | same | target | async | snap | all | L/M | sysinfo | free RAM |
+| `swap` | same | target | async | snap | all | L/M | sysinfo | used swap |
+| `disk_usage` | same | target | async | snap | all | L/M | sysinfo (disk) | disk usage; enable the `disk` feature |
+| `battery` | same | target | async | snap | all | L/M | TBD | candidate `starship-battery`; verify license/MSRV; hide when unavailable; no `/proc` parsing |
+| `wifi` | same | target | async | snap | all | L/M TBD | TBD | Linux first; macOS source TBD; crate/platform API survey; command fallback only if no crate; hide on failure; no `/proc` parsing |
+| `ip` | same | target | async | snap | all | L/M | sysinfo (network) | addresses and counters; enable the `network` feature; rate from the refresh delta |
+| `vpn_ip` | same | target | async | snap | all | L/M | sysinfo (network) | filters the interface enumeration used by `ip` |
+| `public_ip` | same | target | async | no | all | L/M | HTTP | opt-in network request; define endpoint, TTL, timeout and proxy behavior; cache and privacy-sensitive |
+| `proxy` | same | target | prompt | yes | all | L/M | env | `all_proxy`/`http_proxy`/`https_proxy`/`ftp_proxy`, upper and lower case |
+| `cpu_arch` | same | target | prompt | yes | all | L/M | sysinfo | machine architecture |
+| `nordvpn` | same | deferred | async | no | all | L | cmd | p10k's implementation is disabled upstream (#2860); Linux socket; a fresh implementation is deferred; refresh/shell columns are reference only |
+| `toolbox` | same | target | prompt | yes | all | L | file, env | `/run/.containerenv` or `DISTROBOX_ENTER_PATH`; Linux only |
+| `dropbox` | same | target | async | snap | all | L | cmd | p10k uses `dropbox-cli`; macOS support is TBD |
+| `ssh` | same | target | prompt | yes | all | L/M | env-static | `SSH_CONNECTION`/`SSH_TTY` |
+
+## Cloud and infrastructure
+
+| Segment | p10k | Status | Header | Input | Shells | Platform | Data source | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `aws` | same | target | prompt | yes | all | L/M | env | AWS profile |
+| `aws_eb_env` | same | target | async | snap | all | L/M | file | Elastic Beanstalk environment; cache by config mtime and parse off the prompt path |
+| `azure` | same | target | async | snap | all | L/M | file, env | Azure account; cache by profile mtime and parse off the prompt path |
+| `gcloud` | same | target | async | snap | all | L/M | cmd, file | active account and project; cache |
+| `google_app_cred` | same | target | prompt | yes | all | L/M | env | `GOOGLE_APPLICATION_CREDENTIALS` |
+| `kubecontext` | same | target | async | snap | all | L/M | file | kubeconfig current context; cache by every `KUBECONFIG` path and mtime; parse off the prompt path |
+| `terraform` | same | target | prompt | yes | all | L/M | env, file | workspace |
+| `terraform_version` | same | target | async | snap | all | L/M | cmd | version command; cache |
+| `nix_shell` | same | target | prompt | yes | all | L/M | env | `IN_NIX_SHELL` |
+| `direnv` | same | target | prompt | yes | all | L/M | env | `DIRENV_DIR` |
+| `docker_machine` | same | target | prompt | yes | all | L/M | env | `DOCKER_MACHINE_NAME` |
+| `openfoam` | same | target | prompt | yes | all | L/M | env | `WM_PROJECT_DIR` |
+
+## Languages and environment managers
+
+| Segment | p10k | Status | Header | Input | Shells | Platform | Data source | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `anaconda` | same | target | prompt | yes | all | L/M | env | conda environment |
+| `asdf` | same | target | prompt | yes | all | L/M | env, file | asdf tool versions |
+| `chruby` | same | target | prompt | yes | all | L/M | env | Ruby environment |
+| `dotnet_version` | same | target | async | snap | all | L/M | cmd | version command; cache |
+| `fvm` | same | target | prompt | yes | all | L/M | env, file | Flutter environment |
+| `go_version` | same | target | async | snap | all | L/M | cmd | version command; cache |
+| `goenv` | same | target | prompt | yes | all | L/M | env | Go environment |
+| `haskell_stack` | same | target | async | snap | all | L/M | cmd | stack GHC version; cache |
+| `java_version` | same | target | async | snap | all | L/M | cmd | version command; cache |
+| `jenv` | same | target | prompt | yes | all | L/M | env | Java environment |
+| `laravel_version` | same | target | async | snap | all | L/M | cmd, file | Artisan version; cache |
+| `luaenv` | same | target | prompt | yes | all | L/M | env | Lua environment |
+| `node_version` | same | target | async | snap | all | L/M | cmd | version command; cache |
+| `nodeenv` | same | target | prompt | yes | all | L/M | env | nodeenv environment |
+| `nodenv` | same | target | prompt | yes | all | L/M | env | nodenv environment |
+| `nvm` | same | target | prompt | yes | all | L/M | env | nvm environment |
+| `perlbrew` | same | target | prompt | yes | all | L/M | env | Perl environment |
+| `phpenv` | same | target | prompt | yes | all | L/M | env | PHP environment |
+| `php_version` | same | target | async | snap | all | L/M | cmd | version command; cache |
+| `plenv` | same | target | prompt | yes | all | L/M | env | Perl environment |
+| `pyenv` | same | target | prompt | yes | all | L/M | env | Python environment |
+| `rbenv` | same | target | prompt | yes | all | L/M | env | Ruby environment |
+| `rspec_stats` | same | target | async | snap | all | L/M | file | scans `app/` and `spec/`; no `rspec` command |
+| `rust_version` | same | target | async | snap | all | L/M | cmd | version command; cache |
+| `rvm` | same | target | prompt | yes | all | L/M | env | Ruby environment |
+| `scalaenv` | same | target | prompt | yes | all | L/M | env | Scala environment |
+| `swift_version` | same | target | async | snap | all | L/M | cmd | version command; cache |
+| `symfony2_tests` | same | target | async | snap | all | L/M | file | scans `src/` and `app/`; no test command |
+| `symfony2_version` | same | target | async | snap | all | L/M | file | reads `app/bootstrap.php.cache`; no console command |
+| `virtualenv` | same | target | prompt | yes | all | L/M | env | Python virtual environment |
+
+## Editors, shells and task tools
+
+| Segment | p10k | Status | Header | Input | Shells | Platform | Data source | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `chezmoi_shell` | same | target | prompt | yes | all | L/M | env | chezmoi shell |
+| `lf` | same | target | prompt | yes | all | L/M | env | lf shell |
+| `midnight_commander` | same | target | prompt | yes | all | L/M | env | midnight commander |
+| `nnn` | same | target | prompt | yes | all | L/M | env | nnn shell |
+| `ranger` | same | target | prompt | yes | all | L/M | env | ranger shell |
+| `vim_shell` | same | target | prompt | yes | all | L/M | env | vim `:sh` |
+| `xplr` | same | target | prompt | yes | all | L/M | env | xplr shell |
+| `yazi` | same | target | prompt | yes | all | L/M | env | yazi shell |
+| `taskwarrior` | same | target | async | snap | all | L/M | file, cmd | `task show data.location` locates the data; the data itself is file-based |
+| `timewarrior` | same | target | async | snap | all | L/M | file | reads `~/.timewarrior/data/*.data`; `timew` is the availability condition |
+| `todo` | same | target | async | snap | all | L/M | file, cmd | todo.txt count; cache |
+| `package` | same | target | prompt | yes | all | L/M | file | `name@version` from `package.json` |
+
+## Input row snapshot policy
+
+`yes` is a cheap prompt-time value. `snap` is a prompt-time snapshot: a
+synchronous segment computes it at prompt time, an asynchronous segment uses the
+last completed header result, empty until the first result, and never blocks.
+Repeated instances share it. It is invalidated when the cwd or a declared input
+(environment value, file mtime) changes. `no` is header-only: the segment needs
+live state that the input row cannot refresh, or a network request that must not
+delay typing.
+
+The input row is not refreshed while the user types in this target; per-shell
+live refresh is a future extension. The header is different: it can repaint on a
+prompt, a keymap event, a resize or an async result. This is why `vi_mode` is
+`no` for the input row but is still a normal target, and why `time` and `date`
+are prompt-time values rather than live timers.
+
+## Shell data and events
+
+The engine only sees the environment it inherited when it started. Shell
+commands such as `export VIRTUAL_ENV=…`, `conda activate`, `nix-shell`,
+`direnv` and `aws sso login` do not update the engine's process environment.
+`env` in this table therefore means a prompt-time snapshot announced by the
+shell; `env-static` means a value that is safe to inherit at engine start, such
+as `SSH_CONNECTION`.
+
+The prompt payload needs to carry at least the cwd, exit status, `pipestatus`,
+command duration, jobs, history, user/host, root/remote/sudo state, the vi
+keymap (including the visual region and overwrite state), and the environment
+variables named by the current layout. Keymap and resize are header events; an
+async result is another header event. The old p11k announce channel (`h` for
+header state, `r` for resize, `v` for the vi keymap) is a reference for the event
+model, not a wire-format commitment.
+
+`prompt_char` uses the keymap, the visual-region flag and the overwrite flag to
+select `OK_VIVIS`/`ERROR_VIVIS` and `OK_VIOWR`/`ERROR_VIOWR`. `VIOWR` is used
+only when `[segments.prompt_char.behavior] overwrite-state = true` and the shell
+reports overwrite; p10k's `PROMPT_CHAR_OVERWRITE_STATE` maps to that field, with
+a default of `false`. If the shell cannot report the visual region or overwrite,
+fall back to the base `VIINS` state for the current exit status: `OK_VIINS` or
+`ERROR_VIINS`. The user toggle and the shell capability are separate
+conditions.
+
+The payload contract still has to define how the shell learns which environment
+variables the layout needs (a fixed snapshot or a startup list), escaping for
+tabs, newlines and non-UTF-8 values, the producer for each shell, event ordering
+and coalescing, and invalidation when the cwd or a declared input changes. The
+old p11k announce was tab-separated; a new protocol must add an escaping rule
+rather than copy that format unchanged.
+
+## Time and locale
+
+This section covers the `time` and `date` segments. The command duration is a
+separate measurement; see [Command execution time](#command-execution-time).
+
+p10k's `time` segment formats with `strftime`, so `%p`, `%a` and `%b` follow
+`LC_TIME`. p10k issue #2871 records the Japanese locale showing `午前`/`午後`
+instead of AM/PM; the issue title says command execution time, but the
+maintainer clarified that it is the `time` segment. p10k treats this as by
+design and points users at an explicit 24-hour format. p10k issue #2313 records
+the time appearing in UTC on WSL2; the fix there is the `TZ` environment
+variable.
+
+The old p11k used libc `strftime` for dates, which made user formats
+locale-dependent and returned an empty string when a 128-byte buffer was too
+small. Commit `6fabfd5` moved time and date formatting to `jiff`. Jiff's
+`strtime` is locale-agnostic for `%a`/`%A`, `%b`/`%B` and `%p`/`%P`, and its
+`%c`/`%r`/`%X`/`%x` use a default unknown locale rather than `LC_TIME`. The old
+12-hour helper had already formatted AM/PM by hand; jiff kept that behavior.
+
+p11k therefore keeps `time` and `date` prompt-time, formats them with `jiff`,
+and does not depend on `LC_TIME`. The 12-hour form uses `%I:%M:%S %p`, which
+renders English AM/PM. A realtime clock would be a separate timer event, not an
+implicit part of `time`. Tests for these segments must run under a non-English
+`LC_TIME` available in the devShell (`it_IT.UTF-8` or `zh_CN.UTF-8`) and under a
+non-local `TZ`; the fixture launches the shell with `TZ=UTC` and `TZ=Asia/Tokyo`
+and compares the same format.
+
+## Command execution time
+
+`command_execution_time` is measured by the shell, not by the engine. The old
+p11k timed Enter to the next precmd announce; a delayed announce could consume
+the next command's Enter and flip the duration between 0s and 1s under load
+(commit `1eff5a0`). Each shell now reports its own measurement: fish
+`CMD_DURATION`, zsh `preexec` and bash `DEBUG` trap with `EPOCHREALTIME`, pwsh
+history timestamps. The engine uses that value and falls back to its own timing
+only when the field is absent.
+
+`EPOCHREALTIME` prints its fractional part with the separator from
+`LC_NUMERIC`: `it_IT` gives `1794742215,019196`, and some locales use a
+multi-byte separator. The old templates removed only a dot; bash parsed the
+fraction as octal and failed, while zsh computed a wrong duration without an
+error (commit `28999d1`). Split the timestamp on its first non-digit and convert
+the seconds and the first six fractional digits separately. A dot, comma or
+multi-byte separator then works. Commit `28999d1` adds the injected
+dot/comma/Arabic-separator test; commit `7020a07` adds a real `it_IT.UTF-8` test
+and the flake locale, skipping when the locale is unavailable.
+
+`EPOCHREALTIME` is dynamic: a second read returns a new value. Read it once per
+timestamp; reading the seconds and the fraction separately can cross a second
+boundary and report a duration 1000 ms off (commit `aadf04d`).
+
+## Not in this catalogue
+
+- `custom_*`: excluded. p11k configuration is declarative TOML; it does not
+  execute arbitrary shell code. A plugin ABI could add this later, but it is not
+  part of this target.
+- p10k's `core` segment: excluded. It is a documentation example, not a
+  built-in segment.
+- `prompt__p9k_internal_nothing`, `prompt_powerlevel9k_setup` and
+  `prompt_powerlevel9k_teardown`: internal p10k functions, not segments.
+- Windows: not targeted.
+- `svn` and `hg`: deferred. They are VCS backends of the `vcs` segment, not
+  separate segments. The first implementation is git-only.
+- p10k's wizard, presets, instant prompt and transient prompt: not segments.
+  They are separate engine features and are not tracked by this table.
+- Live input-row refresh: not part of this target; per-shell refresh may be
+  added later. The header can refresh at any time; the input row remains a
+  prompt-time snapshot.
+
+## Data sources and dependencies
+
+Prefer a maintained crate over hand-written platform code. `sysinfo` covers
+load, RAM, swap, CPU architecture and OS name/version with the `system` feature;
+`disk_usage` needs the `disk` feature, and `ip`/`vpn_ip` need the `network`
+feature for addresses and counters. `jiff` covers time and date formatting.
+Enable the feature when the segment lands. Candidate selection is by
+maintenance, license, MSRV and support for both Linux and macOS. A selected
+crate must pass `just deny` and the MSRV build, and its use is recorded in the
+pull request.
+
+The remaining `TBD` cells have candidates and fallbacks:
+
+- `battery`: candidate `starship-battery`; verify license/MSRV and both
+  platforms; hide the segment when the battery is unavailable.
+- `wifi`: Linux first; macOS source is TBD. Survey a crate or platform API;
+  command fallback only if no crate covers the platform; hide on failure.
+- `detect_virt`: p10k uses `systemd-detect-virt` on Linux; macOS is TBD. Prefer a
+  crate or platform API; hide on failure.
+- `public_ip`: opt-in network request. Define the endpoint, TTL, timeout and
+  proxy behavior before enabling it; no request runs by default.
+
+Do not parse `/proc` or `/sys` by hand, and do not use a shell command as the
+default implementation for data that a crate can provide. Tool-specific data
+(AWS, gcloud, Kubernetes, Terraform, taskwarrior, timewarrior, language
+versions) may come from the tool's command or config file, but it must be
+cached and must not block the prompt. Tool config files are parsed with
+maintained parsers, not hand-written string surgery.
+
+p10k uses asynchronous workers for the expensive segments. p11k needs the same
+separation: the header can repaint when a result arrives, while the input row
+keeps its prompt-time snapshot.
+
+## Updating this table
+
+Adding a segment updates this table, the registry module, the behavior schema,
+the generated schema and the documentation generator. Keep the p10k mapping
+column accurate; a `—` is a normal p11k segment, not a legacy exception. Mark a
+segment `deferred` or `excluded` with a reason rather than leaving the status
+ambiguous.
