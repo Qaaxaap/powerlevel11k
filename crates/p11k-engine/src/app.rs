@@ -19,10 +19,11 @@ use crate::config;
 use crate::i18n;
 use crate::logging;
 use crate::protocol::PromptSignal;
-use crate::pty::{RawMode, tty_size, warn_on_degraded_terminal};
+use crate::pty::{RawMode, tty_size};
 use crate::render;
 use crate::session;
 use crate::shell;
+use crate::terminal::warn_on_degraded_terminal;
 
 pub fn run() -> anyhow::Result<()> {
     i18n::init();
@@ -102,7 +103,7 @@ pub fn run() -> anyhow::Result<()> {
     let Some((rows, cols)) = tty_size() else {
         anyhow::bail!("{}", i18n::t("engine-not-a-terminal"));
     };
-    warn_on_degraded_terminal(&selection);
+    warn_on_degraded_terminal();
 
     let pair = native_pty_system().openpty(PtySize {
         rows,
