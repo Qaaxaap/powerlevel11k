@@ -92,6 +92,12 @@ pub fn run() -> anyhow::Result<()> {
         }
     };
     log::info!("engine start");
+    if config
+        .as_ref()
+        .is_some_and(|config| config.layout.input.is_some())
+    {
+        log::warn!("layout.input is configured but the input row is not rendered yet");
+    }
 
     let Some((rows, cols)) = tty_size() else {
         anyhow::bail!("{}", i18n::t("engine-not-a-terminal"));
@@ -237,7 +243,7 @@ pub fn run() -> anyhow::Result<()> {
                             .map(Path::to_path_buf)
                     })
                     .unwrap_or_else(|| startup_cwd.clone());
-                if let Some(line) = config.header_line(&cwd) {
+                if let Some(line) = render::text_line(config, &cwd) {
                     render::paint(&mut stdout, &line, terminal_cols)?;
                 }
             }
