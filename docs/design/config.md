@@ -213,7 +213,7 @@ An instance behavior table overrides individual keys of the segment behavior tab
 
 - a state entry only supplies the fields it contains; missing fields continue down the chain;
 - a role entry only supplies `fg`, `bg` and `bold`; missing style fields continue down the chain;
-- a part's text and each style field resolve independently; an instance part with only `fg` keeps the segment part's text.
+- a styled part must set `text`; its `fg`, `bg` and `bold` fields resolve independently and fall through the lower part pieces.
 
 `content` and `icon` are whole-value overrides, not property merges. The first configured value wins; `""` stops the search and hides that part.
 

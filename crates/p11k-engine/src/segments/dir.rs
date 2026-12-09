@@ -1,5 +1,7 @@
 //! The current directory segment.
 
+use std::collections::BTreeMap;
+
 use anyhow::{Result, bail};
 use schemars::{JsonSchema, Schema};
 use serde::Deserialize;
@@ -97,6 +99,8 @@ impl SegmentBehavior for DirBehavior {
             }],
             // The full dir renderer will report writable, class and shortening states.
             states: Vec::new(),
+            variables: BTreeMap::from([("cwd", context.cwd.display().to_string())]),
+            icon: Some("folder"),
         })
     }
 }
@@ -232,5 +236,7 @@ mod tests {
         assert_eq!(output.spans[0].role, None);
         // State detection belongs to the full dir renderer.
         assert!(output.states.is_empty());
+        assert_eq!(output.variables["cwd"], "/tmp/project");
+        assert_eq!(output.icon, Some("folder"));
     }
 }
