@@ -22,6 +22,9 @@ pub mod raw;
 pub mod schema;
 pub mod template;
 
+use self::compile::CompiledTheme;
+use self::raw::ThemeFile;
+
 /// The whole config file.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -344,6 +347,7 @@ impl JsonSchema for Color {
     }
 }
 
+/// The legacy loader, kept as scaffolding until the styled renderer and input row land.
 impl Config {
     pub fn load(explicit: Option<&Path>) -> Result<Option<CompiledConfig>> {
         let path = match explicit {
@@ -491,8 +495,54 @@ fn compile_segment(
     })
 }
 
-pub fn load(explicit: Option<&Path>) -> Result<Option<CompiledConfig>> {
-    Config::load(explicit)
+pub fn load(explicit: Option<&Path>) -> Result<Option<CompiledTheme>> {
+    let path = match explicit {
+        Some(path) => path.to_path_buf(),
+        None => {
+            let Some(path) = default_path() else {
+                return Ok(None);
+            };
+            if !path.try_exists().map_err(|error| {
+                anyhow::anyhow!(i18n::t_args(
+                    "config-read-failed",
+                    &[
+                        ("path", &path.display().to_string()),
+                        ("error", &error.to_string())
+                    ]
+                ))
+            })? {
+                return Ok(None);
+            }
+            path
+        }
+    };
+    let text = std::fs::read_to_string(&path).map_err(|error| {
+        anyhow::anyhow!(i18n::t_args(
+            "config-read-failed",
+            &[
+                ("path", &path.display().to_string()),
+                ("error", &error.to_string())
+            ]
+        ))
+    })?;
+    let theme = parse_theme(&text).map_err(|error| {
+        anyhow::anyhow!(i18n::t_args(
+            "config-invalid",
+            &[("error", &format!("{}: {error}", path.display()))]
+        ))
+    })?;
+    let theme = theme.compile().map_err(|error| {
+        anyhow::anyhow!(i18n::t_args(
+            "config-invalid",
+            &[("error", &format!("{}: {error}", path.display()))]
+        ))
+    })?;
+    Ok(Some(theme))
+}
+
+fn parse_theme(text: &str) -> Result<ThemeFile> {
+    let deserializer = toml::de::Deserializer::parse(text)?;
+    serde_path_to_error::deserialize(deserializer).map_err(|error| anyhow::anyhow!("{error}"))
 }
 
 fn parse(text: &str) -> Result<Config> {
@@ -510,6 +560,9 @@ fn default_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
     fn parse_ok(text: &str) -> Config {
         parse(text).expect("valid config")
@@ -593,6 +646,8 @@ mod tests {
         );
     }
 
+    // The legacy loader treats `text` as a layout item only. The compiled theme
+    // accepts it as a segment reference; the runtime path no longer uses this loader.
     #[test]
     fn rejects_text_as_a_segment_reference() {
         let error = parse_ok(
@@ -640,5 +695,70 @@ mod tests {
         );
         let line = config.header_line(Path::new("/tmp")).expect("header line");
         assert_eq!(line, "x/tmp");
+    }
+
+    fn temp_config_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "p11k-config-{}-{}",
+            std::process::id(),
+            TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp config dir");
+        dir
+    }
+
+    #[test]
+    fn loads_an_explicit_theme() {
+        let dir = temp_config_dir();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            r#"
+                version = 1
+
+                [layout]
+                left = [["dir"]]
+                right = []
+            "#,
+        )
+        .expect("write temp config");
+
+        let theme = load(Some(&path)).expect("load").expect("theme");
+        assert_eq!(theme.layout.left.len(), 1);
+        std::fs::remove_dir_all(&dir).expect("remove temp config dir");
+    }
+
+    #[test]
+    fn an_invalid_explicit_file_reports_its_path() {
+        let dir = temp_config_dir();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "version = 1\n[layout]\nleft = [\n").expect("write temp config");
+
+        let error = load(Some(&path))
+            .map(|_| ())
+            .expect_err("invalid theme")
+            .to_string();
+        assert!(
+            error.contains(&path.display().to_string()),
+            "the parse error should name the file: {error}"
+        );
+        std::fs::remove_dir_all(&dir).expect("remove temp config dir");
+    }
+
+    #[test]
+    fn a_missing_explicit_file_reports_its_path() {
+        let dir = temp_config_dir();
+        let path = dir.join("missing.toml");
+
+        let error = load(Some(&path))
+            .map(|_| ())
+            .expect_err("missing theme")
+            .to_string();
+        assert!(
+            error.contains(&path.display().to_string()),
+            "the read error should name the file: {error}"
+        );
+        std::fs::remove_dir_all(&dir).expect("remove temp config dir");
     }
 }

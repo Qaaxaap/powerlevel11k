@@ -84,6 +84,31 @@ right = []
 }
 
 #[test]
+fn the_header_renders_text_items() {
+    const CONFIG: &str = r#"
+version = 1
+
+[layout]
+left = [[{ text = "TEXTMARK:" }, "dir"]]
+right = []
+"#;
+
+    let session = Session::start_with_config("zsh", CONFIG);
+    let seen = session.screen_until("TEXTMARK:", 1, Duration::from_secs(10));
+    assert!(
+        seen.contains("TEXTMARK:"),
+        "the header did not render the text item; screen: {seen:?}"
+    );
+
+    session.send("exit");
+    assert!(
+        session.wait_for_exit(Duration::from_secs(10)),
+        "the engine did not exit; screen: {:?}",
+        session.screen()
+    );
+}
+
+#[test]
 fn no_config_means_no_header() {
     let name = std::env::current_dir()
         .unwrap()
