@@ -24,12 +24,17 @@ pub struct SegmentSpan {
 }
 
 /// What a segment contributes to the prompt.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SegmentOutput {
     /// Spans in visual order. An empty list hides the content.
     pub spans: Vec<SegmentSpan>,
     /// Active states, most specific first. The compiled renderer tries them in this order.
     pub states: Vec<Cow<'static, str>>,
+    /// Values for the variables this segment declares. A missing value expands to an
+    /// empty string, as specified by the template model.
+    pub variables: BTreeMap<&'static str, String>,
+    /// Default icon name. A configured icon overrides it.
+    pub icon: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +121,8 @@ mod tests {
                 Cow::Borrowed("WORK"),
                 Cow::Owned("WORK_NOT_WRITABLE".to_owned()),
             ],
+            variables: BTreeMap::from([("cwd", "/tmp".to_owned())]),
+            icon: None,
         };
         assert_eq!(output.spans[0].role, None);
         assert_eq!(output.spans[1].role, Some("ANCHOR"));
@@ -123,6 +130,7 @@ mod tests {
         assert_eq!(output.states[1], "WORK_NOT_WRITABLE");
         assert!(matches!(output.states[0], Cow::Borrowed(_)));
         assert!(matches!(output.states[1], Cow::Owned(_)));
+        assert_eq!(output.variables["cwd"], "/tmp");
     }
 
     #[test]

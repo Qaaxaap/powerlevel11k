@@ -74,6 +74,8 @@ impl SegmentBehavior for TestBehavior {
                 role: None,
             }],
             states: Vec::new(),
+            variables: std::collections::BTreeMap::new(),
+            icon: None,
         })
     }
 }

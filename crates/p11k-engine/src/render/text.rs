@@ -2,14 +2,16 @@
 //!
 //! The styled renderer replaces this. Until then, this adapter keeps the existing
 //! four-shell header test running on the new config model. It renders the first
-//! left row only; the input row, right column, later rows, parts, icons, styles
-//! and state overlays belong to the styled renderer.
+//! left row as plain text: configured content, behavior spans and `parts.left` /
+//! `parts.right`. The input row, right column, later rows, icons, styles,
+//! `parts.middle` and icon-specific spacing belong to the styled renderer.
 
 use std::path::Path;
 
 use crate::config::compile::CompiledTheme;
-use crate::config::template::{Template, Token};
 use crate::segments::RenderContext;
+
+use super::{presentation, template};
 
 /// The first header row as plain text, until the styled renderer takes over.
 pub(crate) fn text_line(theme: &CompiledTheme, cwd: &Path) -> Option<String> {
@@ -17,47 +19,28 @@ pub(crate) fn text_line(theme: &CompiledTheme, cwd: &Path) -> Option<String> {
     let context = RenderContext { cwd };
     let mut text = String::new();
     for item in line {
-        let content = item.presentation.content.as_ref().or_else(|| {
-            theme
-                .segments
-                .get(&item.segment)
-                .and_then(|segment| segment.presentation.content.as_ref())
-        });
-        if let Some(template) = content {
-            text.push_str(&render_template(template, cwd));
+        let output = item.behavior.render(&context).unwrap_or_default();
+        let Some(segment) = theme.segments.get(&item.segment) else {
             continue;
+        };
+        let resolved = presentation::resolve(item, segment, &output, &theme.defaults);
+        if let Some(part) = &resolved.parts.left {
+            text.push_str(&template::render(&part.text, &output.variables));
         }
-        if let Some(output) = item.behavior.render(&context) {
-            for span in output.spans {
+        if let Some(content) = &resolved.content {
+            text.push_str(&template::render(content, &output.variables));
+        } else {
+            for span in &output.spans {
                 text.push_str(&span.text);
             }
         }
-    }
-    (!text.is_empty()).then_some(text)
-}
-
-fn render_template(template: &Template, cwd: &Path) -> String {
-    let mut out = String::new();
-    for token in template.tokens() {
-        match token {
-            Token::Literal(value) => out.push_str(value),
-            Token::Environment(name) => {
-                // `{env:VAR}` reads the engine-start environment, inherited from
-                // the shell that started the engine. Prompt-time shell env needs
-                // the announce channel.
-                if let Some(value) = std::env::var_os(name) {
-                    out.push_str(&value.to_string_lossy());
-                }
-            }
-            Token::Variable(name) if name.as_str() == "cwd" => {
-                out.push_str(&cwd.display().to_string());
-            }
-            // The full variable channel lands with the segment output. Until then a
-            // declared variable without a value expands to an empty string.
-            Token::Variable(_) => {}
+        // parts.middle needs an icon on its left; the text-only adapter does not
+        // draw icons, so it belongs to the styled renderer.
+        if let Some(part) = &resolved.parts.right {
+            text.push_str(&template::render(&part.text, &output.variables));
         }
     }
-    out
+    (!text.is_empty()).then_some(text)
 }
 
 #[cfg(test)]
@@ -102,6 +85,51 @@ mod tests {
         );
         let line = text_line(&theme, Path::new("/tmp")).expect("header line");
         assert_eq!(line, "in /tmp");
+    }
+
+    #[test]
+    fn parts_wrap_the_content() {
+        let theme = compile(
+            r#"
+                version = 1
+
+                [layout]
+                left = [[{ segment = "dir", parts = { left = "[", right = "]" } }]]
+                right = []
+            "#,
+        );
+        let line = text_line(&theme, Path::new("/tmp")).expect("header line");
+        assert_eq!(line, "[/tmp]");
+    }
+
+    #[test]
+    fn empty_content_keeps_parts_visible() {
+        let theme = compile(
+            r#"
+                version = 1
+
+                [layout]
+                left = [[{ segment = "dir", content = "", parts = { left = "<", right = ">" } }]]
+                right = []
+            "#,
+        );
+        let line = text_line(&theme, Path::new("/tmp")).expect("header line");
+        assert_eq!(line, "<>");
+    }
+
+    #[test]
+    fn part_templates_use_segment_variables() {
+        let theme = compile(
+            r#"
+                version = 1
+
+                [layout]
+                left = [[{ segment = "dir", parts = { left = "{cwd}: " } }]]
+                right = []
+            "#,
+        );
+        let line = text_line(&theme, Path::new("/tmp")).expect("header line");
+        assert_eq!(line, "/tmp: /tmp");
     }
 
     #[test]
