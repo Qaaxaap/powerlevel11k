@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use rustix::io::Errno;
 use rustix::process::{Pid, test_kill_process};
 
+use crate::i18n;
+
 /// A per-session template directory. A clean exit removes it; a crash leaves it behind.
 pub struct SessionDir {
     dir: PathBuf,
@@ -28,8 +30,8 @@ impl Drop for SessionDir {
 }
 
 pub fn session_dir() -> anyhow::Result<SessionDir> {
-    let state =
-        dirs::state_dir().ok_or_else(|| anyhow::anyhow!("cannot locate the state directory"))?;
+    let state = dirs::state_dir()
+        .ok_or_else(|| anyhow::anyhow!(i18n::t("engine-state-dir-unavailable")))?;
     session_dir_in(&state.join("p11k"))
 }
 

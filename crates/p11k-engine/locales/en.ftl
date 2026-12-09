@@ -1,5 +1,13 @@
 engine-not-a-terminal = stdout is not a terminal: p11k must run inside one
 engine-terminal-degraded = terminal type "{ $term }" has no usable terminfo entry: the prompt may not redraw correctly
+engine-current-dir-failed = cannot read the current directory: { $error }
+engine-failed = stopped: { $error }
+engine-pty-open-failed = cannot open the pty: { $error }
+engine-pty-stream-failed = cannot connect to the pty: { $error }
+engine-raw-mode-failed = cannot put the terminal into raw mode: { $error }
+engine-shell-spawn-failed = cannot start the shell: { $error }
+engine-signal-setup-failed = cannot set up signal handling: { $error }
+engine-state-dir-unavailable = cannot locate the state directory
 config-behavior-invalid = invalid behavior for segment "{ $segment }": { $error }
 config-bg-color-expected = an ANSI index, #rrggbb, default, a color name, or "none"
 config-color-expected = an ANSI index, #rrggbb, default, or a color name

@@ -14,4 +14,4 @@ mod session;
 pub mod shell;
 mod terminal;
 
-pub use app::run;
+pub use app::{run, run_main};

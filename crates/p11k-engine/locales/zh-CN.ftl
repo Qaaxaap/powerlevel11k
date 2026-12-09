@@ -1,5 +1,13 @@
 engine-not-a-terminal = stdout 不是终端，p11k 必须在终端中运行
 engine-terminal-degraded = 终端类型“{ $term }”没有可用的 terminfo 条目，提示符可能无法正确重绘
+engine-current-dir-failed = 无法读取当前目录：{ $error }
+engine-failed = 引擎已停止：{ $error }
+engine-pty-open-failed = 无法打开 pty：{ $error }
+engine-pty-stream-failed = 无法连接 pty 输入输出：{ $error }
+engine-raw-mode-failed = 无法将终端切换到原始模式：{ $error }
+engine-shell-spawn-failed = 无法启动 shell：{ $error }
+engine-signal-setup-failed = 无法设置信号处理：{ $error }
+engine-state-dir-unavailable = 无法找到状态目录
 config-behavior-invalid = 段“{ $segment }”的行为配置无效：{ $error }
 config-bg-color-expected = ANSI 索引、#rrggbb、default、颜色名称或“none”
 config-color-expected = ANSI 索引、#rrggbb、default 或颜色名称
