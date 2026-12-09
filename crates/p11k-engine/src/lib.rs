@@ -12,5 +12,6 @@ pub mod render;
 pub mod segments;
 mod session;
 pub mod shell;
+mod terminal;
 
 pub use app::run;

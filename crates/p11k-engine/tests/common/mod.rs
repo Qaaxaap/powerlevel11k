@@ -73,7 +73,7 @@ impl Session {
     /// nothing either.
     pub(crate) fn start(shell: Option<&str>) -> Self {
         let env = shell.is_none().then_some("SHELL=gunmu");
-        Self::spawn(shell, None, env, false, &[])
+        Self::spawn(shell, None, env, false, &[], None)
     }
 
     pub(crate) fn start_with_config(shell: &str, config: &str) -> Self {
@@ -83,22 +83,35 @@ impl Session {
             None,
             false,
             &[(".config/p11k/config.toml", config)],
+            None,
         )
     }
 
     /// Start without `--shell` and with a caller-supplied environment assignment.
     pub(crate) fn start_with_env(env: &str) -> Self {
-        Self::spawn(None, None, Some(env), false, &[])
+        Self::spawn(None, None, Some(env), false, &[], None)
     }
 
     /// Start with `P11K_USER_RC` pointing at `rc` instead of `/dev/null`.
     pub(crate) fn start_with_rc(shell: Option<&str>, rc: Option<&str>) -> Self {
-        Self::spawn(shell, rc, None, false, &[])
+        Self::spawn(shell, rc, None, false, &[], None)
     }
 
     /// Start a login shell with files written into an isolated HOME.
     pub(crate) fn start_login(shell: &str, files: &[(&str, &str)]) -> Self {
-        Self::spawn(Some(shell), None, None, true, files)
+        Self::spawn(Some(shell), None, None, true, files, None)
+    }
+
+    /// Start with a specific `TERM` and a config, overriding the tmux default.
+    pub(crate) fn start_with_term_with_config(shell: &str, term: &str, config: &str) -> Self {
+        Self::spawn(
+            Some(shell),
+            None,
+            None,
+            false,
+            &[(".config/p11k/config.toml", config)],
+            Some(term),
+        )
     }
 
     pub(crate) fn spawn(
@@ -107,6 +120,7 @@ impl Session {
         env_override: Option<&str>,
         login: bool,
         home_files: &[(&str, &str)],
+        term: Option<&str>,
     ) -> Self {
         assert_on_path("tmux");
         let socket = socket_name();
@@ -152,8 +166,12 @@ impl Session {
             std::fs::write(path, content).unwrap();
         }
         let login_arg = if login { " --login" } else { "" };
+        let term_env = term
+            .filter(|term| !term.is_empty())
+            .map(|term| format!("TERM='{term}' "))
+            .unwrap_or_default();
         let command = format!(
-            "cd '{}' && unset ZDOTDIR XDG_CONFIG_HOME P11K_ENGINE && HOME='{}' XDG_STATE_HOME='{}' P11K_LOG=info P11K_LANG=en {env} exec '{}'{}{}",
+            "cd '{}' && unset ZDOTDIR XDG_CONFIG_HOME P11K_ENGINE && HOME='{}' XDG_STATE_HOME='{}' P11K_LOG=info P11K_LANG=en {term_env}{env} exec '{}'{}{}",
             cwd.display(),
             home.display(),
             state_home.display(),
