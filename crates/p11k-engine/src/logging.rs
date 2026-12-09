@@ -71,8 +71,8 @@ pub fn init(level: log::LevelFilter) -> anyhow::Result<PathBuf> {
 /// `$XDG_STATE_HOME/p11k/logs/p11k-engine-<pid>.log`, or `~/.local/state/...` when the variable
 /// is unset.
 fn log_path() -> anyhow::Result<PathBuf> {
-    let state =
-        dirs::state_dir().ok_or_else(|| anyhow::anyhow!("cannot locate the state directory"))?;
+    let state = dirs::state_dir()
+        .ok_or_else(|| anyhow::anyhow!(crate::i18n::t("engine-state-dir-unavailable")))?;
     Ok(state
         .join("p11k")
         .join("logs")

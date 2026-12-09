@@ -1,3 +1,3 @@
-fn main() -> anyhow::Result<()> {
-    p11k_engine::run()
+fn main() {
+    p11k_engine::run_main();
 }

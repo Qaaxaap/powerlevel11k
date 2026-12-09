@@ -105,12 +105,19 @@ pub fn run() -> anyhow::Result<()> {
     };
     warn_on_degraded_terminal();
 
-    let pair = native_pty_system().openpty(PtySize {
-        rows,
-        cols,
-        pixel_width: 0,
-        pixel_height: 0,
-    })?;
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(|error| {
+            anyhow::anyhow!(i18n::t_args(
+                "engine-pty-open-failed",
+                &[("error", &error.to_string())]
+            ))
+        })?;
 
     let session = session::session_dir();
     let cmd = match &session {
@@ -123,29 +130,49 @@ pub fn run() -> anyhow::Result<()> {
             shell::command_without_templates(&selection, log_path.as_deref(), cli.login)?
         }
     };
-    let mut child = pair.slave.spawn_command(cmd)?;
+    let mut child = pair.slave.spawn_command(cmd).map_err(|error| {
+        anyhow::anyhow!(i18n::t_args(
+            "engine-shell-spawn-failed",
+            &[("error", &error.to_string())]
+        ))
+    })?;
     drop(pair.slave);
     let child_pid = child.process_id();
     let mut terminal_cols = cols;
 
     let master = pair.master;
-    let mut reader = master.try_clone_reader()?;
-    let mut writer = master.take_writer()?;
+    let mut reader = master.try_clone_reader().map_err(|error| {
+        anyhow::anyhow!(i18n::t_args(
+            "engine-pty-stream-failed",
+            &[("error", &error.to_string())]
+        ))
+    })?;
+    let mut writer = master.take_writer().map_err(|error| {
+        anyhow::anyhow!(i18n::t_args(
+            "engine-pty-stream-failed",
+            &[("error", &error.to_string())]
+        ))
+    })?;
 
     // SIGWINCH wakes the loop through a non-blocking pipe. signal-hook writes one byte from the
     // handler; the read end is one more poll descriptor.
-    let (resize_read, resize_write) = pipe_with(PipeFlags::NONBLOCK)?;
-    signal_pipe::register(SIGWINCH, resize_write.as_raw_fd())?;
+    let (resize_read, resize_write) = pipe_with(PipeFlags::NONBLOCK).map_err(signal_setup)?;
+    signal_pipe::register(SIGWINCH, resize_write.as_raw_fd()).map_err(signal_setup)?;
     let _resize_write = resize_write;
     // SIGTERM restores the terminal before the engine exits. A handler cannot call tcsetattr
     // directly, so it wakes the loop through a second pipe and the normal cleanup runs. Install
     // the handlers before raw mode: a SIGTERM in the gap would kill the engine with the terminal
     // still raw.
-    let (terminate_read, terminate_write) = pipe_with(PipeFlags::NONBLOCK)?;
-    signal_pipe::register(SIGTERM, terminate_write.as_raw_fd())?;
+    let (terminate_read, terminate_write) = pipe_with(PipeFlags::NONBLOCK).map_err(signal_setup)?;
+    signal_pipe::register(SIGTERM, terminate_write.as_raw_fd()).map_err(signal_setup)?;
     let _terminate_write = terminate_write;
 
-    let raw = RawMode::enter(std::io::stdin())?;
+    let raw = RawMode::enter(std::io::stdin()).map_err(|error| {
+        anyhow::anyhow!(i18n::t_args(
+            "engine-raw-mode-failed",
+            &[("error", &error.to_string())]
+        ))
+    })?;
 
     let mut stdin = std::io::stdin();
     let master_fd = master
@@ -157,7 +184,12 @@ pub fn run() -> anyhow::Result<()> {
 
     let mut stdout = std::io::stdout();
     let mut buf = [0u8; 4096];
-    let startup_cwd = std::env::current_dir()?;
+    let startup_cwd = std::env::current_dir().map_err(|error| {
+        anyhow::anyhow!(i18n::t_args(
+            "engine-current-dir-failed",
+            &[("error", &error.to_string())]
+        ))
+    })?;
     let mut system = System::new().ok();
     let mut prompt_signal = PromptSignal::new();
     let mut terminated = false;
@@ -269,6 +301,27 @@ pub fn run() -> anyhow::Result<()> {
         std::process::exit(128 + SIGTERM);
     }
     std::process::exit(status.exit_code() as i32);
+}
+
+/// Run the engine and report an unhandled startup/runtime failure through Fluent.
+pub fn run_main() -> ! {
+    match run() {
+        Ok(()) => std::process::exit(0),
+        Err(error) => {
+            eprintln!(
+                "p11k: {}",
+                i18n::t_args("engine-failed", &[("error", &format!("{error:#}"))])
+            );
+            std::process::exit(1);
+        }
+    }
+}
+
+fn signal_setup(error: impl std::fmt::Display) -> anyhow::Error {
+    anyhow::anyhow!(i18n::t_args(
+        "engine-signal-setup-failed",
+        &[("error", &error.to_string())]
+    ))
 }
 
 fn wait_for_child(child: &mut dyn Child, timeout: Duration) -> anyhow::Result<Option<ExitStatus>> {

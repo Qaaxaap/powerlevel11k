@@ -4,7 +4,8 @@ use clap::Parser;
 
 use crate::shell;
 
-/// Command line. clap renders `--help` and `--version`; the engine's own messages are translated.
+/// Command line. clap renders `--help`, `--version` and argument errors; the engine's own
+/// messages are translated.
 #[derive(Parser)]
 #[command(
     name = "p11k",

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use clap::ValueEnum;
 use portable_pty::CommandBuilder;
 
+use crate::i18n;
 use crate::session::SessionDir;
 
 /// The shells p11k supports.
@@ -242,7 +243,13 @@ fn finish_command(
     if let Some(path) = log_path {
         cmd.env("P11K_LOG_FILE", path);
     }
-    cmd.cwd(std::env::current_dir()?);
+    let cwd = std::env::current_dir().map_err(|error| {
+        anyhow::anyhow!(i18n::t_args(
+            "engine-current-dir-failed",
+            &[("error", &error.to_string())]
+        ))
+    })?;
+    cmd.cwd(cwd);
     Ok(cmd)
 }
 
