@@ -146,10 +146,10 @@ The `os` badge is dynamic per distro (arch, ubuntu…), and it is not routed thr
   - `status`: `ok-foreground` / `error-foreground`, `verbose` (`#false` hides success).
   - `command_execution_time`: `threshold-seconds` (default 3), `precision` (decimals, default 2), `format="H:M:S"`.
   - `time`: `time-format="12h"`.
-  - `vi_mode`: `insert` / `normal` / `visual` / `overwrite` (default `INSERT` / `NORMAL` / `VISUAL` / `OVERWRITE`).
+  - `vi_mode`: `insert` / `normal` / `visual` / `overwrite` (default `INSERT` / `NORMAL` / `VISUAL` / `OVERWRITE`). `state` names are `INSERT`, `NORMAL`, `VISUAL` and `OVERWRITE`, one per zsh keymap, and the block uses that state's style. An empty string hides the segment, so `insert=""` keeps it off while typing. Unreported mode, including emacs, hides it too. These names are not `prompt_char`'s `VIINS` / `VICMD` / `VIVIS` / `VIOWR`.
   - `date`: `date-format` (strftime, default `%d.%m.%y`).
   - any segment: `visual-identifier-color` overrides the segment's **icon** foreground (the segment color by default).
-- Style fallback has three levels: `state <NAME>` on the segment, then the segment defaults, then the top-level `defaults`. `dir` uses the states `ANCHOR` (anchor path, e.g. `~`) and `SHORTENED` (collapsed components). Besides `ERROR`, `prompt_char` also honors `VIINS` / `VICMD` / `VIVIS` / `VIOWR`. With the matching `char`, the prompt glyph follows the zsh editing mode.
+- Style fallback has three levels: `state <NAME>` on the segment, then the segment defaults, then the top-level `defaults`. `dir` uses the states `ANCHOR` (anchor path, e.g. `~`) and `SHORTENED` (collapsed components). `vi_mode` uses `INSERT`, `NORMAL`, `VISUAL` and `OVERWRITE`. Besides `ERROR`, `prompt_char` also honors `VIINS` / `VICMD` / `VIVIS` / `VIOWR`. With the matching `char`, the prompt glyph follows the zsh editing mode.
 
 ## Dir shortening
 

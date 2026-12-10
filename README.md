@@ -186,6 +186,7 @@ Done:
 - gitstatusd-compatible core (v1.5.5 protocol) and the performance core: index parsing, `fstatat` scanning, parallel shards, untracked cache
 - prompt-ready signal protocol: self-consistent multi-line geometry across zsh / bash / fish / pwsh
 - instant / transient prompt, vi_mode, history, loose layout
+- `vi_mode` block color follows `INSERT`, `NORMAL`, `VISUAL` and `OVERWRITE`
 - 80+ segments, the KDL theme language, three icon tiers and `icon{}` overrides
 - the `p11k configure` wizard, Fluent catalogues (zh-CN), CI
 - `p11k reload`, and p10k feature parity up to the extended status states (`OK_PIPE` / `ERROR_PIPE` / `ERROR_SIGNAL`) and `VCS_DISABLED_WORKDIR_PATTERN`

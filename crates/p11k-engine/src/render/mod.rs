@@ -336,7 +336,10 @@ impl<'a> Renderer<'a> {
         let config = self.config;
         let info = self.info;
         let vcs = self.vcs;
-        let style = seg.effective_style(None, &config.defaults);
+        let style = value
+            .block_style
+            .clone()
+            .unwrap_or_else(|| seg.effective_style(None, &config.defaults));
         // Leading space is added when the effective background is non-transparent (inheritance
         // chain below); transparent segments get none—matching p10k lean, no space at line
         // start. Effective segment background: the segment's own → global `defaults.bg`
@@ -1915,6 +1918,79 @@ mod tests {
         assert!(header(ViMode::Visual).contains("VISUAL"));
         assert!(header(ViMode::Overwrite).contains("OVERWRITE"));
         assert_eq!(header(ViMode::Unreported).trim(), "");
+    }
+
+    /// `state NORMAL` / `VISUAL` / `OVERWRITE` / `INSERT` recolor the vi_mode block.
+    /// An empty insert string hides the segment.
+    #[test]
+    fn vi_mode_state_sets_the_block_background() {
+        let cfg = Config::parse(
+            "layout { left { line { vi_mode } } }\n\
+             segments {\n\
+               vi_mode bg=2 {\n\
+                 state NORMAL bg=6\n\
+                 state VISUAL bg=4\n\
+                 state OVERWRITE bg=3\n\
+                 state INSERT fg=8\n\
+               }\n\
+             }",
+        )
+        .unwrap();
+        let header = |mode: ViMode| {
+            render_header_lines_with_widths(&cfg, &info("/tmp", Some(0)), None, 80, mode)
+                .into_iter()
+                .map(|line| line.text)
+                .collect::<String>()
+        };
+        let cmd = header(ViMode::Command);
+        assert!(
+            cmd.contains("48;5;6"),
+            "NORMAL uses its background, got {cmd:?}"
+        );
+        let vis = header(ViMode::Visual);
+        assert!(
+            vis.contains("48;5;4"),
+            "VISUAL uses its background, got {vis:?}"
+        );
+        let ovr = header(ViMode::Overwrite);
+        assert!(
+            ovr.contains("48;5;3"),
+            "OVERWRITE uses its background, got {ovr:?}"
+        );
+        let ins = header(ViMode::Insert);
+        assert!(
+            ins.contains("38;5;8"),
+            "INSERT uses its foreground, got {ins:?}"
+        );
+        assert!(
+            ins.contains("48;5;2"),
+            "INSERT keeps the segment background when the state sets only fg, got {ins:?}"
+        );
+        assert!(
+            !ins.contains("48;5;4"),
+            "INSERT must not use VISUAL, got {ins:?}"
+        );
+
+        let hidden = Config::parse(
+            "layout { left { line { vi_mode } } }\n\
+             segments { vi_mode bg=5 insert=\"\" { state INSERT bg=5 } }",
+        )
+        .unwrap();
+        let h = render_header_lines_with_widths(
+            &hidden,
+            &info("/tmp", Some(0)),
+            None,
+            80,
+            ViMode::Insert,
+        )
+        .into_iter()
+        .map(|line| line.text)
+        .collect::<String>();
+        assert!(
+            !h.contains("48;5;5"),
+            "an empty insert string hides the segment, got {h:?}"
+        );
+        assert_eq!(h.trim(), "");
     }
 
     #[test]

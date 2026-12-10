@@ -2,7 +2,7 @@
 //!
 //! Each row is a name and a [`SegmentRender`] implementation. Delegating segments share
 //! [`Delegated`]; the segments that need the renderer state (`dir`, `vcs`, `status`,
-//! `prompt_char`, `command_execution_time`, `symfony2_tests`) implement the trait directly.
+//! `prompt_char`, `vi_mode`, `command_execution_time`, `symfony2_tests`) implement the trait directly.
 //! The renderer asks the row for its [`SegmentValue`]: text and icon decision come from one
 //! evaluation, and no dispatcher branches on the segment name.
 
@@ -498,10 +498,7 @@ pub(super) static SEGMENTS: &[SegmentMeta] = &[
     },
     SegmentMeta {
         name: "vi_mode",
-        render: &Delegated {
-            text: TextSource::ViMode,
-            icon: IconSource::None,
-        },
+        render: &ViModeSegment,
     },
     SegmentMeta {
         name: "docker_machine",
