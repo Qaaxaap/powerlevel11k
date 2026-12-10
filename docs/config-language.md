@@ -143,13 +143,14 @@ The `os` badge is dynamic per distro (arch, ubuntu…), and it is not routed thr
     - `disabled-workdir-pattern`: p10k `VCS_DISABLED_WORKDIR_PATTERN`. A repo whose workdir matches is treated as if it did not exist. `~` expands to `$HOME`, and `|` separates alternatives, e.g. `~(|/foo)|/bar/baz/*`
     - The order matches p10k: `⇣behind⇡ahead` → push counts → `*stash` → the in-progress action word (`merge` / `rebase`, colored as conflicted)
     - The rest follows: `~conflicts` → `+staged` → `!unstaged` → `?untracked`, with no space between ahead and behind
+    - `state` names are `CONFLICTED`, `MODIFIED`, `UNTRACKED` and `CLEAN`. Conflicts use `CONFLICTED`, then `MODIFIED` when that state is absent. Staged or unstaged changes, and a dirty scan skipped by `max-index-size-dirty`, use `MODIFIED`. Untracked files alone use `UNTRACKED`. Anything else uses `CLEAN`. A state the config does not declare falls through that list to the segment style. The piecewise foregrounds still color the counts on that background. `LOADING` is not produced: the segment stays hidden until the async git result arrives
   - `status`: `ok-foreground` / `error-foreground`, `verbose` (`#false` hides success).
   - `command_execution_time`: `threshold-seconds` (default 3), `precision` (decimals, default 2), `format="H:M:S"`.
   - `time`: `time-format="12h"`.
   - `vi_mode`: `insert` / `normal` / `visual` / `overwrite` (default `INSERT` / `NORMAL` / `VISUAL` / `OVERWRITE`).
   - `date`: `date-format` (strftime, default `%d.%m.%y`).
   - any segment: `visual-identifier-color` overrides the segment's **icon** foreground (the segment color by default).
-- Style fallback has three levels: `state <NAME>` on the segment, then the segment defaults, then the top-level `defaults`. `dir` uses the states `ANCHOR` (anchor path, e.g. `~`) and `SHORTENED` (collapsed components). Besides `ERROR`, `prompt_char` also honors `VIINS` / `VICMD` / `VIVIS` / `VIOWR`. With the matching `char`, the prompt glyph follows the zsh editing mode.
+- Style fallback has three levels: `state <NAME>` on the segment, then the segment defaults, then the top-level `defaults`. `dir` uses the states `ANCHOR` (anchor path, e.g. `~`) and `SHORTENED` (collapsed components). `vcs` uses `CONFLICTED`, `MODIFIED`, `UNTRACKED` and `CLEAN` (see the vcs behavior list for which one is selected). Besides `ERROR`, `prompt_char` also honors `VIINS` / `VICMD` / `VIVIS` / `VIOWR`. With the matching `char`, the prompt glyph follows the zsh editing mode.
 
 ## Dir shortening
 

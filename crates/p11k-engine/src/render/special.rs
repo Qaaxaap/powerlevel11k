@@ -35,7 +35,12 @@ pub(super) struct VcsSegment;
 
 impl SegmentRender for VcsSegment {
     fn render(&self, ctx: &Ctx<'_>) -> SegmentValue {
-        let style = ctx.segment.effective_style(None, &ctx.config.defaults);
+        // The block follows the git state (`MODIFIED`, `CONFLICTED`, …). Piecewise
+        // foregrounds still color the counts on top of that background.
+        let style = match ctx.vcs {
+            Some(v) => vcs_block_style(ctx.segment, &ctx.config.defaults, v),
+            None => ctx.segment.effective_style(None, &ctx.config.defaults),
+        };
         let text = match ctx.segment.content.as_deref() {
             Some(content) => paint(&value_of(Some(content), String::new()), &style),
             None => {
@@ -48,6 +53,7 @@ impl SegmentRender for VcsSegment {
             text,
             icon: Icon::VcsRemote,
             icon_style: IconStyle::VcsClean,
+            block_style: Some(style),
         }
     }
 }
@@ -67,6 +73,7 @@ impl SegmentRender for StatusSegment {
             text: status_text(ctx.info, ctx.segment, &style),
             icon,
             icon_style: IconStyle::Status,
+            block_style: None,
         }
     }
 }
@@ -163,6 +170,7 @@ impl SegmentRender for OsSegment {
             text: paint("", &style),
             icon: Icon::Os,
             icon_style: IconStyle::Segment,
+            block_style: None,
         }
     }
 }
