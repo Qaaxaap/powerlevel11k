@@ -6,8 +6,8 @@
 
 use std::fmt::Write as _;
 
-use crate::config::{Config, Segment, Style};
-use crate::model::HeaderInfo;
+use crate::config::{Config, Prop, Segment, Style};
+use crate::model::{GitStatus, HeaderInfo};
 
 use super::env::*;
 use super::icons::dir_class_match;
@@ -928,6 +928,33 @@ pub(super) fn prop_style(seg: &Segment, style: &Style, prop: &str) -> Style {
         },
         _ => style.clone(),
     }
+}
+
+/// Background for the `vcs` block. p10k picks `prompt_vcs_<STATE>` and lets an unset state
+/// fall back to the classless segment style. Priority matches `_p9k_vcs_render` with
+/// conflicted checked first: conflicts, then staged/unstaged (or a skipped dirty scan),
+/// then untracked, then clean. `LOADING` is not a value here; the segment stays hidden
+/// until the async result arrives.
+pub(super) fn vcs_block_style(seg: &Segment, defaults: &Style, v: &GitStatus) -> Style {
+    let unknown_dirty = match seg.prop("max-index-size-dirty") {
+        Some(Prop::Int(n)) if *n >= 0 => v.index_size > *n as usize,
+        _ => false,
+    };
+    let order: &[&str] = if v.conflicted > 0 {
+        &["CONFLICTED", "MODIFIED"]
+    } else if v.staged > 0 || v.unstaged > 0 || unknown_dirty {
+        &["MODIFIED"]
+    } else if v.untracked > 0 {
+        &["UNTRACKED"]
+    } else {
+        &["CLEAN"]
+    };
+    for name in order {
+        if seg.states.contains_key(*name) {
+            return seg.effective_style(Some(name), defaults);
+        }
+    }
+    seg.effective_style(None, defaults)
 }
 
 /// vcs segment text, colored piecewise as p10k does: branch name/branch icon/ahead/behind/
