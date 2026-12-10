@@ -196,6 +196,18 @@ pub(super) fn json_str_field(content: &str, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// State name for the `vi_mode` block. These are the segment's own names, not
+/// `prompt_char`'s `VIINS` / `VICMD` / `VIVIS` / `VIOWR`. Unreported (and emacs) has none.
+pub(super) fn vi_mode_state(mode: crate::model::ViMode) -> Option<&'static str> {
+    match mode {
+        crate::model::ViMode::Insert => Some("INSERT"),
+        crate::model::ViMode::Command => Some("NORMAL"),
+        crate::model::ViMode::Visual => Some("VISUAL"),
+        crate::model::ViMode::Overwrite => Some("OVERWRITE"),
+        crate::model::ViMode::Unreported => None,
+    }
+}
+
 /// vi_mode segment: current zsh edit mode → name; empty when not zsh (unreported).
 pub(super) fn vi_mode_text(seg: &Segment, mode: crate::model::ViMode) -> String {
     // The text is configurable (p10k `VI_INSERT/COMMAND/VISUAL/OVERWRITE_MODE_STRING`).
