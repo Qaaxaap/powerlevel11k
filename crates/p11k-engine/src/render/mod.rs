@@ -336,7 +336,10 @@ impl<'a> Renderer<'a> {
         let config = self.config;
         let info = self.info;
         let vcs = self.vcs;
-        let style = seg.effective_style(None, &config.defaults);
+        let style = value
+            .block_style
+            .clone()
+            .unwrap_or_else(|| seg.effective_style(None, &config.defaults));
         // Leading space is added when the effective background is non-transparent (inheritance
         // chain below); transparent segments get none—matching p10k lean, no space at line
         // start. Effective segment background: the segment's own → global `defaults.bg`
@@ -1781,6 +1784,104 @@ mod tests {
             gap.contains("48;5;238"),
             "spaces between vcs content should carry the segment background, got {gap:?}"
         );
+    }
+
+    /// `state MODIFIED` / `CONFLICTED` / `UNTRACKED` / `CLEAN` recolor the whole vcs block.
+    /// An absent state falls through to the next one, then to the segment style.
+    #[test]
+    fn vcs_state_sets_the_block_background() {
+        let cfg = Config::parse(
+            "layout { left { line { vcs } } }\n\
+             segments {\n\
+               vcs bg=2 {\n\
+                 state MODIFIED bg=3\n\
+                 state CONFLICTED bg=1\n\
+                 state UNTRACKED bg=4\n\
+               }\n\
+             }",
+        )
+        .unwrap();
+        let paint =
+            |v: &GitStatus| render_header_lines(&cfg, &info("/tmp", None), Some(v), 80).join("\n");
+        let mut clean = git_worktree(0, 0, 0, 0);
+        let h = paint(&clean);
+        assert!(
+            h.contains("48;5;2"),
+            "clean uses the segment background, got {h:?}"
+        );
+        assert!(
+            !h.contains("48;5;3"),
+            "clean must not use MODIFIED, got {h:?}"
+        );
+
+        clean.unstaged = 2;
+        let h = paint(&clean);
+        assert!(h.contains("48;5;3"), "unstaged uses MODIFIED, got {h:?}");
+
+        clean.unstaged = 0;
+        clean.untracked = 1;
+        let h = paint(&clean);
+        assert!(
+            h.contains("48;5;4"),
+            "untracked alone uses UNTRACKED, got {h:?}"
+        );
+
+        clean.untracked = 0;
+        clean.conflicted = 1;
+        let h = paint(&clean);
+        assert!(h.contains("48;5;1"), "conflicts use CONFLICTED, got {h:?}");
+
+        let fallback = Config::parse(
+            "layout { left { line { vcs } } }\n\
+             segments { vcs bg=2 { state MODIFIED bg=3 } }",
+        )
+        .unwrap();
+        clean.conflicted = 1;
+        let h = render_header_lines(&fallback, &info("/tmp", None), Some(&clean), 80).join("\n");
+        assert!(
+            h.contains("48;5;3"),
+            "conflicts fall through to MODIFIED when CONFLICTED is absent, got {h:?}"
+        );
+
+        let mut huge = git_worktree(0, 0, 0, 0);
+        huge.index_size = 50;
+        let capped = Config::parse(
+            "layout { left { line { vcs } } }\n\
+             segments { vcs bg=2 max-index-size-dirty=10 { state MODIFIED bg=3 } }",
+        )
+        .unwrap();
+        let h = render_header_lines(&capped, &info("/tmp", None), Some(&huge), 80).join("\n");
+        assert!(
+            h.contains("48;5;3"),
+            "a skipped dirty scan uses MODIFIED, got {h:?}"
+        );
+    }
+
+    fn git_worktree(
+        staged: usize,
+        unstaged: usize,
+        conflicted: usize,
+        untracked: usize,
+    ) -> GitStatus {
+        GitStatus {
+            branch: "main".into(),
+            commit: String::new(),
+            staged,
+            unstaged,
+            conflicted,
+            untracked,
+            ahead: 0,
+            behind: 0,
+            push_ahead: 0,
+            push_behind: 0,
+            stashes: 0,
+            action: String::new(),
+            tag: String::new(),
+            remote_branch: String::new(),
+            commit_summary: String::new(),
+            index_size: 1,
+            remote_url: String::new(),
+        }
     }
 
     #[test]
