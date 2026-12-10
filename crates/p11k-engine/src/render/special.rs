@@ -48,6 +48,7 @@ impl SegmentRender for VcsSegment {
             text,
             icon: Icon::VcsRemote,
             icon_style: IconStyle::VcsClean,
+            block_style: None,
         }
     }
 }
@@ -67,6 +68,7 @@ impl SegmentRender for StatusSegment {
             text: status_text(ctx.info, ctx.segment, &style),
             icon,
             icon_style: IconStyle::Status,
+            block_style: None,
         }
     }
 }
@@ -85,6 +87,23 @@ impl SegmentRender for PromptCharSegment {
             _ => "❯",
         };
         SegmentValue::text(paint(ctx.segment.char_for(state, default_char), &style))
+    }
+}
+
+/// `vi_mode`: the block follows `INSERT` / `NORMAL` / `VISUAL` / `OVERWRITE`.
+/// An empty mode string hides the segment, so a blank insert string stays off while typing.
+pub(super) struct ViModeSegment;
+
+impl SegmentRender for ViModeSegment {
+    fn render(&self, ctx: &Ctx<'_>) -> SegmentValue {
+        let state = vi_mode_state(ctx.vi_mode);
+        let style = ctx.segment.effective_style(state, &ctx.config.defaults);
+        SegmentValue {
+            text: paint(&vi_mode_text(ctx.segment, ctx.vi_mode), &style),
+            icon: Icon::None,
+            icon_style: IconStyle::Segment,
+            block_style: Some(style),
+        }
     }
 }
 
@@ -163,6 +182,7 @@ impl SegmentRender for OsSegment {
             text: paint("", &style),
             icon: Icon::Os,
             icon_style: IconStyle::Segment,
+            block_style: None,
         }
     }
 }

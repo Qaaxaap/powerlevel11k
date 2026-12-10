@@ -5,7 +5,7 @@
 //! segment owns only what it contributes. Delegating segments share one implementation
 //! ([`Delegated`]); segments that need the renderer state implement the trait directly.
 
-use crate::config::{Config, Segment};
+use crate::config::{Config, Segment, Style};
 use crate::model::{GitStatus, HeaderInfo, ViMode};
 
 use super::env::*;
@@ -60,6 +60,9 @@ pub(super) struct SegmentValue {
     pub text: String,
     pub icon: Icon,
     pub icon_style: IconStyle,
+    /// Background block for padding and separators. `None` keeps the segment's default style.
+    /// A segment that picks a `state` sets this so the block matches the text it painted.
+    pub block_style: Option<Style>,
 }
 
 impl SegmentValue {
@@ -68,6 +71,7 @@ impl SegmentValue {
             text,
             icon: Icon::None,
             icon_style: IconStyle::Segment,
+            block_style: None,
         }
     }
 
@@ -96,8 +100,6 @@ pub(super) enum TextSource {
     /// The number of background jobs.
     Jobs,
     History,
-    /// The vi mode text, read from [`Ctx::vi_mode`].
-    ViMode,
     Empty,
 }
 
@@ -117,7 +119,6 @@ impl TextSource {
                 }
             }
             TextSource::History => ctx.info.history.to_string(),
-            TextSource::ViMode => super::segments::vi_mode_text(ctx.segment, ctx.vi_mode),
             TextSource::Empty => String::new(),
         }
     }
@@ -157,6 +158,7 @@ impl SegmentRender for Delegated {
             text: paint(&self.text.eval(ctx), &style),
             icon: self.icon.eval(),
             icon_style: IconStyle::Segment,
+            block_style: None,
         }
     }
 }
