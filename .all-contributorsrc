@@ -43,6 +43,17 @@
         "bug",
         "platform"
       ]
+    },
+    {
+      "login": "SolarAquarion",
+      "name": "Solomon Choina",
+      "avatar_url": "https://avatars.githubusercontent.com/u/5307016?v=4",
+      "profile": "https://github.com/SolarAquarion",
+      "contributions": [
+        "code",
+        "doc",
+        "test"
+      ]
     }
   ]
 }
