@@ -95,6 +95,23 @@ impl SegmentRender for PromptCharSegment {
     }
 }
 
+/// `vi_mode`: the block follows `INSERT` / `NORMAL` / `VISUAL` / `OVERWRITE`.
+/// An empty mode string hides the segment, so a blank insert string stays off while typing.
+pub(super) struct ViModeSegment;
+
+impl SegmentRender for ViModeSegment {
+    fn render(&self, ctx: &Ctx<'_>) -> SegmentValue {
+        let state = vi_mode_state(ctx.vi_mode);
+        let style = ctx.segment.effective_style(state, &ctx.config.defaults);
+        SegmentValue {
+            text: paint(&vi_mode_text(ctx.segment, ctx.vi_mode), &style),
+            icon: Icon::None,
+            icon_style: IconStyle::Segment,
+            block_style: Some(style),
+        }
+    }
+}
+
 /// `command_execution_time`: formatted from the shell-measured duration.
 pub(super) struct ExecTimeSegment;
 

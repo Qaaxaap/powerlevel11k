@@ -100,8 +100,6 @@ pub(super) enum TextSource {
     /// The number of background jobs.
     Jobs,
     History,
-    /// The vi mode text, read from [`Ctx::vi_mode`].
-    ViMode,
     Empty,
 }
 
@@ -121,7 +119,6 @@ impl TextSource {
                 }
             }
             TextSource::History => ctx.info.history.to_string(),
-            TextSource::ViMode => super::segments::vi_mode_text(ctx.segment, ctx.vi_mode),
             TextSource::Empty => String::new(),
         }
     }

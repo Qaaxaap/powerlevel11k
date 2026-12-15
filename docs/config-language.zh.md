@@ -141,10 +141,10 @@
   - `status`：`ok-foreground` / `error-foreground`、`verbose`（`#false` 时成功不显示）
   - `command_execution_time`：`threshold-seconds`（默认 3）、`precision`（小数位，默认 2）、`format="H:M:S"`
   - `time`：`time-format="12h"`
-  - `vi_mode`：`insert` / `normal` / `visual` / `overwrite`（默认 `INSERT` / `NORMAL` / `VISUAL` / `OVERWRITE`）
+  - `vi_mode`：`insert` / `normal` / `visual` / `overwrite`（默认 `INSERT` / `NORMAL` / `VISUAL` / `OVERWRITE`）。`state` 名称为 `INSERT`、`NORMAL`、`VISUAL` 和 `OVERWRITE`，分别对应一个 zsh keymap，块使用对应状态的样式。空字符串会隐藏该段，因此 `insert=""` 会在输入时隐藏。未报告模式（包括 emacs）也会隐藏。这些名称不同于 `prompt_char` 的 `VIINS` / `VICMD` / `VIVIS` / `VIOWR`。
   - `date`：`date-format`（strftime，默认 `%d.%m.%y`）
   - 任意段：`visual-identifier-color` 覆盖该段**图标**的前景色，默认跟段
-- 样式回退三级：段上的 `state <NAME>` → 段默认 → 顶层 `defaults`。`dir` 用 `ANCHOR`（锚路径，如 `~`）和 `SHORTENED`（被折叠的组件）两个 state。`vcs` 使用 `CONFLICTED`、`MODIFIED`、`UNTRACKED` 和 `CLEAN`（选择规则见 vcs 行为列表）。`prompt_char` 除 `ERROR` 外还认 `VIINS` / `VICMD` / `VIVIS` / `VIOWR`，配置了对应 `char` 就随 zsh 编辑模式换提示符。
+- 样式回退三级：段上的 `state <NAME>` → 段默认 → 顶层 `defaults`。`dir` 用 `ANCHOR`（锚路径，如 `~`）和 `SHORTENED`（被折叠的组件）两个 state。`vcs` 使用 `CONFLICTED`、`MODIFIED`、`UNTRACKED` 和 `CLEAN`（选择规则见 vcs 行为列表）。`vi_mode` 使用 `INSERT`、`NORMAL`、`VISUAL` 和 `OVERWRITE`。`prompt_char` 除 `ERROR` 外还认 `VIINS` / `VICMD` / `VIVIS` / `VIOWR`，配置了对应 `char` 就随 zsh 编辑模式换提示符。
 
 ## 目录折叠
 
