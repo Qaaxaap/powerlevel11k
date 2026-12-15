@@ -179,6 +179,7 @@ export GITSTATUS_DAEMON=/path/to/p11k-d
 - gitstatusd 兼容内核（v1.5.5 协议）与性能核心：index 解析、`fstatat` 扫描、并行分片、untracked cache
 - 占位协议：多行头部几何自洽，覆盖 zsh / bash / fish / pwsh
 - 即时提示符 / 瞬态提示符、vi_mode、history、宽松布局
+- `vi_mode` 块颜色跟随 `INSERT`、`NORMAL`、`VISUAL` 和 `OVERWRITE`
 - 80+ 段、KDL 主题语言、三档图标与 `icon{}` 覆盖
 - `p11k configure` 向导、Fluent 词条（zh-CN）、CI
 - `p11k reload`；p10k 功能已对齐至扩展状态（`OK_PIPE` / `ERROR_PIPE` / `ERROR_SIGNAL`）与 `VCS_DISABLED_WORKDIR_PATTERN`
