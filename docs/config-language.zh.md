@@ -137,13 +137,14 @@
     - `max-index-size-dirty`：p10k `VCS_MAX_INDEX_SIZE_DIRTY`。索引超过它就跳过 dirty 扫描，此时按 p10k 画 `─`
     - `disabled-workdir-pattern`：p10k `VCS_DISABLED_WORKDIR_PATTERN`。仓库根目录匹配该模式的仓库视为不存在。`~` 展开为 `$HOME`，`|` 分隔多个模式，如 `~(|/foo)|/bar/baz/*`
     - 计数顺序照抄 p10k：`⇣behind⇡ahead` → `*stash` → 进行中的操作词（`merge` / `rebase`，用 conflicted 色）→ `~冲突` → `+暂存` → `!未暂存` → `?未跟踪`。ahead 与 behind 之间不加空格
+    - `state` 名称为 `CONFLICTED`、`MODIFIED`、`UNTRACKED` 和 `CLEAN`。有冲突时先用 `CONFLICTED`，该状态未定义时回退到 `MODIFIED`；有暂存或未暂存改动，或 dirty 扫描因 `max-index-size-dirty` 跳过时使用 `MODIFIED`；只有未跟踪文件时使用 `UNTRACKED`；其他情况使用 `CLEAN`。配置未声明的状态按上述顺序继续回退到段样式。计数仍按各自前景色绘制，背景使用状态样式。`LOADING` 不会产生，异步结果返回前该段保持隐藏
   - `status`：`ok-foreground` / `error-foreground`、`verbose`（`#false` 时成功不显示）
   - `command_execution_time`：`threshold-seconds`（默认 3）、`precision`（小数位，默认 2）、`format="H:M:S"`
   - `time`：`time-format="12h"`
   - `vi_mode`：`insert` / `normal` / `visual` / `overwrite`（默认 `INSERT` / `NORMAL` / `VISUAL` / `OVERWRITE`）
   - `date`：`date-format`（strftime，默认 `%d.%m.%y`）
   - 任意段：`visual-identifier-color` 覆盖该段**图标**的前景色，默认跟段
-- 样式回退三级：段上的 `state <NAME>` → 段默认 → 顶层 `defaults`。`dir` 用 `ANCHOR`（锚路径，如 `~`）和 `SHORTENED`（被折叠的组件）两个 state。`prompt_char` 除 `ERROR` 外还认 `VIINS` / `VICMD` / `VIVIS` / `VIOWR`，配置了对应 `char` 就随 zsh 编辑模式换提示符。
+- 样式回退三级：段上的 `state <NAME>` → 段默认 → 顶层 `defaults`。`dir` 用 `ANCHOR`（锚路径，如 `~`）和 `SHORTENED`（被折叠的组件）两个 state。`vcs` 使用 `CONFLICTED`、`MODIFIED`、`UNTRACKED` 和 `CLEAN`（选择规则见 vcs 行为列表）。`prompt_char` 除 `ERROR` 外还认 `VIINS` / `VICMD` / `VIVIS` / `VIOWR`，配置了对应 `char` 就随 zsh 编辑模式换提示符。
 
 ## 目录折叠
 
