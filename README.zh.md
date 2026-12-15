@@ -183,6 +183,7 @@ export GITSTATUS_DAEMON=/path/to/p11k-d
 - `p11k configure` 向导、Fluent 词条（zh-CN）、CI
 - `p11k reload`；p10k 功能已对齐至扩展状态（`OK_PIPE` / `ERROR_PIPE` / `ERROR_SIGNAL`）与 `VCS_DISABLED_WORKDIR_PATTERN`
 - p10k 开关：`ICON_PADDING`、`ICON_BEFORE_CONTENT`、`TRANSIENT_PROMPT` 在各档取值下与 p10k 一致，包括 `moderate`、显式逐段覆盖与 `same-dir`
+- `vcs` 块颜色跟随 `CONFLICTED`、`MODIFIED`、`UNTRACKED` 和 `CLEAN`
 - 发布产物：Nix flake、`.deb` 与 tar 包
 
 未做：
