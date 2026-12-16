@@ -19,7 +19,7 @@ env_logger = "0.11.12"
 
 [dev-dependencies]
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
-iai-callgrind = "0.16.1"
+iai-callgrind = "0.16.2"
 # Temporary directories for tests.
 tempfile = "3"
 
