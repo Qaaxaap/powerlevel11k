@@ -54,7 +54,7 @@ Both harnesses build their fixture in the temporary directory, so they need no e
 The devShell provides Valgrind and `iai-callgrind-runner`. Outside Nix, install them yourself:
 
 ```bash
-cargo install iai-callgrind-runner --version 0.16.1   # must match iai-callgrind in Cargo.toml
+cargo install iai-callgrind-runner --version 0.16.2   # must match iai-callgrind in Cargo.toml
 # plus your distribution's valgrind package
 ```
 

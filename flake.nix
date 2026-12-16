@@ -51,12 +51,12 @@
         pkgs:
         pkgs.rustPlatform.buildRustPackage rec {
           pname = "iai-callgrind-runner";
-          version = "0.16.1";
+          version = "0.16.2";
           src = pkgs.fetchCrate {
             inherit pname version;
-            hash = "sha256-wJTwaqAz8GWCJ/l9GRXYBVBkpPYrWxN4VQ7GdRFXmzM=";
+            hash = "sha256-7gDxj+tzxF//QbiZbXKrcXt0Q9oNZPWaHrXfCDYanXM=";
           };
-          cargoHash = "sha256-4N7P23bCeeJee/Cm3sSORByh+HzflOENqYqpu629mpA=";
+          cargoHash = "sha256-3WZRGlW/5KoPRFyxUAh9dWSGQ8e2iYEB5i9I/Gmromw=";
           doCheck = false;
         };
 

@@ -51,7 +51,7 @@ just bench-iai   # 指令数，Callgrind
 devShell 提供 Valgrind 与 `iai-callgrind-runner`。不在 Nix 环境里时，自己安装：
 
 ```bash
-cargo install iai-callgrind-runner --version 0.16.1   # 必须与 Cargo.toml 里的 iai-callgrind 一致
+cargo install iai-callgrind-runner --version 0.16.2   # 必须与 Cargo.toml 里的 iai-callgrind 一致
 # 以及发行版提供的 valgrind 包
 ```
 
