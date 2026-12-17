@@ -29,16 +29,23 @@ fn a_clean_exit_removes_the_run_directory() {
 fn an_unwritable_state_dir_still_starts_a_shell() {
     let session = Session::start_with_env("XDG_STATE_HOME=/proc");
 
+    // The warning is printed before the fallback shell starts. Wait for all of it before typing:
+    // input that arrives first can share its line and wrap the message at the pane edge.
+    let warning = session.wait_until(Duration::from_secs(10), |screen| {
+        screen.replace('\n', "").contains("without the p11k prompt")
+    });
+    assert!(
+        warning
+            .replace('\n', "")
+            .contains("without the p11k prompt"),
+        "an unwritable state directory should explain the fallback; screen: {warning:?}"
+    );
+
     session.send(&format!("echo {MARKER}"));
     let seen = session.screen_until(MARKER, 2, Duration::from_secs(5));
     assert!(
         seen.matches(MARKER).count() >= 2,
         "the fallback shell did not round-trip; screen: {seen:?}"
-    );
-    assert!(
-        session.screen().contains("without the p11k prompt"),
-        "an unwritable state directory should explain the fallback; screen: {:?}",
-        session.screen()
     );
 
     session.send("exit");
