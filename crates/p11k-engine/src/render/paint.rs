@@ -26,6 +26,31 @@ pub(crate) fn paint_header(stdout: &mut impl Write, rows: &[StyledRow]) -> std::
     write!(stdout, "{RESTORE_CURSOR}")
 }
 
+/// Clear the rows that terminal reflow added above the header before a resize repaint. The
+/// cursor is on the input row; move above both the header and the extra rows, erase the extra
+/// rows from the top, and restore the cursor so `paint_header` can fill the reserved rows.
+pub(crate) fn clear_reflowed_rows(
+    stdout: &mut impl Write,
+    header_rows: usize,
+    extra_rows: usize,
+) -> std::io::Result<()> {
+    if header_rows == 0 || extra_rows == 0 {
+        return Ok(());
+    }
+    write!(
+        stdout,
+        "{SAVE_CURSOR}{CSI}{}A",
+        header_rows.max(1) + extra_rows
+    )?;
+    for index in 0..extra_rows {
+        write!(stdout, "\r{ERASE_LINE}")?;
+        if index + 1 < extra_rows {
+            write!(stdout, "{CSI}1B")?;
+        }
+    }
+    write!(stdout, "{RESTORE_CURSOR}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,6 +96,20 @@ mod tests {
     fn an_empty_header_writes_nothing() {
         let mut out = Vec::new();
         paint_header(&mut out, &[]).unwrap();
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn clears_only_the_extra_reflow_rows_above_the_header() {
+        let mut out = Vec::new();
+        clear_reflowed_rows(&mut out, 3, 2).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.starts_with(&format!("{SAVE_CURSOR}{CSI}5A")));
+        assert!(text.contains(&format!("\r{ERASE_LINE}{CSI}1B\r{ERASE_LINE}")));
+        assert!(text.ends_with(RESTORE_CURSOR));
+
+        let mut out = Vec::new();
+        clear_reflowed_rows(&mut out, 3, 0).unwrap();
         assert!(out.is_empty());
     }
 }

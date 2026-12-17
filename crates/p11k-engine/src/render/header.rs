@@ -28,6 +28,10 @@ pub(crate) struct RenderedPrompt {
     pub(crate) right_indent: u32,
     pub(crate) header: Vec<StyledRow>,
     pub(crate) input: Option<RenderedInput>,
+    /// Terminal geometry this prompt was rendered for. A pending ack rendered for an older size
+    /// is re-rendered at paint time.
+    pub(crate) columns: u16,
+    pub(crate) rows: u16,
 }
 
 impl RenderedPrompt {
@@ -47,6 +51,27 @@ impl RenderedPrompt {
             generation,
         }
     }
+
+    /// Rows the terminal reflow adds when this header is laid out at `columns`: every row wider
+    /// than one line adds extra rows above the prompt. A signal repaint clears those extra rows
+    /// before painting the header, because moving up by the header height alone would land below
+    /// them.
+    pub(crate) fn reflow_extra_rows(&self, columns: u16) -> usize {
+        let columns = usize::from(columns.max(1));
+        let rows: usize = self
+            .header
+            .iter()
+            .map(|row| {
+                let width: usize = row.spans.iter().map(|span| display_width(&span.text)).sum();
+                if width == 0 {
+                    1
+                } else {
+                    width.div_ceil(columns)
+                }
+            })
+            .sum();
+        rows.saturating_sub(self.header.len())
+    }
 }
 
 pub(crate) fn render_prompt(
@@ -65,6 +90,8 @@ pub(crate) fn render_prompt(
         right_indent: plan.right_indent,
         header,
         input,
+        columns,
+        rows: terminal_rows,
     })
 }
 
@@ -417,6 +444,15 @@ mod tests {
         assert_eq!(rows[1], "────────────");
         assert_eq!(rows[2], "F1L1   R1S1 ");
         assert_eq!(rows[3], "F2L2     S2 ");
+    }
+
+    #[test]
+    fn reflow_extra_rows_counts_wrapped_header_rows() {
+        let prompt = render(Shell::Zsh, 24);
+        assert_eq!(prompt.reflow_extra_rows(12), 0);
+        // The ruler and each framed row are width 12; at width 6 every one of them takes two
+        // physical rows, so three extra rows appear above the input line.
+        assert_eq!(prompt.reflow_extra_rows(6), 3);
     }
 
     #[test]

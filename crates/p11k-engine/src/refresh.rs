@@ -62,6 +62,10 @@ pub(crate) struct PromptRefresh {
     pending: Option<(u64, RenderedPrompt)>,
     last: Option<(u64, RenderedPrompt)>,
     current: Option<CurrentPrompt>,
+    /// The header currently painted on the screen. Reflow rows are computed from this snapshot
+    /// and the current terminal width at paint time, so rapid resizes cannot clear by a stale
+    /// row count.
+    painted: Option<RenderedPrompt>,
     input: InputTracker,
 }
 
@@ -72,8 +76,13 @@ impl PromptRefresh {
             pending: None,
             last: None,
             current: None,
+            painted: None,
             input: InputTracker::new(),
         }
+    }
+
+    pub(crate) fn at_prompt(&self) -> bool {
+        self.state.at_prompt()
     }
 
     /// Clear the previous prompt before rendering a new request. A signal from the old prompt
@@ -116,14 +125,20 @@ impl PromptRefresh {
         self.pending = None;
         self.last = None;
         self.current = None;
+        self.painted = None;
     }
 
-    /// Drop the header layout that was negotiated for the old terminal size. The shell must ask
-    /// again before a header can be painted.
-    pub(crate) fn invalidate_geometry(&mut self) {
-        self.pending = None;
-        self.last = None;
-        self.current = None;
+    /// Record the header that was just painted. A later paint computes reflow from this snapshot.
+    pub(crate) fn record_paint(&mut self, rendered: &RenderedPrompt) {
+        self.painted = Some(rendered.clone());
+    }
+
+    /// Rows the terminal reflow adds to the header currently on screen at `columns`. Computed at
+    /// paint time so a resize back to the old width does not clear by an earlier, larger count.
+    pub(crate) fn reflow_extra_rows(&self, columns: u16) -> usize {
+        self.painted
+            .as_ref()
+            .map_or(0, |rendered| rendered.reflow_extra_rows(columns))
     }
 
     /// Update the prompt phase from input sent to the shell. Terminal replies are not typing, and
@@ -131,7 +146,12 @@ impl PromptRefresh {
     pub(crate) fn input(&mut self, bytes: &[u8]) {
         for &byte in bytes {
             match self.input.feed(byte) {
-                InputEffect::Enter => self.state = PromptState::Running,
+                InputEffect::Enter => {
+                    self.state = PromptState::Running;
+                    // Old reflowed rows become history after submission; a later prompt must not
+                    // clear rows above a header that is no longer being replaced.
+                    self.painted = None;
+                }
                 InputEffect::Typing => {
                     if self.state.at_prompt() {
                         self.state = PromptState::Typing;
@@ -183,7 +203,9 @@ impl PromptRefresh {
         let Some(rendered) = render(&current.cwd) else {
             return RefreshOutcome::Skipped;
         };
-        if rendered.header_rows != current.header_rows {
+        // A shrink can hide rows the shell reserved, so painting fewer rows is safe. Growing
+        // beyond the reserved count needs a new ack before the extra rows exist.
+        if rendered.header_rows > current.header_rows {
             return RefreshOutcome::NeedsHandshake {
                 current_rows: current.header_rows,
                 rendered_rows: rendered.header_rows,
@@ -387,6 +409,8 @@ mod tests {
             right_indent: 0,
             header: Vec::new(),
             input: None,
+            columns: 100,
+            rows: 24,
         }
     }
 
@@ -496,17 +520,33 @@ mod tests {
     }
 
     #[test]
-    fn failed_acks_and_geometry_changes_drop_cached_headers() {
+    fn refresh_may_paint_fewer_rows_but_needs_a_handshake_to_grow() {
+        let mut refresh = acknowledged(Path::new("/tmp"), 4);
+        assert_eq!(refresh.signal(2), SignalAction::Paint(rendered(4)));
+
+        assert_eq!(
+            refresh.refresh(|_| Some(rendered(3))),
+            RefreshOutcome::Painted(rendered(3))
+        );
+        // The ack still reserved four rows; growing back within that reservation needs no new
+        // handshake.
+        assert_eq!(
+            refresh.refresh(|_| Some(rendered(4))),
+            RefreshOutcome::Painted(rendered(4))
+        );
+        assert_eq!(
+            refresh.refresh(|_| Some(rendered(5))),
+            RefreshOutcome::NeedsHandshake {
+                current_rows: 4,
+                rendered_rows: 5,
+            }
+        );
+    }
+
+    #[test]
+    fn failed_acks_drop_cached_headers() {
         let mut refresh = acknowledged(Path::new("/tmp"), 2);
         refresh.ack_failed();
-        assert_eq!(refresh.signal(2), SignalAction::Ignore);
-        assert_eq!(
-            refresh.refresh(|_| Some(rendered(2))),
-            RefreshOutcome::Skipped
-        );
-
-        let mut refresh = acknowledged(Path::new("/tmp"), 2);
-        refresh.invalidate_geometry();
         assert_eq!(refresh.signal(2), SignalAction::Ignore);
         assert_eq!(
             refresh.refresh(|_| Some(rendered(2))),

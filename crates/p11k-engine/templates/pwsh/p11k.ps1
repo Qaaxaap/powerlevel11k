@@ -8,10 +8,13 @@ if (-not $env:P11K_LOGIN) {
 }
 
 if (-not (Test-Path variable:global:P11kGen)) { $global:P11kGen = 0 }
+if (-not (Test-Path variable:global:P11kRedraw)) { $global:P11kRedraw = $false }
 
 function prompt {
     Remove-Item Env:P11K_ENGINE -ErrorAction SilentlyContinue
     [Environment]::CurrentDirectory = $PWD.Path
+    $P11kRedraw = $global:P11kRedraw
+    $global:P11kRedraw = $false
     $P11kAck = $env:P11K_ACK
     $global:P11kGen = [int]$global:P11kGen + 1
     if ([IO.File]::Exists($P11kAck)) { [IO.File]::Delete($P11kAck) }
@@ -38,7 +41,20 @@ function prompt {
         Start-Sleep -Milliseconds 5
         $P11kWait++
     }
-    $P11kLead = "`n" * $P11kRows
+    $P11kLead = if ($P11kRedraw) { '' } else { "`n" * $P11kRows }
     $P11kSignal = if ($P11kAcked) { "`e]1337;p11k;p;$($global:P11kGen)`a" } else { '' }
     "$P11kLead$P11kSignal$P11kLeft"
+}
+
+# PSReadLine has no resize event. The engine sends F12 after a resize at the prompt. The handler
+# marks the prompt invocation as a redraw, so the prompt function skips the leading blank rows and
+# the engine paints the new header over the old one in place; InvokePrompt redraws the current
+# input without submitting it.
+if (Get-Command Set-PSReadLineKeyHandler -ErrorAction SilentlyContinue) {
+    Set-PSReadLineKeyHandler -Chord 'F12' -ScriptBlock {
+        $global:P11kRedraw = $true
+        # Without the Y argument InvokePrompt uses PSReadLine's cached initial row, which is
+        # stale after a resize reflowed the screen. Redraw on the physical cursor row instead.
+        [Microsoft.PowerShell.PSConsoleReadLine]::InvokePrompt($null, [Console]::CursorTop)
+    }
 }

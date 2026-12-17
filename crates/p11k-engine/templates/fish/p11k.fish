@@ -10,6 +10,16 @@ set -g _p11k_input 0
 set -g _p11k_left '❯ '
 set -g _p11k_right ''
 set -g _p11k_indent 1
+set -g _p11k_last_cols $COLUMNS
+set -g _p11k_last_rows $LINES
+set -g _p11k_prompted 0
+
+# Remember the size that belonged to the last prompt after a command. A later size change can
+# then only mean a resize while the prompt was visible, where the prompt is redrawn in place.
+function _p11k_postexec --on-event fish_postexec
+    set -g _p11k_last_cols $COLUMNS
+    set -g _p11k_last_rows $LINES
+end
 
 function _p11k_read_ack
     set -l _expected $argv[1]
@@ -40,6 +50,32 @@ end
 
 function fish_prompt
     set -e P11K_ENGINE
+    set -l _resized 0
+    if test $COLUMNS != $_p11k_last_cols; or test $LINES != $_p11k_last_rows
+        set _resized 1
+    end
+    set -g _p11k_last_cols $COLUMNS
+    set -g _p11k_last_rows $LINES
+    set -l _redraw 0
+    if test $_resized -eq 1; and test $_p11k_prompted -eq 1
+        set _redraw 1
+    end
+    set -g _p11k_prompted 1
+    # A resize redraw reprints the prompt string from the previous ack and emits its signal;
+    # the engine refreshes the header in place from the current snapshot. No new handshake is
+    # needed while the header height fits the rows already reserved.
+    if test $_redraw -eq 1
+        set -l _old_left '❯ '
+        if test "$_p11k_input" = 1
+            set _old_left "$_p11k_left"
+        end
+        printf '\r'
+        if test "$_p11k_rows" -gt 0
+            printf '\n%.0s' (seq 1 $_p11k_rows)
+        end
+        printf '\e]1337;p11k;p;%s\a%s' "$_p11k_gen" "$_old_left"
+        return
+    end
     set -g _p11k_gen (math $_p11k_gen + 1)
     rm -f "$P11K_ACK"
     printf 'h\t%s\n' "$_p11k_gen" >> "$P11K_ANNOUNCE"

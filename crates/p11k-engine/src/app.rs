@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use clap::Parser;
 use portable_pty::{Child, ExitStatus, PtySize, native_pty_system};
-use rustix::event::{PollFd, PollFlags, poll};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use rustix::pipe::{PipeFlags, pipe_with};
 use signal_hook::consts::{SIGTERM, SIGWINCH};
@@ -17,6 +17,7 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use crate::cli::Cli;
 use crate::config;
 use crate::config::compile::CompiledTheme;
+use crate::escape::ESC;
 use crate::i18n;
 use crate::logging;
 use crate::protocol::{PromptAck, PromptPiece, PromptRequests, PromptSignal};
@@ -27,6 +28,25 @@ use crate::segments::RenderContext;
 use crate::session;
 use crate::shell;
 use crate::terminal::warn_on_degraded_terminal;
+
+/// PSReadLine has no resize event. The pwsh template binds F12 to `InvokePrompt`, which reruns
+/// the prompt function and redraws the current input without submitting it. The engine writes
+/// the standard xterm F12 sequence when a resize happens at the prompt.
+const PWSH_REDRAW_KEY: &[u8] = &[ESC, b'[', b'2', b'4', b'~'];
+
+/// Wait for a burst of resize signals to settle before resizing the pty. A drag produces many
+/// signals; applying only the settled size keeps the shell from redrawing its prompt once per
+/// intermediate width. Reflow cleanup is delayed further so that a continuing drag can return
+/// to a wider size before any rows are erased; clearing at an unstable width could remove output.
+const RESIZE_SETTLE: Duration = Duration::from_millis(60);
+const REFLOW_CLEAR_DELAY: Duration = Duration::from_millis(1000);
+
+#[derive(Clone, Copy)]
+struct PendingClear {
+    columns: u16,
+    header_rows: usize,
+    extra_rows: usize,
+}
 
 pub fn run() -> anyhow::Result<()> {
     i18n::init();
@@ -213,8 +233,22 @@ pub fn run() -> anyhow::Result<()> {
     let mut prompt_signal = PromptSignal::new();
     let mut prompt_requests = PromptRequests::new();
     let mut prompt = PromptRefresh::new();
+    let mut resize_deadline: Option<Instant> = None;
+    let mut pending_clear: Option<PendingClear> = None;
+    let mut clear_deadline: Option<Instant> = None;
     let mut terminated = false;
     loop {
+        let next_deadline = [resize_deadline, clear_deadline]
+            .into_iter()
+            .flatten()
+            .min();
+        let timeout = next_deadline.map(|deadline| {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            Timespec {
+                tv_sec: i64::try_from(remaining.as_secs()).unwrap_or(i64::MAX),
+                tv_nsec: i64::from(remaining.subsec_nanos()),
+            }
+        });
         let (stdin_ready, master_ready, resize_ready, terminate_ready, announce_ready) = {
             let stdin_fd = stdin.as_fd();
             let announce_fd = announce.as_ref().map(session::Announce::fd);
@@ -227,7 +261,7 @@ pub fn run() -> anyhow::Result<()> {
             if let Some(fd) = announce_fd.as_ref() {
                 fds.push(PollFd::new(fd, PollFlags::IN));
             }
-            match poll(&mut fds, None) {
+            match poll(&mut fds, timeout.as_ref()) {
                 Ok(_) => {}
                 Err(Errno::INTR) => continue,
                 Err(error) => return Err(error.into()),
@@ -257,12 +291,21 @@ pub fn run() -> anyhow::Result<()> {
                     Err(error) => return Err(error.into()),
                 }
             }
-            if let Some((rows, cols)) = tty_size() {
+            if let Some((rows, cols)) = tty_size()
+                && (rows != terminal_rows || cols != terminal_cols)
+            {
+                pending_clear = None;
+                clear_deadline = None;
+                resize_deadline = Some(Instant::now() + RESIZE_SETTLE);
+            }
+        }
+
+        if resize_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            resize_deadline = None;
+            if let Some((rows, cols)) = tty_size()
+                && (rows != terminal_rows || cols != terminal_cols)
+            {
                 log::debug!("resize: {rows}x{cols}");
-                if rows != terminal_rows || cols != terminal_cols {
-                    // The old header was laid out for the old width and row count.
-                    prompt.invalidate_geometry();
-                }
                 master.resize(PtySize {
                     rows,
                     cols,
@@ -271,6 +314,24 @@ pub fn run() -> anyhow::Result<()> {
                 })?;
                 terminal_cols = cols;
                 terminal_rows = rows;
+                // pwsh cannot hook the resize and has no redraw without a keypress. F12 is
+                // bound to InvokePrompt in the pwsh template, so the prompt function runs
+                // again, requests a new ack and redraws the current input.
+                if matches!(selected_shell, Some(shell::Shell::Pwsh)) && prompt.at_prompt() {
+                    writer.write_all(PWSH_REDRAW_KEY)?;
+                    writer.flush()?;
+                }
+            }
+        }
+
+        if clear_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            clear_deadline = None;
+            if let Some(pending) = pending_clear.take()
+                && prompt.at_prompt()
+                && pending.columns == terminal_cols
+            {
+                render::clear_reflowed_rows(&mut stdout, pending.header_rows, pending.extra_rows)?;
+                stdout.flush()?;
             }
         }
 
@@ -292,6 +353,8 @@ pub fn run() -> anyhow::Result<()> {
                 }
             }
             for generation in requests {
+                pending_clear = None;
+                clear_deadline = None;
                 prompt.begin_request();
                 let cwd = child_cwd(child_pid, &mut system, &startup_cwd);
                 let rendered =
@@ -330,6 +393,8 @@ pub fn run() -> anyhow::Result<()> {
             if n == 0 {
                 break;
             }
+            pending_clear = None;
+            clear_deadline = None;
             prompt.input(&buf[..n]);
             writer.write_all(&buf[..n])?;
             writer.flush()?;
@@ -344,8 +409,40 @@ pub fn run() -> anyhow::Result<()> {
                 match piece {
                     PromptPiece::Bytes(bytes) => stdout.write_all(&bytes)?,
                     PromptPiece::Signal(generation) => match prompt.signal(generation) {
-                        SignalAction::Paint(rendered) => {
-                            render::paint_header(&mut stdout, &rendered.header)?;
+                        SignalAction::Paint(mut rendered) => {
+                            if rendered.columns != terminal_cols || rendered.rows != terminal_rows {
+                                match prompt.refresh(|cwd| {
+                                    render_current(
+                                        &config,
+                                        selected_shell,
+                                        cwd,
+                                        terminal_cols,
+                                        terminal_rows,
+                                    )
+                                }) {
+                                    RefreshOutcome::Painted(fresh) => {
+                                        rendered = fresh;
+                                    }
+                                    RefreshOutcome::NeedsHandshake {
+                                        current_rows,
+                                        rendered_rows,
+                                    } => {
+                                        log::debug!(
+                                            "stale header needs {rendered_rows} rows, ack reserved {current_rows}; waiting for a prompt ack"
+                                        );
+                                        continue;
+                                    }
+                                    RefreshOutcome::Skipped => continue,
+                                }
+                            }
+                            paint_prompt_header(
+                                &mut stdout,
+                                &mut prompt,
+                                &rendered,
+                                terminal_cols,
+                                &mut pending_clear,
+                                &mut clear_deadline,
+                            )?;
                         }
                         SignalAction::Refresh => {
                             match prompt.refresh(|cwd| {
@@ -358,7 +455,14 @@ pub fn run() -> anyhow::Result<()> {
                                 )
                             }) {
                                 RefreshOutcome::Painted(rendered) => {
-                                    render::paint_header(&mut stdout, &rendered.header)?;
+                                    paint_prompt_header(
+                                        &mut stdout,
+                                        &mut prompt,
+                                        &rendered,
+                                        terminal_cols,
+                                        &mut pending_clear,
+                                        &mut clear_deadline,
+                                    )?;
                                 }
                                 RefreshOutcome::NeedsHandshake {
                                     current_rows,
@@ -467,6 +571,34 @@ fn render_current(
             None
         }
     }
+}
+
+fn paint_prompt_header(
+    stdout: &mut impl Write,
+    prompt: &mut PromptRefresh,
+    rendered: &render::RenderedPrompt,
+    columns: u16,
+    pending_clear: &mut Option<PendingClear>,
+    clear_deadline: &mut Option<Instant>,
+) -> std::io::Result<()> {
+    if let Some(pending) = pending_clear.take() {
+        if pending.columns == columns {
+            render::clear_reflowed_rows(stdout, pending.header_rows, pending.extra_rows)?;
+        }
+        *clear_deadline = None;
+    }
+    let extra_rows = prompt.reflow_extra_rows(columns);
+    render::paint_header(stdout, &rendered.header)?;
+    prompt.record_paint(rendered);
+    if extra_rows > 0 {
+        *pending_clear = Some(PendingClear {
+            columns,
+            header_rows: rendered.header_rows,
+            extra_rows,
+        });
+        *clear_deadline = Some(Instant::now() + REFLOW_CLEAR_DELAY);
+    }
+    Ok(())
 }
 
 fn clean_shell() -> PathBuf {

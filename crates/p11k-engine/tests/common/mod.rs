@@ -68,9 +68,8 @@ pub(crate) struct Session {
 impl Session {
     /// Start the engine with `--shell <shell>`, or without it when `shell` is `None`.
     ///
-    /// `P11K_USER_RC=/dev/null` keeps the template away from the user's rc for every shell.
-    /// The pwsh template's `Test-Path -PathType Leaf` rejects the device node, so it sources
-    /// nothing either.
+    /// The harness points `P11K_USER_RC` at an empty file so no user rc runs. pwsh dot-sources
+    /// only `.ps1` files; a `.rc` file would be handed to `xdg-open` instead.
     pub(crate) fn start(shell: Option<&str>) -> Self {
         let env = shell.is_none().then_some("SHELL=gunmu");
         Self::spawn(shell, None, env, false, &[], None)
@@ -162,12 +161,22 @@ impl Session {
                 assert_on_path(shell);
                 let rc = match rc {
                     Some(content) => {
-                        let path = state_home.join("test-rc");
+                        let name = if shell == "pwsh" {
+                            "test-rc.ps1"
+                        } else {
+                            "test-rc"
+                        };
+                        let path = state_home.join(name);
                         std::fs::write(&path, content).unwrap();
                         format!("P11K_USER_RC='{}'", path.display())
                     }
                     None => {
-                        let path = state_home.join("empty.rc");
+                        let name = if shell == "pwsh" {
+                            "empty.ps1"
+                        } else {
+                            "empty.rc"
+                        };
+                        let path = state_home.join(name);
                         std::fs::write(&path, "").unwrap();
                         format!("P11K_USER_RC='{}'", path.display())
                     }
@@ -241,8 +250,70 @@ impl Session {
         tmux(&self.socket, &["send-keys", "-t", SESSION, "Enter"]);
     }
 
+    /// Type text without submitting it, so the input line keeps a buffer across a resize.
+    pub(crate) fn send_text(&self, text: &str) {
+        tmux(&self.socket, &["send-keys", "-t", SESSION, "-l", text]);
+    }
+
+    pub(crate) fn resize(&self, cols: u16, rows: u16) {
+        let cols = cols.to_string();
+        let rows = rows.to_string();
+        let out = tmux(
+            &self.socket,
+            &["resize-window", "-t", SESSION, "-x", &cols, "-y", &rows],
+        );
+        assert!(
+            out.status.success(),
+            "tmux resize-window failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// Apply several sizes in one tmux invocation, like the resize events produced by a drag.
+    pub(crate) fn resize_burst(&self, steps: &[(u16, u16)]) {
+        let mut args: Vec<String> = vec!["resize-window".into(), "-t".into(), SESSION.into()];
+        for (index, (cols, rows)) in steps.iter().enumerate() {
+            if index > 0 {
+                args.push(";".into());
+                args.push("resize-window".into());
+                args.push("-t".into());
+                args.push(SESSION.into());
+            }
+            args.push("-x".into());
+            args.push(cols.to_string());
+            args.push("-y".into());
+            args.push(rows.to_string());
+        }
+        let out = Command::new("tmux")
+            .arg("-L")
+            .arg(&self.socket)
+            .args(&args)
+            .output()
+            .expect("tmux cannot run");
+        assert!(
+            out.status.success(),
+            "tmux resize burst failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    pub(crate) fn wait_until(&self, timeout: Duration, predicate: impl Fn(&str) -> bool) -> String {
+        let start = Instant::now();
+        loop {
+            let current = self.screen();
+            if predicate(&current) || start.elapsed() >= timeout {
+                return current;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     pub(crate) fn clear_screen(&self) {
         tmux(&self.socket, &["send-keys", "-t", SESSION, "C-l"]);
+    }
+
+    pub(crate) fn cancel_line(&self) {
+        tmux(&self.socket, &["send-keys", "-t", SESSION, "C-c"]);
     }
 
     pub(crate) fn screen(&self) -> String {
