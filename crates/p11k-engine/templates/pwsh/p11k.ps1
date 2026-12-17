@@ -9,6 +9,7 @@ if (-not $env:P11K_LOGIN) {
 
 if (-not (Test-Path variable:global:P11kGen)) { $global:P11kGen = 0 }
 if (-not (Test-Path variable:global:P11kRedraw)) { $global:P11kRedraw = $false }
+if (-not (Test-Path variable:global:P11kLastRows)) { $global:P11kLastRows = 0 }
 
 function prompt {
     Remove-Item Env:P11K_ENGINE -ErrorAction SilentlyContinue
@@ -41,15 +42,21 @@ function prompt {
         Start-Sleep -Milliseconds 5
         $P11kWait++
     }
-    $P11kLead = if ($P11kRedraw) { '' } else { "`n" * $P11kRows }
+    # A redraw keeps the rows already on screen and only prints rows a taller terminal added.
+    # Without the extra rows a new header that needs more rows than the old prompt occupied would
+    # cover the line above it, which can be command output.
+    $P11kLastRows = [int]$global:P11kLastRows
+    $P11kLeadRows = if ($P11kRedraw) { [Math]::Max(0, $P11kRows - $P11kLastRows) } else { $P11kRows }
+    if ($P11kAcked) { $global:P11kLastRows = $P11kRows }
+    $P11kLead = "`n" * $P11kLeadRows
     $P11kSignal = if ($P11kAcked) { "`e]1337;p11k;p;$($global:P11kGen)`a" } else { '' }
     "$P11kLead$P11kSignal$P11kLeft"
 }
 
 # PSReadLine has no resize event. The engine sends F12 after a resize at the prompt. The handler
-# marks the prompt invocation as a redraw, so the prompt function skips the leading blank rows and
-# the engine paints the new header over the old one in place; InvokePrompt redraws the current
-# input without submitting it.
+# marks the prompt invocation as a redraw, so the prompt function keeps the rows already on screen
+# and prints only rows a taller terminal added; the engine paints the new header over the old one
+# in place, and InvokePrompt redraws the current input without submitting it.
 if (Get-Command Set-PSReadLineKeyHandler -ErrorAction SilentlyContinue) {
     Set-PSReadLineKeyHandler -Chord 'F12' -ScriptBlock {
         $global:P11kRedraw = $true

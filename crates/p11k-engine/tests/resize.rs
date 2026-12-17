@@ -1,6 +1,6 @@
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::*;
 
@@ -76,6 +76,102 @@ fn single_header(screen: &str) -> bool {
         && screen.matches("BOTTOM-MARK").count() == 1
         && screen.matches("RIGHT-MARK").count() == 1
         && screen.lines().filter(|line| line.contains('─')).count() == 1
+}
+
+/// Poll the pane including scrollback until the predicate holds, or the timeout expires.
+fn wait_until_history(
+    session: &Session,
+    timeout: Duration,
+    predicate: impl Fn(&str) -> bool,
+) -> String {
+    let start = Instant::now();
+    loop {
+        let current = session.screen_with_history();
+        if predicate(&current) || start.elapsed() >= timeout {
+            return current;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Whether the history contains the last output marker followed by the next prompt.
+fn output_then_prompt(history: &str) -> bool {
+    let mut saw_output = false;
+    for line in history.lines() {
+        if line.contains("OUT-8") {
+            saw_output = true;
+        } else if saw_output && line.contains("IN>") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Run a command with output in a short terminal, grow the terminal, and check that every output
+/// line is still in the history. `short` is entered before the command when it differs from
+/// `start`; the prompt may have been created at either size.
+fn output_survives_short_grow(shell: &str, start: (u16, u16), short: (u16, u16), grow: (u16, u16)) {
+    let session = Session::start_with_config_and_size(shell, CONFIG, start.0, start.1);
+    let seen = session.wait_until(Duration::from_secs(10), |screen| {
+        header_width(screen).is_some() && screen.contains("IN>")
+    });
+    let initial = header_width(&seen)
+        .unwrap_or_else(|| panic!("{shell}: the initial header did not render; screen: {seen:?}"));
+    let side_margin = usize::from(start.0) - initial;
+
+    if (start.0, start.1) != short {
+        session.resize(short.0, short.1);
+        let seen = session.wait_until(Duration::from_secs(10), |screen| {
+            header_width(screen) == Some(usize::from(short.0) - side_margin)
+                && screen.contains("IN>")
+        });
+        assert_eq!(
+            header_width(&seen),
+            Some(usize::from(short.0) - side_margin),
+            "{shell}: the header was not repainted at the short width; screen: {seen:?}"
+        );
+    }
+
+    session.send("printf 'OUT-%s\\n' 1 2 3 4 5 6 7 8");
+    let history = wait_until_history(&session, Duration::from_secs(10), output_then_prompt);
+    assert!(
+        output_then_prompt(&history),
+        "{shell}: the command output did not appear before the next prompt; history: {history:?}"
+    );
+    // Resize once the next prompt has been painted, so the terminal grows at a settled prompt
+    // rather than while the output is still being written.
+    let seen = session.wait_until(Duration::from_secs(10), |screen| {
+        screen.contains("IN>") && single_header(screen)
+    });
+    assert!(
+        seen.contains("IN>") && single_header(&seen),
+        "{shell}: the next prompt did not settle; screen: {seen:?}"
+    );
+
+    session.resize(grow.0, grow.1);
+    let expected = usize::from(grow.0) - side_margin;
+    let seen = session.wait_until(Duration::from_secs(10), |screen| {
+        screen.contains("OUT-1") && screen.contains("IN>") && header_width(screen) == Some(expected)
+    });
+    assert_eq!(
+        header_width(&seen),
+        Some(expected),
+        "{shell}: the header did not recover after growing back; screen: {seen:?}"
+    );
+    let history = session.screen_with_history();
+    for index in 1..=8 {
+        assert!(
+            history.contains(&format!("OUT-{index}")),
+            "{shell}: output line OUT-{index} vanished after growing from a short terminal; history: {history:?}"
+        );
+    }
+
+    session.send("exit");
+    assert!(
+        session.wait_for_exit(Duration::from_secs(10)),
+        "{shell}: the engine did not exit; screen: {:?}",
+        session.screen()
+    );
 }
 
 /// A resize repaints the header in place at the new width and leaves the typed buffer on the
@@ -208,6 +304,93 @@ fn resize_repaints_the_header_and_keeps_the_typed_buffer() {
             "{shell}: the engine did not exit; screen: {:?}",
             session.screen()
         );
+    }
+}
+
+/// Shrinking below the header height and growing back to the original wider width must leave a
+/// complete header. bash, fish and pwsh can leave old clipped rows above it in a terminal that
+/// restores scrollback rows when its height grows; see the known limit in
+/// docs/design/protocol.md, so only zsh is asserted to have a single header after the restore.
+#[test]
+fn short_terminal_grow_keeps_the_header() {
+    for shell in SHELLS {
+        let session = Session::start_with_config_and_size(shell, CONFIG, 100, 24);
+        let seen = session.wait_until(Duration::from_secs(10), |screen| {
+            header_width(screen).is_some() && screen.contains("IN>")
+        });
+        let initial = header_width(&seen).unwrap_or_else(|| {
+            panic!("{shell}: the initial header did not render; screen: {seen:?}")
+        });
+        let side_margin = 100 - initial;
+
+        session.send_text("echo typed-buffer");
+        let seen = session.wait_until(Duration::from_secs(5), |screen| {
+            screen.contains("echo typed-buffer")
+        });
+        assert!(
+            seen.contains("echo typed-buffer"),
+            "{shell}: the buffer did not appear; screen: {seen:?}"
+        );
+
+        session.resize(60, 4);
+        let seen = session.wait_until(Duration::from_secs(10), |screen| {
+            header_width(screen) == Some(60 - side_margin)
+                && single_header(screen)
+                && screen.contains("echo typed-buffer")
+        });
+        assert_single_header(shell, "short narrow terminal", &seen);
+        assert!(
+            seen.contains("echo typed-buffer"),
+            "{shell}: the short terminal lost the buffer; screen: {seen:?}"
+        );
+
+        session.resize(100, 24);
+        let seen = session.wait_until(Duration::from_secs(10), |screen| {
+            header_width(screen) == Some(100 - side_margin) && screen.contains("echo typed-buffer")
+        });
+        assert_eq!(
+            header_width(&seen),
+            Some(100 - side_margin),
+            "{shell}: the header did not recover after growing back; screen: {seen:?}"
+        );
+        assert!(
+            seen.contains("echo typed-buffer"),
+            "{shell}: growing back lost the buffer; screen: {seen:?}"
+        );
+        let lines: Vec<&str> = seen.lines().collect();
+        let header = latest_header_row(&lines).expect("the restored header row");
+        let input = latest_input_row(&lines).expect("the restored input row");
+        assert!(
+            header < input,
+            "{shell}: the restored header is not above the input row; screen: {seen:?}"
+        );
+        assert!(
+            lines[header].contains("TOP-MARK") && lines[header].contains("RIGHT-MARK"),
+            "{shell}: the restored header row lost its content; screen: {seen:?}"
+        );
+        if shell == "zsh" {
+            assert_single_header(shell, "grown back from a short terminal", &seen);
+        }
+
+        session.cancel_line();
+        session.send("exit");
+        assert!(
+            session.wait_for_exit(Duration::from_secs(10)),
+            "{shell}: the engine did not exit; screen: {:?}",
+            session.screen()
+        );
+    }
+}
+
+/// Growing a terminal after its prompt was created in a clipped header must preserve command
+/// output above the prompt. This covers both a prompt created at the short size and a prompt
+/// shrunk before the command runs; pwsh has to print the extra leading rows the taller terminal
+/// needs so its new header does not cover the last output line.
+#[test]
+fn short_terminal_grow_keeps_command_output() {
+    for shell in SHELLS {
+        output_survives_short_grow(shell, (60, 4), (60, 4), (60, 24));
+        output_survives_short_grow(shell, (100, 24), (60, 4), (60, 24));
     }
 }
 

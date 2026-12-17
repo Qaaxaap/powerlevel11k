@@ -133,12 +133,15 @@ impl PromptRefresh {
         self.painted = Some(rendered.clone());
     }
 
-    /// Rows the terminal reflow adds to the header currently on screen at `columns`. Computed at
-    /// paint time so a resize back to the old width does not clear by an earlier, larger count.
-    pub(crate) fn reflow_extra_rows(&self, columns: u16) -> usize {
-        self.painted
-            .as_ref()
-            .map_or(0, |rendered| rendered.reflow_extra_rows(columns))
+    /// Rows to clear above the new header before painting it. The previous header occupies
+    /// physical rows at `columns` after reflow; the new header covers `new_header_rows` of them.
+    /// Clearing the rest keeps a height change from leaving rows above the header or erasing rows
+    /// the new header does not cover.
+    pub(crate) fn rows_to_clear(&self, columns: u16, new_header_rows: usize) -> usize {
+        self.painted.as_ref().map_or(0, |painted| {
+            (painted.header_rows + painted.reflow_extra_rows(columns))
+                .saturating_sub(new_header_rows)
+        })
     }
 
     /// Update the prompt phase from input sent to the shell. Terminal replies are not typing, and
@@ -517,6 +520,18 @@ mod tests {
             refresh.refresh(|_| Some(rendered(2))),
             RefreshOutcome::Skipped
         );
+    }
+
+    #[test]
+    fn rows_to_clear_accounts_for_a_height_change() {
+        let mut refresh = PromptRefresh::new();
+        refresh.record_paint(&rendered(4));
+        assert_eq!(refresh.rows_to_clear(100, 4), 0);
+        // A shorter header covers one row less than the old one did; clear that row.
+        assert_eq!(refresh.rows_to_clear(100, 3), 1);
+        refresh.record_paint(&rendered(3));
+        // A taller header covers more rows than the old one did; clear nothing.
+        assert_eq!(refresh.rows_to_clear(100, 4), 0);
     }
 
     #[test]
