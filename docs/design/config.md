@@ -317,7 +317,7 @@ frame.last.prefix
 → separators.right.end, under the same condition
 → frame.last.suffix, when the shell has a right prompt and layout.input.right is non-empty
    or as a separate right-prompt string at the right edge, when the shell has a right prompt but input.right is empty
-   or after the left column, on bash/pwsh
+   or omitted on bash/pwsh, which have no right prompt
 ```
 
 For header fitting, the left side includes the frame prefix, `separators.left.start`, the left blocks, `separators.left.end` and their spaces. The right side includes `separators.right.start`, the right blocks, `separators.right.end` and their spaces, plus `frame.<row>.suffix` and `right-indent`. The row's right side is omitted when left plus right exceeds the terminal width.
@@ -706,7 +706,7 @@ A styled frame piece requires `text`; the only accepted keys are `text`, `fg`, `
 
 `frame.last.prefix` precedes `layout.input.left`. `frame.last.suffix` is the line-end decoration. The input prompt glyph belongs in `layout.input.left` as a text or `prompt_char` item; it is not the frame suffix.
 
-On zsh and fish, `frame.last.suffix` follows `layout.input.right` when its rendered string is non-empty. When the row is absent or renders empty, the suffix is a separate right-prompt string at the right edge; it does not follow `layout.input.left`. On bash and pwsh, which have no right prompt, `separators.right.start` and `right.end` are omitted and the suffix is appended after the left column; it is not right-aligned.
+On zsh and fish, `frame.last.suffix` follows `layout.input.right` when its rendered string is non-empty. When the row is absent or renders empty, the suffix is a separate right-prompt string at the right edge; it does not follow `layout.input.left`. On bash and pwsh, which have no right prompt, `separators.right.start` and `right.end` are omitted and `frame.last.suffix` is omitted as well: it is a row-end decoration and cannot be right-aligned, so it is not appended to the left column.
 
 ```toml
 [ruler]
@@ -762,15 +762,17 @@ The input row cannot be painted after the shell prints it. It must reach the she
 ```text
 shell announces prompt state
 → engine renders header and input row
-→ engine returns header row count, input left/right and right indent
-→ shell installs the prompt strings
-→ shell prints the reserved rows, the prompt-ready signal and the input row
-→ engine paints the header when the signal reaches it
+→ engine returns the ack with the prompt shape and generation
+→ shell installs the prompt strings for the matching generation
+→ shell prints the reserved rows, the generation-tagged prompt-ready signal and the input row
+→ engine paints the header when the matching signal reaches it
 ```
 
 The header row count is the number of lines the shell reserves above the input row. It includes `prompt-add-newline` blank rows and the ruler row. When `layout.input` is absent, the handshake still reserves the header rows; the ack carries empty input strings and `frame.last` is ignored.
 
-The exact wire format belongs to the protocol design.
+The ack also carries whether `layout.input` exists. When it is absent, the shell keeps its existing prompt.
+
+The wire format and the ack fields are defined in [the prompt protocol](protocol.md).
 
 The initial implementation renders synchronously. Slow segments delay the prompt; no loading placeholder or background repaint exists yet. The render context and segment boundary are designed so asynchronous header updates can be added later without changing the input row contract.
 
