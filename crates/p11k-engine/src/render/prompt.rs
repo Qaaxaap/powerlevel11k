@@ -5,6 +5,7 @@ use anyhow::{Result, bail};
 use crate::shell::Shell;
 
 use super::ansi;
+use super::escape::{BEL, CSI, ESC};
 use super::item::StyledSpan;
 
 /// How a shell prompt string expresses colour and zero-width sequences.
@@ -36,7 +37,7 @@ impl PromptSyntax {
         let mut i = 0;
         while i < text.len() {
             let byte = text.as_bytes()[i];
-            if byte != 0x1b {
+            if byte != ESC {
                 i += text[i..].chars().next().map_or(1, char::len_utf8);
                 continue;
             }
@@ -78,10 +79,10 @@ fn escape_end(text: &str, start: usize) -> usize {
         Some(b']') => {
             let mut i = start + 2;
             while i < bytes.len() {
-                if bytes[i] == 0x07 {
+                if bytes[i] == BEL {
                     return i + 1;
                 }
-                if bytes[i] == 0x1b && bytes.get(i + 1) == Some(&b'\\') {
+                if bytes[i] == ESC && bytes.get(i + 1) == Some(&b'\\') {
                     return i + 2;
                 }
                 i += 1;
@@ -121,7 +122,7 @@ fn push_escape(out: &mut String, sequence: &str, syntax: PromptSyntax) {
 }
 
 fn sgr_params(sequence: &str) -> Option<Vec<&str>> {
-    let body = sequence.strip_prefix("\x1b[")?.strip_suffix('m')?;
+    let body = sequence.strip_prefix(CSI)?.strip_suffix('m')?;
     Some(body.split(';').collect())
 }
 
@@ -142,7 +143,7 @@ fn zsh_sgr(params: &[&str]) -> String {
                 i += zsh_colour(&params[i..], params[i] == "38", &mut out);
             }
             other => {
-                out.push_str(&format!("%{{\x1b[{other}m%}}"));
+                out.push_str(&format!("%{{{CSI}{other}m%}}"));
                 i += 1;
             }
         }

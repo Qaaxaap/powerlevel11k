@@ -1,6 +1,7 @@
 //! Rendering the prompt: header rows and input-line pieces.
 
 mod ansi;
+mod escape;
 mod geometry;
 mod header;
 mod item;

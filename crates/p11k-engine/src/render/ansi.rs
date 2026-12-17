@@ -6,6 +6,7 @@ use std::io::Write;
 use crate::config::raw::{BgColor, NoneColor};
 use crate::config::{Color, NamedColor};
 
+use super::escape::{CSI, RESET_SGR};
 use super::item::StyledSpan;
 use super::presentation::ResolvedStyle;
 
@@ -13,21 +14,21 @@ pub(crate) fn style_sequence(style: &ResolvedStyle) -> String {
     let mut out = String::new();
     match &style.fg {
         Color::Default => {}
-        Color::Ansi(n) => write!(out, "\x1b[38;5;{n}m").unwrap(),
-        Color::Rgb(r, g, b) => write!(out, "\x1b[38;2;{r};{g};{b}m").unwrap(),
-        Color::Named(color) => write!(out, "\x1b[38;5;{}m", named_index(*color)).unwrap(),
+        Color::Ansi(n) => write!(out, "{CSI}38;5;{n}m").unwrap(),
+        Color::Rgb(r, g, b) => write!(out, "{CSI}38;2;{r};{g};{b}m").unwrap(),
+        Color::Named(color) => write!(out, "{CSI}38;5;{}m", named_index(*color)).unwrap(),
     }
     match &style.bg {
         BgColor::None(NoneColor::None) => {}
         BgColor::Color(Color::Default) => {}
-        BgColor::Color(Color::Ansi(n)) => write!(out, "\x1b[48;5;{n}m").unwrap(),
-        BgColor::Color(Color::Rgb(r, g, b)) => write!(out, "\x1b[48;2;{r};{g};{b}m").unwrap(),
+        BgColor::Color(Color::Ansi(n)) => write!(out, "{CSI}48;5;{n}m").unwrap(),
+        BgColor::Color(Color::Rgb(r, g, b)) => write!(out, "{CSI}48;2;{r};{g};{b}m").unwrap(),
         BgColor::Color(Color::Named(color)) => {
-            write!(out, "\x1b[48;5;{}m", named_index(*color)).unwrap();
+            write!(out, "{CSI}48;5;{}m", named_index(*color)).unwrap();
         }
     }
     if style.bold {
-        out.push_str("\x1b[1m");
+        write!(out, "{CSI}1m").unwrap();
     }
     out
 }
@@ -65,7 +66,7 @@ pub(crate) fn paint_spans(spans: &[StyledSpan]) -> String {
         } else {
             out.push_str(&style);
             out.push_str(&span.text);
-            out.push_str("\x1b[0m");
+            out.push_str(RESET_SGR);
         }
     }
     out
@@ -82,7 +83,7 @@ pub(crate) fn write_spans(out: &mut impl Write, spans: &[StyledSpan]) -> std::io
         }
         out.write_all(span.text.as_bytes())?;
         if !style.is_empty() {
-            out.write_all(b"\x1b[0m")?;
+            out.write_all(RESET_SGR.as_bytes())?;
         }
     }
     Ok(())

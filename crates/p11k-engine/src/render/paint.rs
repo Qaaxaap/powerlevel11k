@@ -3,6 +3,7 @@
 use std::io::Write;
 
 use super::ansi;
+use super::escape::{CSI, ERASE_LINE, RESTORE_CURSOR, SAVE_CURSOR};
 use super::row::StyledRow;
 
 /// Paint the header above the cursor and restore the cursor to the input line.
@@ -15,13 +16,13 @@ pub(crate) fn paint_header(stdout: &mut impl Write, rows: &[StyledRow]) -> std::
     if rows.is_empty() {
         return Ok(());
     }
-    write!(stdout, "\x1b7\x1b[{}A", rows.len())?;
+    write!(stdout, "{SAVE_CURSOR}{CSI}{}A", rows.len())?;
     for row in rows {
-        write!(stdout, "\r\x1b[2K")?;
+        write!(stdout, "\r{ERASE_LINE}")?;
         ansi::write_spans(stdout, &row.spans)?;
         write!(stdout, "\r\n")?;
     }
-    write!(stdout, "\x1b8")
+    write!(stdout, "{RESTORE_CURSOR}")
 }
 
 #[cfg(test)]
