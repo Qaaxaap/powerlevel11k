@@ -52,6 +52,7 @@ pub(crate) fn truncate(text: &str, max_columns: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::escape::ESC;
 
     #[test]
     fn measures_wide_and_combining_text() {
@@ -86,6 +87,9 @@ mod tests {
 
     #[test]
     fn control_characters_become_question_marks() {
-        assert_eq!(sanitize_text("a\nb\tc\x1bd"), "a?b?c?d");
+        assert_eq!(
+            sanitize_text(&format!("a\nb\tc{}d", char::from(ESC))),
+            "a?b?c?d"
+        );
     }
 }

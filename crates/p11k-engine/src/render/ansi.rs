@@ -106,7 +106,7 @@ mod tests {
                 BgColor::Color(Color::Ansi(238)),
                 true
             )),
-            "\x1b[38;5;1m\x1b[48;5;238m\x1b[1m"
+            format!("{CSI}38;5;1m{CSI}48;5;238m{CSI}1m")
         );
         assert_eq!(
             style_sequence(&style(
@@ -114,7 +114,7 @@ mod tests {
                 BgColor::None(NoneColor::None),
                 false
             )),
-            "\x1b[38;2;1;2;3m"
+            format!("{CSI}38;2;1;2;3m")
         );
         assert_eq!(
             style_sequence(&style(

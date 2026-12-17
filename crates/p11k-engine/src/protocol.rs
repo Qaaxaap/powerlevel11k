@@ -1,9 +1,13 @@
 //! The prompt-ready signal shared with the shell.
 
+use crate::escape::{BEL, ESC};
+
 /// `ESC ] 1337 ; p11k ; p ; <generation> BEL`. The terminal ignores the unknown OSC; the engine
 /// uses it to match a header to the prompt that requested it.
-const PROMPT_SIGNAL_PREFIX: &[u8] = b"\x1b]1337;p11k;p;";
-const PROMPT_SIGNAL_END: u8 = 0x07;
+const PROMPT_SIGNAL_PREFIX: &[u8] = &[
+    ESC, b']', b'1', b'3', b'3', b'7', b';', b'p', b'1', b'1', b'k', b';', b'p', b';',
+];
+const PROMPT_SIGNAL_END: u8 = BEL;
 const MAX_GENERATION_DIGITS: usize = 20;
 
 /// The prompt shape returned to the shell after a render.
@@ -227,7 +231,10 @@ mod tests {
     use super::*;
 
     fn signal(generation: u64) -> Vec<u8> {
-        format!("\x1b]1337;p11k;p;{generation}\x07").into_bytes()
+        let mut out = PROMPT_SIGNAL_PREFIX.to_vec();
+        out.extend_from_slice(generation.to_string().as_bytes());
+        out.push(PROMPT_SIGNAL_END);
+        out
     }
 
     #[test]
@@ -249,8 +256,9 @@ mod tests {
     #[test]
     fn handles_a_split_signal() {
         let mut scanner = PromptSignal::new();
-        assert!(scanner.push(b"\x1b]13").is_empty());
-        let mut rest = b"37;p11k;p;7\x07".to_vec();
+        let signal = signal(7);
+        assert!(scanner.push(&signal[..4]).is_empty());
+        let mut rest = signal[4..].to_vec();
         rest.push(b'b');
         assert_eq!(
             scanner.push(&rest),
@@ -277,9 +285,12 @@ mod tests {
     #[test]
     fn forwards_a_malformed_candidate() {
         let mut scanner = PromptSignal::new();
+        let mut malformed = PROMPT_SIGNAL_PREFIX.to_vec();
+        malformed.extend_from_slice(b"x");
+        malformed.push(PROMPT_SIGNAL_END);
         assert_eq!(
-            scanner.push(b"\x1b]1337;p11k;p;x\x07"),
-            vec![PromptPiece::Bytes(b"\x1b]1337;p11k;p;x\x07".to_vec())]
+            scanner.push(&malformed),
+            vec![PromptPiece::Bytes(malformed)]
         );
     }
 

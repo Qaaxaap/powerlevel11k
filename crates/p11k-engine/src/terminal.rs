@@ -69,8 +69,11 @@ mod tests {
     fn terminal_names_are_sanitized() {
         assert_eq!(sanitize_terminal_name(Some("xterm\n\nextra")), "xterm");
         assert_eq!(sanitize_terminal_name(Some("xterm\u{7}")), "xterm");
-        assert_eq!(sanitize_terminal_name(Some("\u{1b}[31mxterm")), "xterm");
-        assert_eq!(sanitize_terminal_name(Some("\u{1b}[31m")), "unset");
+        use crate::escape::CSI;
+        let styled = format!("{CSI}31mxterm");
+        assert_eq!(sanitize_terminal_name(Some(styled.as_str())), "xterm");
+        let styled = format!("{CSI}31m");
+        assert_eq!(sanitize_terminal_name(Some(styled.as_str())), "unset");
         assert_eq!(sanitize_terminal_name(Some("xterm\u{202e}")), "xterm");
         assert_eq!(sanitize_terminal_name(Some("")), "unset");
         assert_eq!(sanitize_terminal_name(None), "unset");

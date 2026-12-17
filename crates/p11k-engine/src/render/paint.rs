@@ -31,6 +31,7 @@ mod tests {
     use super::*;
     use crate::config::Color;
     use crate::config::raw::{BgColor, NoneColor};
+    use crate::escape::RESET_SGR;
     use crate::render::item::StyledSpan;
     use crate::render::presentation::ResolvedStyle;
 
@@ -59,11 +60,11 @@ mod tests {
         let mut out = Vec::new();
         paint_header(&mut out, &rows).unwrap();
         let text = String::from_utf8(out).unwrap();
-        assert!(text.starts_with("\x1b7\x1b[3A"));
-        assert!(text.contains("\r\x1b[2K\x1b[38;5;1mfirst\x1b[0m\r\n"));
-        assert!(text.contains("\r\x1b[2K\r\n"));
-        assert!(text.contains("\r\x1b[2K\x1b[38;5;2mlast\x1b[0m\r\n"));
-        assert!(text.ends_with("\x1b8"));
+        assert!(text.starts_with(&format!("{SAVE_CURSOR}{CSI}3A")));
+        assert!(text.contains(&format!("\r{ERASE_LINE}{CSI}38;5;1mfirst{RESET_SGR}\r\n")));
+        assert!(text.contains(&format!("\r{ERASE_LINE}\r\n")));
+        assert!(text.contains(&format!("\r{ERASE_LINE}{CSI}38;5;2mlast{RESET_SGR}\r\n")));
+        assert!(text.ends_with(RESTORE_CURSOR));
     }
 
     #[test]

@@ -161,7 +161,9 @@ def record_screen(args):
         text = fh.read().rstrip("\n")
     # Home, clear, then the screen: the pane dump is a full repaint by definition, and one
     # frame is all a still image needs.
-    events = [(0.0, "\x1b[2J\x1b[H" + text.replace("\n", "\r\n"))]
+    esc = "\x1b"
+    csi = f"{esc}["
+    events = [(0.0, f"{csi}2J{csi}H" + text.replace("\n", "\r\n"))]
     write_cast(args.out, args.cols, args.rows, events)
     return 0.0
 

@@ -184,6 +184,7 @@ mod tests {
     use super::*;
     use crate::config::raw::{BgColor, NoneColor};
     use crate::config::{Color, NamedColor};
+    use crate::escape::RESET_SGR;
     use crate::render::presentation::ResolvedStyle;
 
     fn span(text: &str, fg: Color, bold: bool) -> StyledSpan {
@@ -209,16 +210,16 @@ mod tests {
     #[test]
     fn bash_marks_sequences_zero_width_and_escapes_backslash() {
         let spans = [span("a\\b", Color::Named(NamedColor::Green), true)];
-        assert_eq!(
-            encode_input(&spans, Shell::Bash).unwrap(),
-            "\\[\x1b[38;5;2m\\]\\[\x1b[1m\\]a\\\\b\\[\x1b[0m\\]"
-        );
+        let green = format!("{CSI}38;5;2m");
+        let bold = format!("{CSI}1m");
+        let expected = format!("\\[{green}\\]\\[{bold}\\]a\\\\b\\[{RESET_SGR}\\]");
+        assert_eq!(encode_input(&spans, Shell::Bash).unwrap(), expected);
     }
 
     #[test]
     fn fish_and_pwsh_keep_ansi() {
         let spans = [span("hi", Color::Rgb(1, 2, 3), false)];
-        let expected = "\x1b[38;2;1;2;3mhi\x1b[0m";
+        let expected = format!("{CSI}38;2;1;2;3mhi{RESET_SGR}");
         assert_eq!(encode_input(&spans, Shell::Fish).unwrap(), expected);
         assert_eq!(encode_input(&spans, Shell::Pwsh).unwrap(), expected);
     }
