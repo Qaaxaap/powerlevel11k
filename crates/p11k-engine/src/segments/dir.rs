@@ -58,7 +58,10 @@ impl Segment for Dir {
     }
 }
 
-#[allow(dead_code)] // Fields land before every dir behavior is rendered.
+#[expect(
+    dead_code,
+    reason = "schema-only until the dir renderer implements shortening and writable states; see docs/design/config.md"
+)]
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct DirBehavior {
@@ -105,8 +108,10 @@ impl SegmentBehavior for DirBehavior {
     }
 }
 
-#[allow(dead_code)]
-#[allow(clippy::enum_variant_names)] // The names mirror the documented strategies.
+#[expect(
+    clippy::enum_variant_names,
+    reason = "the names mirror the documented shortening strategies"
+)]
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum ShortenStrategy {
@@ -121,7 +126,10 @@ enum ShortenStrategy {
     TruncateWithPackageName,
 }
 
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "schema-only until the dir renderer implements writable states; see docs/design/config.md"
+)]
 #[derive(Debug, Clone, JsonSchema)]
 #[serde(untagged)]
 enum ShowWritable {

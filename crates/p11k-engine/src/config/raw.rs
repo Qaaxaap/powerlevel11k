@@ -1,8 +1,7 @@
 //! Spec-shaped TOML types.
 //!
-//! This module is deliberately separate from the legacy [`crate::config::Config`] model. It is the
-//! raw syntax layer: it accepts the closed top-level table, the layout input row and the full
-//! presentation fields. Compilation and registry lookup belong in a later layer.
+//! This is the raw syntax layer. It accepts the closed top-level table, the layout input row and
+//! the full presentation fields; `config::compile` resolves it against the segment registry.
 
 use std::collections::BTreeMap;
 
