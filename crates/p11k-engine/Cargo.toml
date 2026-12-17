@@ -55,7 +55,7 @@ log4rs = { version = "1", default-features = false, features = [
 ] }
 p11k-gitstatus = { path = "../p11k-gitstatus" }
 portable-pty = { workspace = true }
-rustix = { version = "1", features = ["event", "pipe", "process", "termios"] }
+rustix = { version = "1", features = ["event", "fs", "pipe", "process", "termios"] }
 signal-hook = "0.3"
 sys-locale = "0.3"
 schemars = "1"
@@ -64,6 +64,7 @@ serde_path_to_error = "0.1"
 termini = "1"
 toml = "1"
 unicode-width = { workspace = true }
+unicode-segmentation = { workspace = true }
 percent-encoding = { workspace = true }
 serde_json = { workspace = true }
 shellexpand = { workspace = true }

@@ -1251,6 +1251,7 @@ dependencies = [
  "sysinfo",
  "termini",
  "toml",
+ "unicode-segmentation",
  "unicode-width",
  "wait-timeout",
  "walkdir",
