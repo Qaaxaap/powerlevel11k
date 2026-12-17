@@ -5,8 +5,8 @@ use std::io::Write;
 
 use crate::config::raw::{BgColor, NoneColor};
 use crate::config::{Color, NamedColor};
+use crate::escape::{CSI, RESET_SGR};
 
-use super::escape::{CSI, RESET_SGR};
 use super::item::StyledSpan;
 use super::presentation::ResolvedStyle;
 

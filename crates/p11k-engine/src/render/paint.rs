@@ -2,8 +2,9 @@
 
 use std::io::Write;
 
+use crate::escape::{CSI, ERASE_LINE, RESTORE_CURSOR, SAVE_CURSOR};
+
 use super::ansi;
-use super::escape::{CSI, ERASE_LINE, RESTORE_CURSOR, SAVE_CURSOR};
 use super::row::StyledRow;
 
 /// Paint the header above the cursor and restore the cursor to the input line.

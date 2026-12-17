@@ -2,10 +2,10 @@
 
 use anyhow::{Result, bail};
 
+use crate::escape::{BEL, CSI, ESC};
 use crate::shell::Shell;
 
 use super::ansi;
-use super::escape::{BEL, CSI, ESC};
 use super::item::StyledSpan;
 
 /// How a shell prompt string expresses colour and zero-width sequences.

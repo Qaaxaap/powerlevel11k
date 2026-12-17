@@ -21,6 +21,7 @@ use crate::i18n;
 use crate::logging;
 use crate::protocol::{PromptAck, PromptPiece, PromptRequests, PromptSignal};
 use crate::pty::{RawMode, tty_size};
+use crate::refresh::{PromptRefresh, RefreshOutcome, SignalAction};
 use crate::render;
 use crate::segments::RenderContext;
 use crate::session;
@@ -211,10 +212,7 @@ pub fn run() -> anyhow::Result<()> {
     let mut system = System::new().ok();
     let mut prompt_signal = PromptSignal::new();
     let mut prompt_requests = PromptRequests::new();
-    let mut pending_header: Option<(u64, render::RenderedPrompt)> = None;
-    // The last header the shell was told to reserve rows for. Ctrl-L and zle reset-prompt print a
-    // fresh prompt signal without another announce, so the signal path repaints this copy.
-    let mut last_header: Option<(u64, render::RenderedPrompt)> = None;
+    let mut prompt = PromptRefresh::new();
     let mut terminated = false;
     loop {
         let (stdin_ready, master_ready, resize_ready, terminate_ready, announce_ready) = {
@@ -263,8 +261,7 @@ pub fn run() -> anyhow::Result<()> {
                 log::debug!("resize: {rows}x{cols}");
                 if rows != terminal_rows || cols != terminal_cols {
                     // The old header was laid out for the old width and row count.
-                    pending_header = None;
-                    last_header = None;
+                    prompt.invalidate_geometry();
                 }
                 master.resize(PtySize {
                     rows,
@@ -295,6 +292,7 @@ pub fn run() -> anyhow::Result<()> {
                 }
             }
             for generation in requests {
+                prompt.begin_request();
                 let cwd = child_cwd(child_pid, &mut system, &startup_cwd);
                 let rendered =
                     render_current(&config, selected_shell, &cwd, terminal_cols, terminal_rows);
@@ -320,13 +318,9 @@ pub fn run() -> anyhow::Result<()> {
                 // The shell can only reserve the header rows after it has read the ack. When the
                 // write fails, painting those rows would cover command output or the input line.
                 if acked {
-                    last_header = rendered
-                        .as_ref()
-                        .map(|rendered| (generation, rendered.clone()));
-                    pending_header = rendered.map(|rendered| (generation, rendered));
+                    prompt.record_ack(generation, &cwd, rendered);
                 } else {
-                    pending_header = None;
-                    last_header = None;
+                    prompt.ack_failed();
                 }
             }
         }
@@ -336,6 +330,7 @@ pub fn run() -> anyhow::Result<()> {
             if n == 0 {
                 break;
             }
+            prompt.input(&buf[..n]);
             writer.write_all(&buf[..n])?;
             writer.flush()?;
         }
@@ -348,13 +343,36 @@ pub fn run() -> anyhow::Result<()> {
             for piece in prompt_signal.push(&buf[..n]) {
                 match piece {
                     PromptPiece::Bytes(bytes) => stdout.write_all(&bytes)?,
-                    PromptPiece::Signal(generation) => {
-                        if let Some(rendered) =
-                            take_header(&mut pending_header, &last_header, generation)
-                        {
+                    PromptPiece::Signal(generation) => match prompt.signal(generation) {
+                        SignalAction::Paint(rendered) => {
                             render::paint_header(&mut stdout, &rendered.header)?;
                         }
-                    }
+                        SignalAction::Refresh => {
+                            match prompt.refresh(|cwd| {
+                                render_current(
+                                    &config,
+                                    selected_shell,
+                                    cwd,
+                                    terminal_cols,
+                                    terminal_rows,
+                                )
+                            }) {
+                                RefreshOutcome::Painted(rendered) => {
+                                    render::paint_header(&mut stdout, &rendered.header)?;
+                                }
+                                RefreshOutcome::NeedsHandshake {
+                                    current_rows,
+                                    rendered_rows,
+                                } => {
+                                    log::debug!(
+                                        "header rows changed from {current_rows} to {rendered_rows}; waiting for a prompt ack"
+                                    );
+                                }
+                                RefreshOutcome::Skipped => {}
+                            }
+                        }
+                        SignalAction::Ignore => {}
+                    },
                 }
             }
             stdout.flush()?;
@@ -378,29 +396,6 @@ pub fn run() -> anyhow::Result<()> {
         std::process::exit(128 + SIGTERM);
     }
     std::process::exit(status.exit_code() as i32);
-}
-
-/// Pick the header for a prompt-ready signal.
-///
-/// A pending header belongs to the prompt that just requested it. The last header serves redraws
-/// such as Ctrl-L and `zle reset-prompt`, which print a prompt signal without another announce.
-/// A signal from an older or future generation is ignored rather than painting over a different
-/// prompt's layout.
-fn take_header(
-    pending: &mut Option<(u64, render::RenderedPrompt)>,
-    last: &Option<(u64, render::RenderedPrompt)>,
-    generation: u64,
-) -> Option<render::RenderedPrompt> {
-    if pending
-        .as_ref()
-        .is_some_and(|(pending, _)| *pending == generation)
-    {
-        pending.take().map(|(_, rendered)| rendered)
-    } else {
-        last.as_ref()
-            .filter(|(last, _)| *last == generation)
-            .map(|(_, rendered)| rendered.clone())
-    }
 }
 
 /// Run the engine and report an unhandled startup/runtime failure through Fluent.
@@ -556,33 +551,6 @@ fn recursive_launch() -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn prompt_signals_only_take_headers_from_their_generation() {
-        let rendered = |header_rows: usize| render::RenderedPrompt {
-            header_rows,
-            right_indent: 0,
-            header: Vec::new(),
-            input: None,
-        };
-        let mut pending = Some((2, rendered(2)));
-        let last = Some((1, rendered(1)));
-
-        assert!(take_header(&mut pending, &last, 3).is_none());
-        assert!(
-            pending.is_some(),
-            "a mismatched signal must not consume pending"
-        );
-
-        let redraw = take_header(&mut pending, &last, 1).expect("last header redraw");
-        assert_eq!(redraw.header_rows, 1);
-        assert!(pending.is_some());
-
-        let fresh = take_header(&mut pending, &last, 2).expect("pending header");
-        assert_eq!(fresh.header_rows, 2);
-        assert!(pending.is_none());
-        assert!(take_header(&mut pending, &last, 2).is_none());
-    }
 
     #[test]
     fn the_recursion_fallback_skips_each_shells_startup_files() {

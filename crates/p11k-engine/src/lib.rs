@@ -3,11 +3,13 @@
 mod app;
 mod cli;
 pub mod config;
+mod escape;
 mod i18n;
 pub mod icons;
 mod logging;
 mod protocol;
 mod pty;
+mod refresh;
 pub mod render;
 pub mod segments;
 mod session;

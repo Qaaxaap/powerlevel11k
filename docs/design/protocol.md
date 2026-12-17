@@ -72,6 +72,36 @@ shell increments the generation and announces prompt state
 When `layout.input` is absent, the handshake still reserves the header rows; the ack carries
 empty input strings and `frame.last` is ignored.
 
+## Refresh
+
+The engine tracks the prompt phase: `Running` while a command runs or a prompt request is being
+prepared, `Prompt` while the input line is visible and empty, and `Typing` while the prompt is
+visible and the user has typed. Terminal replies are not user input. A newline inside a bracketed
+paste is pasted text, not Enter. A header refresh is allowed only in `Prompt` or `Typing`,
+because moving up to the header rows during command output would corrupt the screen.
+
+A matching pending signal paints the new header and resets the phase to `Prompt`, even if the
+previous prompt was left in `Typing`. A signal matching the last header is only a refresh in
+`Prompt` or `Typing`; in `Running` it is ignored, so a stale redraw or an OSC sequence printed by
+a command that started after a prompt Enter cannot paint over its output. Other signals leave the
+phase unchanged.
+
+A control byte aborts a partial CSI or OSC sequence. CR or LF after an `Esc` counts as Enter, so
+finding a vi-mode or fish submission leaves the prompt state. In an emacs keymap where `Esc`
+followed by Enter is a no-op, this can leave the phase in `Running` until the next prompt signal.
+
+A refresh re-renders the current prompt's header at the current terminal size. When the header
+row count stays the same, the engine paints the new header in place and keeps the current
+generation; this path serves Ctrl-L and `zle reset-prompt` and is shared by future resize and
+asynchronous results. When the row count changes, the refresh reports that a new handshake is
+required and paints nothing, because the shell still reserves rows for the old layout.
+
 The initial implementation renders synchronously. Generation matching makes a late ack safe to
-discard, but resize repainting and transient folding are still follow-up work; resize currently
+discard. Resize repainting and transient folding still need shell-side events; resize currently
 clears the pending and last header until the next prompt request.
+
+Known limit: typeahead. The current templates do not report command start. If the user submits a
+command while another command is running, the next prompt signal still resets the phase to
+`Prompt`; a command that immediately consumes the queued line can then print a matching prompt
+OSC sequence while the phase says `Prompt`. Shell command-start events are needed to close this
+gap.
