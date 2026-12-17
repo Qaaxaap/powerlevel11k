@@ -3,7 +3,77 @@ if test -n "$P11K_USER_RC"; and test -r "$P11K_USER_RC"
     source "$P11K_USER_RC"
 end
 
+# Prompt shape, refreshed from the ack on every prompt.
+set -g _p11k_gen 0
+set -g _p11k_rows 0
+set -g _p11k_input 0
+set -g _p11k_left '❯ '
+set -g _p11k_right ''
+set -g _p11k_indent 1
+
+function _p11k_read_ack
+    set -l _expected $argv[1]
+    set -l _wait 0
+    while test $_wait -lt 400
+        if test -f "$P11K_ACK"
+            set -l _ack
+            while read -l _line
+                set -a _ack $_line
+            end < "$P11K_ACK"
+            if test (count $_ack) -ge 7
+                if test "$_ack[7]" = "$_expected"
+                    rm -f "$P11K_ACK"
+                    set -g _p11k_rows $_ack[1]
+                    set -g _p11k_input $_ack[3]
+                    set -g _p11k_left $_ack[4]
+                    set -g _p11k_right $_ack[5]
+                    set -g _p11k_indent $_ack[6]
+                    return 0
+                end
+            end
+        end
+        sleep 0.005
+        set _wait (math $_wait + 1)
+    end
+    return 1
+end
+
 function fish_prompt
     set -e P11K_ENGINE
-    printf '\n❯ \e]1337;p11k;p\a'
+    set -g _p11k_gen (math $_p11k_gen + 1)
+    rm -f "$P11K_ACK"
+    printf 'h\t%s\n' "$_p11k_gen" >> "$P11K_ANNOUNCE"
+    set -g _p11k_rows 0
+    set -g _p11k_input 0
+    set -g _p11k_left '❯ '
+    set -g _p11k_right ''
+    set -g _p11k_indent 1
+    set -l _acked 0
+    if _p11k_read_ack $_p11k_gen
+        set _acked 1
+    end
+    set -l _left '❯ '
+    set -l _right ''
+    if test "$_p11k_input" = 1
+        set _left "$_p11k_left"
+        set _right "$_p11k_right"
+    end
+    printf '\r'
+    if test "$_p11k_rows" -gt 0
+        printf '\n%.0s' (seq 1 $_p11k_rows)
+    end
+    if test $_acked -eq 1
+        printf '\e]1337;p11k;p;%s\a%s' "$_p11k_gen" "$_left"
+    else
+        printf '%s' "$_left"
+    end
+end
+
+function fish_right_prompt
+    if test "$_p11k_input" = 1; and test -n "$_p11k_right"
+        printf '%s' "$_p11k_right"
+        if test "$_p11k_indent" -gt 0
+            string repeat -n $_p11k_indent ' '
+        end
+    end
 end

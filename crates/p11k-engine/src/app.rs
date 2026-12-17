@@ -16,11 +16,13 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use crate::cli::Cli;
 use crate::config;
+use crate::config::compile::CompiledTheme;
 use crate::i18n;
 use crate::logging;
-use crate::protocol::PromptSignal;
+use crate::protocol::{PromptAck, PromptPiece, PromptRequests, PromptSignal};
 use crate::pty::{RawMode, tty_size};
 use crate::render;
+use crate::segments::RenderContext;
 use crate::session;
 use crate::shell;
 use crate::terminal::warn_on_degraded_terminal;
@@ -93,11 +95,20 @@ pub fn run() -> anyhow::Result<()> {
         }
     };
     log::info!("engine start");
-    if config
-        .as_ref()
-        .is_some_and(|config| config.layout.input.is_some())
+    let selected_shell = match &selection {
+        shell::Selection::Supported { shell, .. } => Some(*shell),
+        shell::Selection::Unsupported { .. } => None,
+    };
+    if let (Some(config), Some(shell)) = (&config, selected_shell)
+        && matches!(shell, shell::Shell::Bash | shell::Shell::Pwsh)
+        && config
+            .layout
+            .input
+            .as_ref()
+            .and_then(|input| input.right.as_ref())
+            .is_some_and(|right| !right.is_empty())
     {
-        log::warn!("layout.input is configured but the input row is not rendered yet");
+        log::warn!("layout.input.right is ignored for {}", shell.name());
     }
 
     let Some((rows, cols)) = tty_size() else {
@@ -120,6 +131,12 @@ pub fn run() -> anyhow::Result<()> {
         })?;
 
     let session = session::session_dir();
+    // Open both FIFO ends before starting the shell. The shell's first prompt may write before
+    // this process reaches the event loop, and a writer with no reader would block it.
+    let announce = match &session {
+        Ok(session) => Some(session::Announce::open(&session.announce_path())?),
+        Err(_) => None,
+    };
     let cmd = match &session {
         Ok(session) => shell::command(&selection, log_path.as_deref(), cli.login, session)?,
         Err(error) => {
@@ -139,6 +156,7 @@ pub fn run() -> anyhow::Result<()> {
     drop(pair.slave);
     let child_pid = child.process_id();
     let mut terminal_cols = cols;
+    let mut terminal_rows = rows;
 
     let master = pair.master;
     let mut reader = master.try_clone_reader().map_err(|error| {
@@ -192,16 +210,25 @@ pub fn run() -> anyhow::Result<()> {
     })?;
     let mut system = System::new().ok();
     let mut prompt_signal = PromptSignal::new();
+    let mut prompt_requests = PromptRequests::new();
+    let mut pending_header: Option<(u64, render::RenderedPrompt)> = None;
+    // The last header the shell was told to reserve rows for. Ctrl-L and zle reset-prompt print a
+    // fresh prompt signal without another announce, so the signal path repaints this copy.
+    let mut last_header: Option<(u64, render::RenderedPrompt)> = None;
     let mut terminated = false;
     loop {
-        let (stdin_ready, master_ready, resize_ready, terminate_ready) = {
+        let (stdin_ready, master_ready, resize_ready, terminate_ready, announce_ready) = {
             let stdin_fd = stdin.as_fd();
-            let mut fds = [
+            let announce_fd = announce.as_ref().map(session::Announce::fd);
+            let mut fds = vec![
                 PollFd::new(&stdin_fd, PollFlags::IN),
                 PollFd::new(&master_fd, PollFlags::IN),
                 PollFd::new(&resize_read, PollFlags::IN),
                 PollFd::new(&terminate_read, PollFlags::IN),
             ];
+            if let Some(fd) = announce_fd.as_ref() {
+                fds.push(PollFd::new(fd, PollFlags::IN));
+            }
             match poll(&mut fds, None) {
                 Ok(_) => {}
                 Err(Errno::INTR) => continue,
@@ -212,6 +239,8 @@ pub fn run() -> anyhow::Result<()> {
                 fds[1].revents().intersects(PollFlags::IN | PollFlags::HUP),
                 fds[2].revents().intersects(PollFlags::IN),
                 fds[3].revents().intersects(PollFlags::IN),
+                fds.get(4)
+                    .is_some_and(|fd| fd.revents().intersects(PollFlags::IN | PollFlags::HUP)),
             )
         };
 
@@ -232,6 +261,11 @@ pub fn run() -> anyhow::Result<()> {
             }
             if let Some((rows, cols)) = tty_size() {
                 log::debug!("resize: {rows}x{cols}");
+                if rows != terminal_rows || cols != terminal_cols {
+                    // The old header was laid out for the old width and row count.
+                    pending_header = None;
+                    last_header = None;
+                }
                 master.resize(PtySize {
                     rows,
                     cols,
@@ -239,6 +273,61 @@ pub fn run() -> anyhow::Result<()> {
                     pixel_height: 0,
                 })?;
                 terminal_cols = cols;
+                terminal_rows = rows;
+            }
+        }
+
+        if announce_ready {
+            let mut requests = Vec::new();
+            if let Some(announce) = &announce {
+                let mut input = [0u8; 1024];
+                loop {
+                    match announce.read(&mut input) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            prompt_requests.push(&input[..n]);
+                            requests.extend(prompt_requests.take_requests());
+                        }
+                        Err(Errno::AGAIN) => break,
+                        Err(Errno::INTR) => continue,
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+            }
+            for generation in requests {
+                let cwd = child_cwd(child_pid, &mut system, &startup_cwd);
+                let rendered =
+                    render_current(&config, selected_shell, &cwd, terminal_cols, terminal_rows);
+                let ack = rendered.as_ref().map_or_else(
+                    || PromptAck {
+                        header_rows: 0,
+                        fold: false,
+                        input_row: false,
+                        input_left: String::new(),
+                        input_right: String::new(),
+                        right_indent: 0,
+                        generation,
+                    },
+                    |rendered| rendered.ack(generation),
+                );
+                let mut acked = false;
+                if let Ok(session) = session.as_ref() {
+                    match session.write_ack(&ack) {
+                        Ok(()) => acked = true,
+                        Err(error) => log::warn!("cannot write the prompt ack: {error}"),
+                    }
+                }
+                // The shell can only reserve the header rows after it has read the ack. When the
+                // write fails, painting those rows would cover command output or the input line.
+                if acked {
+                    last_header = rendered
+                        .as_ref()
+                        .map(|rendered| (generation, rendered.clone()));
+                    pending_header = rendered.map(|rendered| (generation, rendered));
+                } else {
+                    pending_header = None;
+                    last_header = None;
+                }
             }
         }
 
@@ -256,28 +345,16 @@ pub fn run() -> anyhow::Result<()> {
             if n == 0 {
                 break;
             }
-            let forwarded = prompt_signal.push(&buf[..n]);
-            stdout.write_all(&forwarded)?;
-            if prompt_signal.take_signals() > 0
-                && let Some(config) = &config
-            {
-                let cwd = child_pid
-                    .and_then(|pid| {
-                        let pid = Pid::from_u32(pid);
-                        let system = system.as_mut()?;
-                        system.refresh_processes_specifics(
-                            ProcessesToUpdate::Some(&[pid]),
-                            true,
-                            ProcessRefreshKind::nothing().with_cwd(UpdateKind::Always),
-                        );
-                        system
-                            .process(pid)
-                            .and_then(|process| process.cwd())
-                            .map(Path::to_path_buf)
-                    })
-                    .unwrap_or_else(|| startup_cwd.clone());
-                if let Some(line) = render::text_line(config, &cwd) {
-                    render::paint(&mut stdout, &line, terminal_cols)?;
+            for piece in prompt_signal.push(&buf[..n]) {
+                match piece {
+                    PromptPiece::Bytes(bytes) => stdout.write_all(&bytes)?,
+                    PromptPiece::Signal(generation) => {
+                        if let Some(rendered) =
+                            take_header(&mut pending_header, &last_header, generation)
+                        {
+                            render::paint_header(&mut stdout, &rendered.header)?;
+                        }
+                    }
                 }
             }
             stdout.flush()?;
@@ -301,6 +378,29 @@ pub fn run() -> anyhow::Result<()> {
         std::process::exit(128 + SIGTERM);
     }
     std::process::exit(status.exit_code() as i32);
+}
+
+/// Pick the header for a prompt-ready signal.
+///
+/// A pending header belongs to the prompt that just requested it. The last header serves redraws
+/// such as Ctrl-L and `zle reset-prompt`, which print a prompt signal without another announce.
+/// A signal from an older or future generation is ignored rather than painting over a different
+/// prompt's layout.
+fn take_header(
+    pending: &mut Option<(u64, render::RenderedPrompt)>,
+    last: &Option<(u64, render::RenderedPrompt)>,
+    generation: u64,
+) -> Option<render::RenderedPrompt> {
+    if pending
+        .as_ref()
+        .is_some_and(|(pending, _)| *pending == generation)
+    {
+        pending.take().map(|(_, rendered)| rendered)
+    } else {
+        last.as_ref()
+            .filter(|(last, _)| *last == generation)
+            .map(|(_, rendered)| rendered.clone())
+    }
 }
 
 /// Run the engine and report an unhandled startup/runtime failure through Fluent.
@@ -337,6 +437,43 @@ fn wait_for_child(child: &mut dyn Child, timeout: Duration) -> anyhow::Result<Op
     }
 }
 
+fn child_cwd(child_pid: Option<u32>, system: &mut Option<System>, startup_cwd: &Path) -> PathBuf {
+    child_pid
+        .and_then(|pid| {
+            let pid = Pid::from_u32(pid);
+            let system = system.as_mut()?;
+            system.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&[pid]),
+                true,
+                ProcessRefreshKind::nothing().with_cwd(UpdateKind::Always),
+            );
+            system
+                .process(pid)
+                .and_then(|process| process.cwd())
+                .map(Path::to_path_buf)
+        })
+        .unwrap_or_else(|| startup_cwd.to_path_buf())
+}
+
+fn render_current(
+    config: &Option<CompiledTheme>,
+    shell: Option<shell::Shell>,
+    cwd: &Path,
+    columns: u16,
+    rows: u16,
+) -> Option<render::RenderedPrompt> {
+    let (Some(config), Some(shell)) = (config.as_ref(), shell) else {
+        return None;
+    };
+    match render::render_prompt(config, &RenderContext { cwd }, shell, columns, rows) {
+        Ok(rendered) => Some(rendered),
+        Err(error) => {
+            log::warn!("prompt render failed: {error:#}");
+            None
+        }
+    }
+}
+
 fn clean_shell() -> PathBuf {
     std::env::var_os("SHELL")
         .filter(|value| !value.is_empty())
@@ -369,11 +506,25 @@ fn clean_shell_command(shell: &Path) -> std::process::Command {
             cmd.arg("-f");
         }
     }
-    cmd.env_remove("P11K_ENGINE");
+    let outer_session = std::env::var_os("P11K_ENGINE_SESSION");
+    let inherited_zdotdir = std::env::var_os("ZDOTDIR");
+    for name in shell::SESSION_VARS {
+        cmd.env_remove(name);
+    }
+    if clean_shell_drops_zdotdir(outer_session.as_deref(), inherited_zdotdir.as_deref()) {
+        cmd.env_remove("ZDOTDIR");
+    }
     // Interactive sh reads its startup file from ENV. A bootstrap line there would start p11k
     // again without the marker, so the clean shell must not inherit it.
     cmd.env_remove("ENV");
     cmd
+}
+
+fn clean_shell_drops_zdotdir(
+    outer_session: Option<&std::ffi::OsStr>,
+    inherited: Option<&std::ffi::OsStr>,
+) -> bool {
+    outer_session.is_some() && outer_session == inherited
 }
 
 /// Report the recursion, then replace this engine with a clean shell.
@@ -407,6 +558,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn prompt_signals_only_take_headers_from_their_generation() {
+        let rendered = |header_rows: usize| render::RenderedPrompt {
+            header_rows,
+            right_indent: 0,
+            header: Vec::new(),
+            input: None,
+        };
+        let mut pending = Some((2, rendered(2)));
+        let last = Some((1, rendered(1)));
+
+        assert!(take_header(&mut pending, &last, 3).is_none());
+        assert!(
+            pending.is_some(),
+            "a mismatched signal must not consume pending"
+        );
+
+        let redraw = take_header(&mut pending, &last, 1).expect("last header redraw");
+        assert_eq!(redraw.header_rows, 1);
+        assert!(pending.is_some());
+
+        let fresh = take_header(&mut pending, &last, 2).expect("pending header");
+        assert_eq!(fresh.header_rows, 2);
+        assert!(pending.is_none());
+        assert!(take_header(&mut pending, &last, 2).is_none());
+    }
+
+    #[test]
     fn the_recursion_fallback_skips_each_shells_startup_files() {
         let args = |shell: &str| {
             clean_shell_command(Path::new(shell))
@@ -434,6 +612,28 @@ mod tests {
                 .any(|(key, value)| key == "ENV" && value.is_none()),
             "the clean shell must not inherit ENV"
         );
+        for name in [
+            "P11K_ACK",
+            "P11K_ANNOUNCE",
+            "P11K_ENGINE_SESSION",
+            "P11K_LOGIN",
+        ] {
+            assert!(
+                cmd.get_envs()
+                    .any(|(key, value)| key == name && value.is_none()),
+                "the clean shell must not inherit {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_an_outer_session_zdotdir_is_dropped_by_the_clean_shell() {
+        use std::ffi::OsStr;
+        let run = OsStr::new("/tmp/p11k/run-123");
+        let user = OsStr::new("/home/user/.config/zsh");
+        assert!(clean_shell_drops_zdotdir(Some(run), Some(run)));
+        assert!(!clean_shell_drops_zdotdir(Some(run), Some(user)));
+        assert!(!clean_shell_drops_zdotdir(None, Some(run)));
     }
 
     #[test]

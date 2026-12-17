@@ -1,15 +1,50 @@
 //! The per-session template directory and its cleanup.
 
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
+use rustix::fs::{CWD, Mode, OFlags, mkfifoat, openat};
 use rustix::io::Errno;
 use rustix::process::{Pid, test_kill_process};
 
 use crate::i18n;
+use crate::protocol::PromptAck;
 
 /// A per-session template directory. A clean exit removes it; a crash leaves it behind.
 pub struct SessionDir {
     dir: PathBuf,
+}
+
+/// The announce FIFO opened for the engine's poll loop.
+///
+/// The read end is non-blocking so a prompt request wakes the loop without waiting. The engine
+/// also holds a write end so the FIFO stays open when the shell closes its own writer between
+/// prompts; otherwise the read end would report EOF after the first request.
+pub struct Announce {
+    read: OwnedFd,
+    _keepalive: OwnedFd,
+}
+
+impl Announce {
+    pub fn open(path: &Path) -> std::io::Result<Self> {
+        let flags = OFlags::CLOEXEC | OFlags::NONBLOCK;
+        let read = openat(CWD, path, OFlags::RDONLY | flags, Mode::empty())
+            .map_err(std::io::Error::from)?;
+        let keepalive = openat(CWD, path, OFlags::WRONLY | flags, Mode::empty())
+            .map_err(std::io::Error::from)?;
+        Ok(Self {
+            read,
+            _keepalive: keepalive,
+        })
+    }
+
+    pub fn fd(&self) -> BorrowedFd<'_> {
+        self.read.as_fd()
+    }
+
+    pub fn read(&self, buf: &mut [u8]) -> Result<usize, Errno> {
+        rustix::io::read(&self.read, buf)
+    }
 }
 
 impl SessionDir {
@@ -17,9 +52,28 @@ impl SessionDir {
         &self.dir
     }
 
+    pub fn ack_path(&self) -> PathBuf {
+        self.dir.join("ack")
+    }
+
+    pub fn announce_path(&self) -> PathBuf {
+        self.dir.join("announce")
+    }
+
     #[cfg(test)]
     pub(crate) fn at(dir: PathBuf) -> Self {
         Self { dir }
+    }
+
+    /// Write the prompt ack atomically so the shell never reads a partial shape.
+    pub(crate) fn write_ack(&self, ack: &PromptAck) -> std::io::Result<()> {
+        let text = ack
+            .encode()
+            .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
+        let path = self.ack_path();
+        let temporary = self.dir.join("ack.tmp");
+        std::fs::write(&temporary, text)?;
+        std::fs::rename(temporary, path)
     }
 }
 
@@ -48,6 +102,11 @@ fn session_dir_in(base: &Path) -> anyhow::Result<SessionDir> {
         Err(error) => return Err(error.into()),
     }
     if let Err(error) = install_templates(&dir) {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(error.into());
+    }
+    let announce = dir.join("announce");
+    if let Err(error) = mkfifoat(CWD, &announce, Mode::from_raw_mode(0o600)) {
         let _ = std::fs::remove_dir_all(&dir);
         return Err(error.into());
     }
@@ -104,6 +163,10 @@ fn install_templates(dir: &Path) -> std::io::Result<()> {
     std::fs::write(
         dir.join("bash.login.rc"),
         include_str!("../templates/bash/login.rc"),
+    )?;
+    std::fs::write(
+        dir.join("prompt.rc"),
+        include_str!("../templates/bash/prompt.rc"),
     )?;
     std::fs::create_dir_all(dir.join("fish"))?;
     std::fs::write(
@@ -181,6 +244,59 @@ mod tests {
 
         drop(session);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_ack_file_contains_the_prompt_shape() {
+        use crate::protocol::PromptAck;
+
+        let base = temp_base("ack");
+        std::fs::create_dir_all(&base).unwrap();
+        let session = SessionDir::at(base.clone());
+        let ack = PromptAck {
+            header_rows: 4,
+            fold: false,
+            input_row: true,
+            input_left: "❯ ".to_owned(),
+            input_right: "git ".to_owned(),
+            right_indent: 2,
+            generation: 7,
+        };
+        session.write_ack(&ack).expect("write the ack");
+        assert_eq!(
+            std::fs::read_to_string(base.join("ack")).unwrap(),
+            "4\n0\n1\n❯ \ngit \n2\n7\n"
+        );
+        assert!(!base.join("ack.tmp").exists());
+    }
+
+    #[test]
+    fn an_invalid_ack_leaves_the_previous_ack_file_in_place() {
+        use crate::protocol::PromptAck;
+
+        let base = temp_base("ack-invalid");
+        std::fs::create_dir_all(&base).unwrap();
+        let session = SessionDir::at(base.clone());
+        let valid = PromptAck {
+            header_rows: 2,
+            fold: false,
+            input_row: true,
+            input_left: "❯ ".to_owned(),
+            input_right: String::new(),
+            right_indent: 1,
+            generation: 3,
+        };
+        session.write_ack(&valid).expect("write the valid ack");
+        let invalid = PromptAck {
+            input_left: "line\nbreak".to_owned(),
+            ..valid.clone()
+        };
+        assert!(session.write_ack(&invalid).is_err());
+        assert_eq!(
+            std::fs::read_to_string(base.join("ack")).unwrap(),
+            "2\n0\n1\n❯ \n\n1\n3\n"
+        );
+        assert!(!base.join("ack.tmp").exists());
     }
 
     #[test]

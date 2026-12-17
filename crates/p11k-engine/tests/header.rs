@@ -69,8 +69,11 @@ right = []
         session.send("cd /tmp");
         session.send("echo HEADER-CWD");
         let seen = session.screen_until("HEADER-CWD", 2, Duration::from_secs(5));
+        let header = seen.lines().find(|line| {
+            !line.contains("cd /tmp") && !line.contains('❯') && line.trim().ends_with("/tmp")
+        });
         assert!(
-            seen.lines().any(|line| line.trim() == "/tmp"),
+            header.is_some(),
             "{shell}: the header did not follow cd; screen: {seen:?}"
         );
 
@@ -130,4 +133,271 @@ fn no_config_means_no_header() {
         "the engine did not exit; screen: {:?}",
         session.screen()
     );
+}
+
+#[test]
+fn the_header_draws_multiple_rows_and_the_input_row() {
+    const CONFIG: &str = r#"
+version = 1
+
+[layout]
+left = [[{ text = "HEAD-TOP" }], [{ text = "HEAD-BOTTOM" }]]
+right = [[{ text = "HEAD-RIGHT" }]]
+
+[layout.input]
+left = [[{ text = "INPUT>" }]]
+right = [[{ text = "RPROMPT" }]]
+"#;
+
+    for shell in ["zsh", "bash", "fish", "pwsh"] {
+        let session = Session::start_with_config(shell, CONFIG);
+        let seen = session.screen_until("INPUT>", 1, Duration::from_secs(10));
+        assert!(
+            !seen.contains("\\n"),
+            "{shell}: reserved rows were printed as a literal backslash-n; screen: {seen:?}"
+        );
+        assert!(
+            seen.contains("HEAD-TOP"),
+            "{shell}: missing top row; screen: {seen:?}"
+        );
+        assert!(
+            seen.contains("HEAD-BOTTOM"),
+            "{shell}: missing second row; screen: {seen:?}"
+        );
+        assert!(
+            seen.contains("HEAD-RIGHT"),
+            "{shell}: missing right column; screen: {seen:?}"
+        );
+        assert!(
+            seen.contains("INPUT>"),
+            "{shell}: missing input row; screen: {seen:?}"
+        );
+        if matches!(shell, "zsh" | "fish") {
+            assert!(
+                seen.contains("RPROMPT"),
+                "{shell}: missing right prompt; screen: {seen:?}"
+            );
+        } else {
+            assert!(
+                !seen.contains("RPROMPT"),
+                "{shell}: right prompt should be ignored; screen: {seen:?}"
+            );
+        }
+        let top = seen
+            .lines()
+            .position(|line| line.contains("HEAD-TOP"))
+            .unwrap();
+        let bottom = seen
+            .lines()
+            .position(|line| line.contains("HEAD-BOTTOM"))
+            .unwrap();
+        let input = seen
+            .lines()
+            .position(|line| line.contains("INPUT>"))
+            .unwrap();
+        assert!(
+            top < bottom && bottom < input,
+            "{shell}: rows out of order; screen: {seen:?}"
+        );
+
+        session.send("exit");
+        assert!(
+            session.wait_for_exit(Duration::from_secs(10)),
+            "{shell}: engine did not exit; screen: {:?}",
+            session.screen()
+        );
+    }
+}
+
+#[test]
+fn frame_last_suffix_is_only_a_right_prompt() {
+    const CONFIG: &str = r#"
+version = 1
+
+[layout]
+left = [[{ text = "HEAD" }]]
+right = []
+
+[layout.input]
+left = [[{ text = "IN>" }]]
+right = []
+
+[frame.last]
+prefix = "["
+suffix = "]"
+"#;
+
+    for shell in ["zsh", "bash", "fish", "pwsh"] {
+        let session = Session::start_with_config(shell, CONFIG);
+        let seen = session.screen_until("IN>", 1, Duration::from_secs(10));
+        assert!(
+            seen.contains("[ IN>"),
+            "{shell}: missing input prefix; screen: {seen:?}"
+        );
+        if matches!(shell, "zsh" | "fish") {
+            assert!(
+                seen.contains(']'),
+                "{shell}: missing right-edge frame suffix; screen: {seen:?}"
+            );
+        } else {
+            assert!(
+                !seen.contains(']'),
+                "{shell}: frame.last.suffix must be omitted; screen: {seen:?}"
+            );
+        }
+
+        session.send("exit");
+        assert!(
+            session.wait_for_exit(Duration::from_secs(10)),
+            "{shell}: engine did not exit; screen: {:?}",
+            session.screen()
+        );
+    }
+}
+
+#[test]
+fn a_short_terminal_keeps_the_input_row_visible() {
+    const CONFIG: &str = r#"
+version = 1
+
+[layout]
+left = [[{ text = "ROW-A" }], [{ text = "ROW-B" }], [{ text = "ROW-C" }]]
+right = []
+prompt-add-newline = 2
+show-ruler = true
+"#;
+
+    let session = Session::start_with_config_and_size("zsh", CONFIG, 100, 4);
+    let seen = session.screen_until("ROW-C", 1, Duration::from_secs(10));
+    let history = session.screen_with_history();
+    assert!(
+        !history.contains('─'),
+        "a clipped ruler should never be printed or painted; history: {history:?}"
+    );
+    assert!(
+        seen.contains("ROW-A"),
+        "missing first visible row; screen: {seen:?}"
+    );
+    assert!(
+        seen.contains("ROW-B"),
+        "missing second visible row; screen: {seen:?}"
+    );
+    assert!(
+        seen.contains("ROW-C"),
+        "missing third visible row; screen: {seen:?}"
+    );
+    let input_line = seen
+        .lines()
+        .position(|line| line.contains('❯'))
+        .expect("input row on screen");
+    let last_header = seen
+        .lines()
+        .position(|line| line.contains("ROW-C"))
+        .expect("last header row");
+    assert!(
+        last_header < input_line,
+        "the input row was overwritten or scrolled away; screen: {seen:?}"
+    );
+    assert!(
+        !seen.contains('─'),
+        "the ruler should be clipped before the input row; screen: {seen:?}"
+    );
+
+    session.send("exit");
+    assert!(
+        session.wait_for_exit(Duration::from_secs(10)),
+        "engine did not exit; screen: {:?}",
+        session.screen()
+    );
+}
+
+#[test]
+fn clear_screen_repaints_the_header() {
+    const CONFIG: &str = r#"
+version = 1
+
+[layout]
+left = [[{ text = "HEADERMARK" }]]
+right = []
+"#;
+
+    for shell in ["zsh", "bash"] {
+        let session = Session::start_with_config(shell, CONFIG);
+        session.screen_until("HEADERMARK", 1, Duration::from_secs(10));
+        session.send("echo BEFORE-CLEAR");
+        session.screen_until("BEFORE-CLEAR", 2, Duration::from_secs(5));
+        session.clear_screen();
+        let mut seen = String::new();
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(100));
+            seen = session.screen();
+            if seen.contains("HEADERMARK") && seen.contains('❯') && !seen.contains("BEFORE-CLEAR")
+            {
+                break;
+            }
+        }
+        assert!(
+            !seen.contains("BEFORE-CLEAR"),
+            "{shell}: Ctrl-L did not clear the old screen; screen: {seen:?}"
+        );
+        assert!(
+            seen.contains("HEADERMARK"),
+            "{shell}: the header was not repainted after Ctrl-L; screen: {seen:?}"
+        );
+        assert!(
+            seen.contains('❯'),
+            "{shell}: the prompt was not repainted after Ctrl-L; screen: {seen:?}"
+        );
+
+        session.send("exit");
+        assert!(
+            session.wait_for_exit(Duration::from_secs(10)),
+            "{shell}: engine did not exit; screen: {:?}",
+            session.screen()
+        );
+    }
+}
+
+#[test]
+fn zsh_prompt_subst_does_not_execute_theme_text() {
+    let marker = std::env::temp_dir().join(format!("p11k-prompt-subst-{}", std::process::id()));
+    let _ = std::fs::remove_file(&marker);
+    let config = format!(
+        r#"
+version = 1
+
+[layout]
+left = [[{{ text = "HEADER" }}]]
+right = []
+
+[layout.input]
+left = [[{{ text = "$(touch {})" }}]]
+"#,
+        marker.display()
+    );
+    let session = Session::spawn(
+        Some("zsh"),
+        Some("setopt prompt_subst\n"),
+        None,
+        false,
+        &[(".config/p11k/config.toml", &config)],
+        None,
+    );
+    let seen = session.screen_until("$(touch", 1, Duration::from_secs(10));
+    assert!(
+        seen.contains("$(touch"),
+        "the prompt text was not printed literally; screen: {seen:?}"
+    );
+    assert!(
+        !marker.exists(),
+        "prompt_subst executed theme text; marker exists"
+    );
+
+    session.send("exit");
+    assert!(
+        session.wait_for_exit(Duration::from_secs(10)),
+        "engine did not exit; screen: {:?}",
+        session.screen()
+    );
+    let _ = std::fs::remove_file(&marker);
 }

@@ -1,55 +1,73 @@
-//! Painting one rendered row above the cursor.
+//! Painting rendered header rows above the input line.
 
 use std::io::Write;
 
-use unicode_width::UnicodeWidthChar;
+use super::ansi;
+use super::row::StyledRow;
 
-/// Paint one row above the cursor, then restore the cursor to the prompt.
-pub fn paint(stdout: &mut impl Write, text: &str, cols: u16) -> std::io::Result<()> {
-    let text = sanitize(text);
-    let text = truncate(&text, cols.saturating_sub(1) as usize);
-    write!(stdout, "\x1b7\x1b[1A\x1b[2K{text}\x1b8")
-}
-
-fn sanitize(text: &str) -> String {
-    text.chars()
-        .map(|character| {
-            if character.is_control() {
-                '?'
-            } else {
-                character
-            }
-        })
-        .collect()
-}
-
-fn truncate(text: &str, max: usize) -> String {
-    let mut out = String::new();
-    let mut width = 0;
-    for ch in text.chars() {
-        let cell = UnicodeWidthChar::width(ch).unwrap_or(0);
-        if width + cell > max {
-            break;
-        }
-        out.push(ch);
-        width += cell;
+/// Paint the header above the cursor and restore the cursor to the input line.
+///
+/// The shell has printed one blank row per reserved header line followed by the prompt-ready
+/// signal. The cursor is on the input row, so moving up `rows.len()` lines lands on the first
+/// header row. Every row ends with `\r\n`; `\r` cancels a pending wrap when a row fills the
+/// terminal width, so the next row starts on the next physical line.
+pub(crate) fn paint_header(stdout: &mut impl Write, rows: &[StyledRow]) -> std::io::Result<()> {
+    if rows.is_empty() {
+        return Ok(());
     }
-    out
+    write!(stdout, "\x1b7\x1b[{}A", rows.len())?;
+    for row in rows {
+        write!(stdout, "\r\x1b[2K")?;
+        ansi::write_spans(stdout, &row.spans)?;
+        write!(stdout, "\r\n")?;
+    }
+    write!(stdout, "\x1b8")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Color;
+    use crate::config::raw::{BgColor, NoneColor};
+    use crate::render::item::StyledSpan;
+    use crate::render::presentation::ResolvedStyle;
 
-    #[test]
-    fn truncates_to_the_terminal_width() {
-        assert_eq!(truncate("abcdef", 3), "abc");
-        assert_eq!(truncate("a界b", 3), "a界");
-        assert_eq!(truncate("abc", 0), "");
+    fn span(text: &str, fg: Color) -> StyledSpan {
+        StyledSpan {
+            text: text.to_owned(),
+            style: ResolvedStyle {
+                fg,
+                bg: BgColor::None(NoneColor::None),
+                bold: false,
+            },
+        }
     }
 
     #[test]
-    fn replaces_all_control_characters() {
-        assert_eq!(sanitize("a\nb\r\tc\x07d\x1b"), "a?b??c?d?");
+    fn paints_rows_from_top_to_bottom_and_restores_the_cursor() {
+        let rows = vec![
+            StyledRow {
+                spans: vec![span("first", Color::Ansi(1))],
+            },
+            StyledRow::default(),
+            StyledRow {
+                spans: vec![span("last", Color::Ansi(2))],
+            },
+        ];
+        let mut out = Vec::new();
+        paint_header(&mut out, &rows).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.starts_with("\x1b7\x1b[3A"));
+        assert!(text.contains("\r\x1b[2K\x1b[38;5;1mfirst\x1b[0m\r\n"));
+        assert!(text.contains("\r\x1b[2K\r\n"));
+        assert!(text.contains("\r\x1b[2K\x1b[38;5;2mlast\x1b[0m\r\n"));
+        assert!(text.ends_with("\x1b8"));
+    }
+
+    #[test]
+    fn an_empty_header_writes_nothing() {
+        let mut out = Vec::new();
+        paint_header(&mut out, &[]).unwrap();
+        assert!(out.is_empty());
     }
 }

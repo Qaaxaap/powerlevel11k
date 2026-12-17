@@ -1,9 +1,15 @@
 //! Rendering the prompt: header rows and input-line pieces.
 
+mod ansi;
+mod geometry;
+mod header;
+mod item;
 mod paint;
 mod presentation;
+mod prompt;
+mod row;
 mod template;
-mod text;
+mod width;
 
-pub use paint::paint;
-pub(crate) use text::text_line;
+pub(crate) use header::{RenderedPrompt, render_prompt};
+pub(crate) use paint::paint_header;

@@ -8,4 +8,5 @@ extend-exclude = ["crates/p11k-engine/po", "docs/images"]
 
 [default]
 # Nerd Font glyphs are written as Unicode escapes; their hex digits read as words.
-extend-ignore-re = ['\\u\{[0-9a-fA-F]+\}']
+# `WRONLY` is rustix's constant name, not a misspelling of WRONGLY.
+extend-ignore-re = ['\\u\{[0-9a-fA-F]+\}', '\bWRONLY\b']

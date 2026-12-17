@@ -13,6 +13,30 @@ use portable_pty::CommandBuilder;
 use crate::i18n;
 use crate::session::SessionDir;
 
+/// Environment inherited from an outer p11k session. A nested engine removes these before
+/// setting its own session values.
+pub(crate) const SESSION_VARS: &[&str] = &[
+    "P11K_ACK",
+    "P11K_ANNOUNCE",
+    "P11K_ENGINE",
+    "P11K_ENGINE_PID",
+    "P11K_ENGINE_SESSION",
+    "P11K_ENGINE_TOKEN",
+    "P11K_FISH_INIT",
+    "P11K_INSTANT",
+    "P11K_LOG_FILE",
+    "P11K_LOGIN",
+    "P11K_PREFIX_ERR",
+    "P11K_PREFIX_OK",
+    "P11K_PWSH_INIT",
+    "P11K_RC",
+    "P11K_SHELL",
+    "P11K_TRANSIENT_PROMPT",
+    "P11K_USER_PROFILE",
+    "P11K_USER_ZSHRC",
+    "P11K_ZDOTDIR",
+];
+
 /// The shells p11k supports.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 pub enum Shell {
@@ -139,72 +163,117 @@ pub fn command(
     session: &SessionDir,
 ) -> anyhow::Result<CommandBuilder> {
     let dir = session.path();
-    let cmd = match selection {
-        Selection::Supported { shell, program } => {
-            let mut cmd = CommandBuilder::new(program);
-            match shell {
-                // zsh reads $ZDOTDIR/.zshrc; the template is that file.
-                Shell::Zsh => {
-                    let user_zdotdir = std::env::var_os("ZDOTDIR")
-                        .filter(|value| !value.is_empty())
-                        .map(PathBuf::from)
-                        .or_else(dirs::home_dir);
-                    if let Some(path) = user_zdotdir {
-                        cmd.env("P11K_ZDOTDIR", path);
-                    }
-                    cmd.env("ZDOTDIR", dir);
-                    if login {
-                        cmd.arg("-l");
-                    }
+    let zsh_zdotdir = match selection {
+        Selection::Supported {
+            shell: Shell::Zsh, ..
+        } => zsh_user_zdotdir(),
+        _ => None,
+    };
+    let mut cmd = match selection {
+        Selection::Supported { program, .. } | Selection::Unsupported { program, .. } => {
+            CommandBuilder::new(program)
+        }
+    };
+    // A p11k nested inside another p11k inherits the outer session's protocol variables and, on
+    // zsh, its run directory as ZDOTDIR. The inner session owns new values and must not let the
+    // outer template path or announce/ack paths leak in, even when it falls back to a shell
+    // without templates.
+    for name in SESSION_VARS {
+        cmd.env_remove(name);
+    }
+    if let Selection::Supported { shell, .. } = selection {
+        match shell {
+            // zsh reads $ZDOTDIR/.zshrc; the template is that file.
+            Shell::Zsh => {
+                if let Some(path) = zsh_zdotdir {
+                    cmd.env("P11K_ZDOTDIR", path);
                 }
-                // Only an interactive bash reads --rcfile.
-                Shell::Bash => {
-                    if login {
-                        cmd.arg("-l");
-                        // A login bash does not read --rcfile. The user's .bash_profile sources
-                        // this file through P11K_RC.
-                        cmd.env("P11K_RC", dir.join("bash.login.rc"));
-                    } else {
-                        cmd.arg("--rcfile");
-                        cmd.arg(dir.join("bash.rc"));
-                    }
-                }
-                // fish runs --init-command after the user's config, so the prompt wins without
-                // redirecting XDG_CONFIG_HOME for the whole session.
-                Shell::Fish => {
-                    if login {
-                        cmd.arg("-l");
-                    }
-                    cmd.env("P11K_FISH_INIT", dir.join("fish").join("p11k.fish"));
-                    cmd.arg("--init-command");
-                    cmd.arg("source \"$P11K_FISH_INIT\"");
-                }
-                // pwsh has no rcfile: -NoProfile drops the default profile and -Command runs the
-                // template before the interactive session starts.
-                Shell::Pwsh => {
-                    if login {
-                        // -Login has to be the first argument. It runs /etc/profile and
-                        // ~/.profile; a login pwsh also loads its PowerShell profile, so the
-                        // template must not source it again.
-                        cmd.arg("-Login");
-                        cmd.env("P11K_LOGIN", "1");
-                    } else {
-                        cmd.arg("-NoProfile");
-                    }
-                    cmd.arg("-NoLogo");
-                    cmd.arg("-NoExit");
-                    cmd.env("P11K_PWSH_INIT", dir.join("pwsh.ps1"));
-                    cmd.arg("-Command");
-                    cmd.arg(". $env:P11K_PWSH_INIT");
+                cmd.env("ZDOTDIR", dir);
+                if login {
+                    cmd.arg("-l");
                 }
             }
-            cmd.env("P11K_SHELL", shell.name());
-            cmd
+            // Only an interactive bash reads --rcfile.
+            Shell::Bash => {
+                if login {
+                    cmd.arg("-l");
+                    // A login bash does not read --rcfile. The user's .bash_profile sources
+                    // this file through P11K_RC.
+                    cmd.env("P11K_RC", dir.join("bash.login.rc"));
+                } else {
+                    cmd.arg("--rcfile");
+                    cmd.arg(dir.join("bash.rc"));
+                }
+            }
+            // fish runs --init-command after the user's config, so the prompt wins without
+            // redirecting XDG_CONFIG_HOME for the whole session.
+            Shell::Fish => {
+                if login {
+                    cmd.arg("-l");
+                }
+                cmd.env("P11K_FISH_INIT", dir.join("fish").join("p11k.fish"));
+                cmd.arg("--init-command");
+                cmd.arg("source \"$P11K_FISH_INIT\"");
+            }
+            // pwsh has no rcfile: -NoProfile drops the default profile and -Command runs the
+            // template before the interactive session starts.
+            Shell::Pwsh => {
+                if login {
+                    // -Login has to be the first argument. It runs /etc/profile and
+                    // ~/.profile; a login pwsh also loads its PowerShell profile, so the
+                    // template must not source it again.
+                    cmd.arg("-Login");
+                    cmd.env("P11K_LOGIN", "1");
+                } else {
+                    cmd.arg("-NoProfile");
+                }
+                cmd.arg("-NoLogo");
+                cmd.arg("-NoExit");
+                cmd.env("P11K_PWSH_INIT", dir.join("pwsh.ps1"));
+                cmd.arg("-Command");
+                cmd.arg(". $env:P11K_PWSH_INIT");
+            }
         }
-        Selection::Unsupported { program, .. } => CommandBuilder::new(program),
-    };
+        cmd.env("P11K_ACK", session.ack_path());
+        cmd.env("P11K_ANNOUNCE", session.announce_path());
+        cmd.env("P11K_ENGINE_SESSION", session.path());
+        cmd.env("P11K_SHELL", shell.name());
+    }
 
     finish_command(cmd, log_path)
+}
+
+/// The user's ZDOTDIR for the inner zsh.
+///
+/// An outer p11k session exports its run directory as ZDOTDIR. A nested p11k must not treat that
+/// directory as the user's config directory: the inner zsh would source the outer p11k template
+/// instead of the new one, and the two prompt protocols would not understand each other.
+fn zsh_user_zdotdir() -> Option<PathBuf> {
+    let nonempty = |name: &str| {
+        std::env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    zsh_user_zdotdir_from(
+        nonempty("P11K_ENGINE_SESSION"),
+        nonempty("ZDOTDIR"),
+        nonempty("P11K_ZDOTDIR"),
+        dirs::home_dir(),
+    )
+}
+
+fn zsh_user_zdotdir_from(
+    outer_session: Option<PathBuf>,
+    inherited: Option<PathBuf>,
+    p11k_zdotdir: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(path) = inherited
+        && outer_session.as_ref() != Some(&path)
+    {
+        return Some(path);
+    }
+    p11k_zdotdir.or(home)
 }
 
 /// Start the selected shell without the templates. Used when the state directory cannot hold
@@ -214,24 +283,27 @@ pub fn command_without_templates(
     log_path: Option<&Path>,
     login: bool,
 ) -> anyhow::Result<CommandBuilder> {
-    let cmd = match selection {
-        Selection::Supported { shell, program } => {
-            let mut cmd = CommandBuilder::new(program);
-            if login {
-                match shell {
-                    Shell::Zsh | Shell::Bash | Shell::Fish => {
-                        cmd.arg("-l");
-                    }
-                    Shell::Pwsh => {
-                        cmd.arg("-Login");
-                    }
+    let mut cmd = match selection {
+        Selection::Supported { program, .. } | Selection::Unsupported { program, .. } => {
+            CommandBuilder::new(program)
+        }
+    };
+    for name in SESSION_VARS {
+        cmd.env_remove(name);
+    }
+    if let Selection::Supported { shell, .. } = selection {
+        if login {
+            match shell {
+                Shell::Zsh | Shell::Bash | Shell::Fish => {
+                    cmd.arg("-l");
+                }
+                Shell::Pwsh => {
+                    cmd.arg("-Login");
                 }
             }
-            cmd.env("P11K_SHELL", shell.name());
-            cmd
         }
-        Selection::Unsupported { program, .. } => CommandBuilder::new(program),
-    };
+        cmd.env("P11K_SHELL", shell.name());
+    }
     finish_command(cmd, log_path)
 }
 
@@ -277,6 +349,8 @@ mod tests {
         let fish = command(&supported(Shell::Fish), None, false, &dir).unwrap();
         let fish_init = base.join("fish").join("p11k.fish");
         assert_eq!(fish.get_env("P11K_FISH_INIT"), Some(fish_init.as_os_str()));
+        assert_eq!(fish.get_env("P11K_ENGINE_SESSION"), Some(base.as_os_str()));
+        assert_eq!(fish.get_env("P11K_ACK"), Some(base.join("ack").as_os_str()));
         assert!(
             fish.get_argv()
                 .iter()
@@ -303,5 +377,68 @@ mod tests {
                 .iter()
                 .any(|arg| arg.to_string_lossy().contains("'quote"))
         );
+    }
+
+    #[test]
+    fn an_outer_p11k_session_dir_is_not_a_user_zdotdir() {
+        let run = PathBuf::from("/tmp/p11k/run-123");
+        let home = PathBuf::from("/home/user");
+        let user_zdotdir = PathBuf::from("/home/user/.config/zsh");
+
+        assert_eq!(
+            zsh_user_zdotdir_from(
+                Some(run.clone()),
+                Some(run.clone()),
+                None,
+                Some(home.clone())
+            ),
+            Some(home.clone())
+        );
+        assert_eq!(
+            zsh_user_zdotdir_from(
+                Some(run),
+                Some(user_zdotdir.clone()),
+                None,
+                Some(home.clone())
+            ),
+            Some(user_zdotdir)
+        );
+        assert_eq!(
+            zsh_user_zdotdir_from(None, Some(home.clone()), None, None),
+            Some(home)
+        );
+    }
+
+    #[test]
+    fn zsh_keeps_its_user_zdotdir_and_session_paths() {
+        let base = std::env::temp_dir().join(format!("p11k-zsh-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = SessionDir::at(base.clone());
+        let zsh = command(&supported(Shell::Zsh), None, false, &dir).unwrap();
+        assert_eq!(zsh.get_env("ZDOTDIR"), Some(base.as_os_str()));
+        assert_eq!(
+            zsh.get_env("P11K_ZDOTDIR").map(PathBuf::from),
+            zsh_user_zdotdir()
+        );
+        assert_eq!(zsh.get_env("P11K_ENGINE_SESSION"), Some(base.as_os_str()));
+        assert_eq!(zsh.get_env("P11K_ACK"), Some(base.join("ack").as_os_str()));
+        assert_eq!(zsh.get_env("P11K_LOGIN"), None);
+    }
+
+    #[test]
+    fn session_variables_cover_template_and_login_environment() {
+        for name in [
+            "P11K_ACK",
+            "P11K_ANNOUNCE",
+            "P11K_ENGINE_SESSION",
+            "P11K_FISH_INIT",
+            "P11K_LOGIN",
+            "P11K_PWSH_INIT",
+            "P11K_RC",
+            "P11K_ZDOTDIR",
+        ] {
+            assert!(SESSION_VARS.contains(&name), "{name}");
+        }
     }
 }

@@ -34,7 +34,6 @@ pub(crate) struct ResolvedParts {
     pub right: Option<ResolvedPart>,
 }
 
-#[allow(dead_code)] // The styled renderer consumes the style and icon fields.
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedPresentation {
     pub content: Option<Template>,

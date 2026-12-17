@@ -1,0 +1,62 @@
+# p11k prompt handshake for bash. Sourced after the user rc.
+_p11k_gen=0
+_p11k_rows=0
+_p11k_input=0
+_p11k_left=$'❯ '
+_p11k_indent=1
+
+# The engine's prompt string contains user text. `promptvars` would expand a dollar sign or run
+# a command substitution in it, so only `\[..\]` and `\\` remain meaningful.
+shopt -u promptvars
+
+_p11k_prompt() {
+  unset P11K_ENGINE
+  _p11k_gen=$((_p11k_gen + 1))
+  rm -f "$P11K_ACK"
+  printf 'h\t%s\n' "$_p11k_gen" >> "$P11K_ANNOUNCE"
+  _p11k_rows=0
+  _p11k_input=0
+  _p11k_left=$'❯ '
+  _p11k_indent=1
+  local _wait=0
+  local _acked=0
+  local _left=$'❯ '
+  while (( _wait < 400 )); do
+    if [[ -f "$P11K_ACK" ]]; then
+      local -a _ack
+      mapfile -t _ack < "$P11K_ACK"
+      if [[ "${_ack[6]:-}" == "$_p11k_gen" ]]; then
+        rm -f "$P11K_ACK"
+        _acked=1
+        _p11k_rows=${_ack[0]:-0}
+        _p11k_input=${_ack[2]:-0}
+        _p11k_left=${_ack[3]:-}
+        _p11k_indent=${_ack[5]:-1}
+        if [[ "$_p11k_input" == 1 ]]; then
+          _left=$_p11k_left
+        fi
+        break
+      fi
+    fi
+    sleep 0.005
+    _wait=$((_wait + 1))
+  done
+  local _lead=''
+  local _i
+  for (( _i = 0; _i < _p11k_rows; _i++ )); do
+    _lead+=$'\n'
+  done
+  PS1=$'\r'"$_lead"
+  if [[ $_acked == 1 ]]; then
+    PS1+='\['
+    PS1+=$'\e]1337;p11k;p;'"$_p11k_gen"$'\a'
+    PS1+='\]'
+  fi
+  PS1+="$_left"
+}
+
+if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == "declare -a"* ]]; then
+  PROMPT_COMMAND+=(_p11k_prompt)
+else
+  PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND; }_p11k_prompt"
+fi

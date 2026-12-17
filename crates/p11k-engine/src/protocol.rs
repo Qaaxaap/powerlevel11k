@@ -1,49 +1,218 @@
 //! The prompt-ready signal shared with the shell.
 
-/// `ESC ] 1337 ; p11k ; p BEL`. The terminal ignores the unknown OSC; the engine uses it.
-pub const PROMPT_SIGNAL: &[u8] = b"\x1b]1337;p11k;p\x07";
+/// `ESC ] 1337 ; p11k ; p ; <generation> BEL`. The terminal ignores the unknown OSC; the engine
+/// uses it to match a header to the prompt that requested it.
+const PROMPT_SIGNAL_PREFIX: &[u8] = b"\x1b]1337;p11k;p;";
+const PROMPT_SIGNAL_END: u8 = 0x07;
+const MAX_GENERATION_DIGITS: usize = 20;
 
-/// Streams pty output while removing [`PROMPT_SIGNAL`] and counting its occurrences.
+/// The prompt shape returned to the shell after a render.
+///
+/// The wire format is one value per line: header rows, fold flag, whether `layout.input` exists,
+/// input-row left, input-row right, right indent and generation. The fold flag is reserved for
+/// transient prompts and is currently always false. Input strings must not contain a line break.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PromptAck {
+    pub(crate) header_rows: usize,
+    pub(crate) fold: bool,
+    pub(crate) input_row: bool,
+    pub(crate) input_left: String,
+    pub(crate) input_right: String,
+    pub(crate) right_indent: u32,
+    pub(crate) generation: u64,
+}
+
+impl PromptAck {
+    pub(crate) fn encode(&self) -> Result<String, String> {
+        for (name, value) in [
+            ("input-left", &self.input_left),
+            ("input-right", &self.input_right),
+        ] {
+            if value.contains(['\n', '\r']) {
+                return Err(format!("the prompt {name} contains a line break"));
+            }
+        }
+        Ok(format!(
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+            self.header_rows,
+            u8::from(self.fold),
+            u8::from(self.input_row),
+            self.input_left,
+            self.input_right,
+            self.right_indent,
+            self.generation
+        ))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn decode(text: &str) -> Result<Self, String> {
+        let mut lines = text.lines();
+        let header_rows = lines
+            .next()
+            .ok_or_else(|| "prompt ack is empty".to_owned())?
+            .parse()
+            .map_err(|_| "prompt ack has an invalid header row count".to_owned())?;
+        let fold = match lines.next() {
+            Some("0") => false,
+            Some("1") => true,
+            _ => return Err("prompt ack has an invalid fold flag".to_owned()),
+        };
+        let input_row = match lines.next() {
+            Some("0") => false,
+            Some("1") => true,
+            _ => return Err("prompt ack has an invalid input-row flag".to_owned()),
+        };
+        let input_left = lines
+            .next()
+            .ok_or_else(|| "prompt ack has no input-left value".to_owned())?
+            .to_owned();
+        let input_right = lines
+            .next()
+            .ok_or_else(|| "prompt ack has no input-right value".to_owned())?
+            .to_owned();
+        let right_indent = lines
+            .next()
+            .ok_or_else(|| "prompt ack has no right-indent value".to_owned())?
+            .parse()
+            .map_err(|_| "prompt ack has an invalid right indent".to_owned())?;
+        let generation = lines
+            .next()
+            .ok_or_else(|| "prompt ack has no generation value".to_owned())?
+            .parse()
+            .map_err(|_| "prompt ack has an invalid generation".to_owned())?;
+        if lines.next().is_some() {
+            return Err("prompt ack has extra lines".to_owned());
+        }
+        Ok(Self {
+            header_rows,
+            fold,
+            input_row,
+            input_left,
+            input_right,
+            right_indent,
+            generation,
+        })
+    }
+}
+
+/// Counts complete prompt announcement lines from the shell.
+///
+/// The initial protocol only needs one message: `h\t<generation>`, which asks the engine to
+/// render the prompt shape and write an ack for that generation. Unknown lines are ignored.
+pub(crate) struct PromptRequests {
+    pending: Vec<u8>,
+    requests: Vec<u64>,
+}
+
+impl PromptRequests {
+    pub(crate) fn new() -> Self {
+        Self {
+            pending: Vec::new(),
+            requests: Vec::new(),
+        }
+    }
+
+    pub(crate) fn push(&mut self, input: &[u8]) {
+        for &byte in input {
+            if byte == b'\n' {
+                if let Some(rest) = self.pending.strip_prefix(b"h\t")
+                    && let Some(generation) = std::str::from_utf8(rest)
+                        .ok()
+                        .and_then(|text| text.parse().ok())
+                {
+                    self.requests.push(generation);
+                }
+                self.pending.clear();
+            } else if byte != b'\r' && self.pending.len() < 32 {
+                self.pending.push(byte);
+            }
+        }
+    }
+
+    pub(crate) fn take_requests(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.requests)
+    }
+}
+
+impl Default for PromptRequests {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Streams pty output while removing prompt-ready signals and reporting their generations.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PromptPiece {
+    Bytes(Vec<u8>),
+    Signal(u64),
+}
+
 pub struct PromptSignal {
     pending: Vec<u8>,
-    signals: usize,
 }
 
 impl PromptSignal {
     pub fn new() -> Self {
         Self {
             pending: Vec::new(),
-            signals: 0,
         }
     }
 
-    /// Returns the bytes that should reach the terminal. A signal split across reads is held
-    /// until it is complete.
-    pub fn push(&mut self, input: &[u8]) -> Vec<u8> {
+    /// Split one pty read into forwarded bytes and prompt-ready signals, preserving their order.
+    /// A signal split across reads is held until it is complete.
+    pub(crate) fn push(&mut self, input: &[u8]) -> Vec<PromptPiece> {
+        let mut pieces = Vec::new();
         let mut out = Vec::with_capacity(input.len());
         for &byte in input {
-            if byte == PROMPT_SIGNAL[self.pending.len()] {
+            if self.pending.is_empty() {
+                if byte == PROMPT_SIGNAL_PREFIX[0] {
+                    self.pending.push(byte);
+                } else {
+                    out.push(byte);
+                }
+                continue;
+            }
+            let valid = if self.pending.len() < PROMPT_SIGNAL_PREFIX.len() {
+                PROMPT_SIGNAL_PREFIX[self.pending.len()] == byte
+            } else if self.pending.len() == PROMPT_SIGNAL_PREFIX.len() {
+                byte.is_ascii_digit()
+            } else {
+                byte.is_ascii_digit() || byte == PROMPT_SIGNAL_END
+            };
+            if valid {
                 self.pending.push(byte);
-                if self.pending.len() == PROMPT_SIGNAL.len() {
+                if byte == PROMPT_SIGNAL_END {
+                    let digits = &self.pending[PROMPT_SIGNAL_PREFIX.len()..self.pending.len() - 1];
+                    if let Ok(text) = std::str::from_utf8(digits)
+                        && let Ok(generation) = text.parse::<u64>()
+                    {
+                        if !out.is_empty() {
+                            pieces.push(PromptPiece::Bytes(std::mem::take(&mut out)));
+                        }
+                        pieces.push(PromptPiece::Signal(generation));
+                        self.pending.clear();
+                        continue;
+                    }
+                    out.extend_from_slice(&self.pending);
                     self.pending.clear();
-                    self.signals += 1;
+                } else if self.pending.len() > PROMPT_SIGNAL_PREFIX.len() + MAX_GENERATION_DIGITS {
+                    out.extend_from_slice(&self.pending);
+                    self.pending.clear();
                 }
             } else {
                 out.extend_from_slice(&self.pending);
                 self.pending.clear();
-                if byte == PROMPT_SIGNAL[0] {
+                if byte == PROMPT_SIGNAL_PREFIX[0] {
                     self.pending.push(byte);
                 } else {
                     out.push(byte);
                 }
             }
         }
-        out
-    }
-
-    /// Number of complete signals seen since the last call.
-    pub fn take_signals(&mut self) -> usize {
-        std::mem::take(&mut self.signals)
+        if !out.is_empty() {
+            pieces.push(PromptPiece::Bytes(out));
+        }
+        pieces
     }
 }
 
@@ -57,27 +226,126 @@ impl Default for PromptSignal {
 mod tests {
     use super::*;
 
+    fn signal(generation: u64) -> Vec<u8> {
+        format!("\x1b]1337;p11k;p;{generation}\x07").into_bytes()
+    }
+
     #[test]
     fn forwards_bytes_around_the_signal() {
         let mut scanner = PromptSignal::new();
-        let out = scanner.push(b"a\x1b]1337;p11k;p\x07b");
-        assert_eq!(out, b"ab");
-        assert_eq!(scanner.take_signals(), 1);
+        let mut input = b"a".to_vec();
+        input.extend(signal(7));
+        input.push(b'b');
+        assert_eq!(
+            scanner.push(&input),
+            vec![
+                PromptPiece::Bytes(b"a".to_vec()),
+                PromptPiece::Signal(7),
+                PromptPiece::Bytes(b"b".to_vec()),
+            ]
+        );
     }
 
     #[test]
     fn handles_a_split_signal() {
         let mut scanner = PromptSignal::new();
         assert!(scanner.push(b"\x1b]13").is_empty());
-        assert_eq!(scanner.push(b"37;p11k;p\x07b"), b"b");
-        assert_eq!(scanner.take_signals(), 1);
+        let mut rest = b"37;p11k;p;7\x07".to_vec();
+        rest.push(b'b');
+        assert_eq!(
+            scanner.push(&rest),
+            vec![PromptPiece::Signal(7), PromptPiece::Bytes(b"b".to_vec())]
+        );
     }
 
     #[test]
     fn counts_repeated_signals() {
         let mut scanner = PromptSignal::new();
-        let out = scanner.push(b"\x1b]1337;p11k;p\x07x\x1b]1337;p11k;p\x07");
-        assert_eq!(out, b"x");
-        assert_eq!(scanner.take_signals(), 2);
+        let mut input = signal(2);
+        input.push(b'x');
+        input.extend(signal(3));
+        assert_eq!(
+            scanner.push(&input),
+            vec![
+                PromptPiece::Signal(2),
+                PromptPiece::Bytes(b"x".to_vec()),
+                PromptPiece::Signal(3),
+            ]
+        );
+    }
+
+    #[test]
+    fn forwards_a_malformed_candidate() {
+        let mut scanner = PromptSignal::new();
+        assert_eq!(
+            scanner.push(b"\x1b]1337;p11k;p;x\x07"),
+            vec![PromptPiece::Bytes(b"\x1b]1337;p11k;p;x\x07".to_vec())]
+        );
+    }
+
+    #[test]
+    fn prompt_ack_round_trips() {
+        let ack = PromptAck {
+            header_rows: 3,
+            fold: false,
+            input_row: true,
+            input_left: "❯ ".to_owned(),
+            input_right: "git ".to_owned(),
+            right_indent: 1,
+            generation: 42,
+        };
+        let encoded = ack.encode().expect("ack encodes");
+        assert_eq!(encoded, "3\n0\n1\n❯ \ngit \n1\n42\n");
+        assert_eq!(PromptAck::decode(&encoded).expect("ack decodes"), ack);
+    }
+
+    #[test]
+    fn prompt_ack_rejects_line_breaks_and_bad_fields() {
+        let ack = PromptAck {
+            header_rows: 1,
+            fold: false,
+            input_row: true,
+            input_left: "a\nb".to_owned(),
+            input_right: String::new(),
+            right_indent: 0,
+            generation: 1,
+        };
+        assert!(ack.encode().is_err());
+        assert!(PromptAck::decode("1\n0\n1\n\n\n0\n").is_err());
+        assert!(PromptAck::decode("1\n2\n1\n\n\n0\n1\n").is_err());
+        assert!(PromptAck::decode("1\n0\n1\n\n\n0\n1\nextra\n").is_err());
+        assert!(PromptAck::decode("1\n0\n1\n\n\n0\nx\n").is_err());
+    }
+
+    #[test]
+    fn prompt_ack_round_trips_empty_input_strings() {
+        let ack = PromptAck {
+            header_rows: 2,
+            fold: false,
+            input_row: false,
+            input_left: String::new(),
+            input_right: String::new(),
+            right_indent: 0,
+            generation: 5,
+        };
+        let encoded = ack.encode().expect("ack encodes");
+        assert_eq!(encoded, "2\n0\n0\n\n\n0\n5\n");
+        assert_eq!(PromptAck::decode(&encoded).expect("ack decodes"), ack);
+    }
+
+    #[test]
+    fn prompt_requests_are_line_delimited_and_unknown_lines_are_ignored() {
+        let mut requests = PromptRequests::new();
+        requests.push(b"h\t7\nno");
+        assert_eq!(requests.take_requests(), vec![7]);
+        requests.push(b"ise\n");
+        assert!(requests.take_requests().is_empty());
+        requests.push(b"h\r\nh\t8\n");
+        assert_eq!(requests.take_requests(), vec![8]);
+        requests.push(b"h\t9");
+        assert!(requests.take_requests().is_empty());
+        requests.push(b"\n");
+        assert_eq!(requests.take_requests(), vec![9]);
+        assert!(requests.take_requests().is_empty());
     }
 }

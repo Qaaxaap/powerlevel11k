@@ -87,6 +87,23 @@ impl Session {
         )
     }
 
+    pub(crate) fn start_with_config_and_size(
+        shell: &str,
+        config: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Self {
+        Self::spawn_with_size(
+            Some(shell),
+            None,
+            None,
+            false,
+            &[(".config/p11k/config.toml", config)],
+            None,
+            Some((cols, rows)),
+        )
+    }
+
     /// Start without `--shell` and with a caller-supplied environment assignment.
     pub(crate) fn start_with_env(env: &str) -> Self {
         Self::spawn(None, None, Some(env), false, &[], None)
@@ -121,6 +138,18 @@ impl Session {
         login: bool,
         home_files: &[(&str, &str)],
         term: Option<&str>,
+    ) -> Self {
+        Self::spawn_with_size(shell, rc, env_override, login, home_files, term, None)
+    }
+
+    fn spawn_with_size(
+        shell: Option<&str>,
+        rc: Option<&str>,
+        env_override: Option<&str>,
+        login: bool,
+        home_files: &[(&str, &str)],
+        term: Option<&str>,
+        size: Option<(u16, u16)>,
     ) -> Self {
         assert_on_path("tmux");
         let socket = socket_name();
@@ -179,6 +208,9 @@ impl Session {
             shell_arg,
             login_arg
         );
+        let (cols, rows) = size.unwrap_or((80, 24));
+        let cols = cols.to_string();
+        let rows = rows.to_string();
         let out = tmux(
             &socket,
             &[
@@ -187,9 +219,9 @@ impl Session {
                 "-s",
                 SESSION,
                 "-x",
-                "80",
+                &cols,
                 "-y",
-                "24",
+                &rows,
                 "-e",
                 "TERM=screen",
                 &command,
@@ -209,8 +241,20 @@ impl Session {
         tmux(&self.socket, &["send-keys", "-t", SESSION, "Enter"]);
     }
 
+    pub(crate) fn clear_screen(&self) {
+        tmux(&self.socket, &["send-keys", "-t", SESSION, "C-l"]);
+    }
+
     pub(crate) fn screen(&self) -> String {
         screen(&self.socket)
+    }
+
+    pub(crate) fn screen_with_history(&self) -> String {
+        let out = tmux(
+            &self.socket,
+            &["capture-pane", "-p", "-S", "-", "-t", SESSION],
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
     pub(crate) fn screen_until(&self, needle: &str, count: usize, timeout: Duration) -> String {
