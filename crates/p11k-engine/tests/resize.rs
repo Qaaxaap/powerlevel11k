@@ -307,6 +307,50 @@ fn resize_repaints_the_header_and_keeps_the_typed_buffer() {
     }
 }
 
+/// A tmux pane with `TERM=xterm-kitty` is still a reflowing terminal: tmux consumes the OSC 133
+/// markers and reflows the prompt itself. The common repaint path must remove the reflowed rows
+/// and leave one header; it must not depend on the terminal name.
+#[test]
+fn a_reflowing_terminal_inside_tmux_keeps_one_header() {
+    let session = Session::start_with_term_with_config("fish", "xterm-kitty", CONFIG);
+    let seen = session.wait_until(Duration::from_secs(10), |screen| {
+        header_width(screen).is_some() && screen.contains("IN>")
+    });
+    let initial = header_width(&seen)
+        .unwrap_or_else(|| panic!("the initial header did not render; screen: {seen:?}"));
+    let side_margin = 80 - initial;
+
+    session.send_text("echo typed-buffer");
+    let seen = session.wait_until(Duration::from_secs(5), |screen| {
+        screen.contains("echo typed-buffer")
+    });
+    assert!(
+        seen.contains("echo typed-buffer"),
+        "the buffer did not appear; screen: {seen:?}"
+    );
+
+    session.resize(60, 24);
+    let seen = session.wait_until(Duration::from_secs(10), |screen| {
+        header_width(screen) == Some(60 - side_margin)
+            && single_header(screen)
+            && screen.contains("echo typed-buffer")
+    });
+    assert_eq!(
+        header_width(&seen),
+        Some(60 - side_margin),
+        "the narrow header was not repainted; screen: {seen:?}"
+    );
+    assert_single_header("fish", "tmux with xterm-kitty", &seen);
+
+    session.cancel_line();
+    session.send("exit");
+    assert!(
+        session.wait_for_exit(Duration::from_secs(10)),
+        "the engine did not exit; screen: {:?}",
+        session.screen()
+    );
+}
+
 /// Shrinking below the header height and growing back to the original wider width must leave a
 /// complete header. bash, fish and pwsh can leave old clipped rows above it in a terminal that
 /// restores scrollback rows when its height grows; see the known limit in

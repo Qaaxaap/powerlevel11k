@@ -12,4 +12,4 @@ mod template;
 mod width;
 
 pub(crate) use header::{RenderedPrompt, render_prompt};
-pub(crate) use paint::{clear_reflowed_rows, paint_header};
+pub(crate) use paint::{paint_header, remove_reflowed_rows, write_output_start};

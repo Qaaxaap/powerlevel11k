@@ -341,7 +341,12 @@ pub fn run() -> anyhow::Result<()> {
             if n == 0 {
                 break;
             }
-            prompt.input(&buf[..n]);
+            if prompt.input(&buf[..n]) {
+                // The input row becomes the first row of command output. Mark it before the shell
+                // sees Enter, so a terminal with shell integration stops treating the rows above
+                // as the live prompt and reports that a command is running while it is.
+                render::write_output_start(&mut stdout)?;
+            }
             writer.write_all(&buf[..n])?;
             writer.flush()?;
         }
@@ -527,7 +532,7 @@ fn paint_prompt_header(
 ) -> std::io::Result<()> {
     let clear_rows = prompt.rows_to_clear(columns, rendered.header_rows);
     if clear_rows > 0 {
-        render::clear_reflowed_rows(stdout, rendered.header_rows, clear_rows)?;
+        render::remove_reflowed_rows(stdout, rendered.header_rows, clear_rows)?;
     }
     render::paint_header(stdout, &rendered.header)?;
     prompt.record_paint(rendered);
@@ -670,7 +675,7 @@ mod tests {
     }
 
     #[test]
-    fn a_repaint_clears_reflowed_rows_before_painting_the_header() {
+    fn a_repaint_removes_reflowed_rows_before_painting_the_header() {
         let theme = toml::from_str::<crate::config::raw::ThemeFile>(RESIZE_THEME)
             .expect("theme parses")
             .compile()
@@ -698,7 +703,7 @@ mod tests {
         paint_prompt_header(&mut painted, &mut prompt, &new, 60).expect("paint");
 
         let mut expected = Vec::new();
-        render::clear_reflowed_rows(&mut expected, new.header_rows, extra).expect("clear");
+        render::remove_reflowed_rows(&mut expected, new.header_rows, extra).expect("remove");
         render::paint_header(&mut expected, &new.header).expect("paint");
         assert_eq!(painted, expected);
     }

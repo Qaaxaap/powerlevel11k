@@ -133,9 +133,9 @@ impl PromptRefresh {
         self.painted = Some(rendered.clone());
     }
 
-    /// Rows to clear above the new header before painting it. The previous header occupies
+    /// Rows to remove above the new header before painting it. The previous header occupies
     /// physical rows at `columns` after reflow; the new header covers `new_header_rows` of them.
-    /// Clearing the rest keeps a height change from leaving rows above the header or erasing rows
+    /// Removing the rest keeps a height change from leaving rows above the header or erasing rows
     /// the new header does not cover.
     pub(crate) fn rows_to_clear(&self, columns: u16, new_header_rows: usize) -> usize {
         self.painted.as_ref().map_or(0, |painted| {
@@ -146,10 +146,16 @@ impl PromptRefresh {
 
     /// Update the prompt phase from input sent to the shell. Terminal replies are not typing, and
     /// Enter leaves the input line. Newlines inside a bracketed paste are pasted text, not Enter.
-    pub(crate) fn input(&mut self, bytes: &[u8]) {
+    /// Returns true when an Enter submitted a command from the prompt, so the engine can mark the
+    /// old input row as the start of command output.
+    pub(crate) fn input(&mut self, bytes: &[u8]) -> bool {
+        let mut command_started = false;
         for &byte in bytes {
             match self.input.feed(byte) {
                 InputEffect::Enter => {
+                    if self.state.at_prompt() {
+                        command_started = true;
+                    }
                     self.state = PromptState::Running;
                     // Old reflowed rows become history after submission; a later prompt must not
                     // clear rows above a header that is no longer being replaced.
@@ -163,6 +169,7 @@ impl PromptRefresh {
                 InputEffect::None => {}
             }
         }
+        command_started
     }
 
     /// Consume the prompt-ready signal for `generation` and choose the paint path.
@@ -445,7 +452,27 @@ mod tests {
         assert_eq!(refresh.signal(2), SignalAction::Refresh);
         assert_eq!(refresh.state, PromptState::Typing);
 
-        refresh.input(b"\r");
+        assert!(refresh.input(b"\r"));
+        assert_eq!(refresh.state, PromptState::Running);
+    }
+
+    #[test]
+    fn a_command_start_is_reported_only_from_the_prompt() {
+        let mut refresh = acknowledged(Path::new("/tmp"), 2);
+        assert_eq!(refresh.signal(2), SignalAction::Paint(rendered(2)));
+
+        // A newline inside a bracketed paste is text; the prompt stays editable.
+        assert!(!refresh.input(b"\x1b[200~x\ny\x1b[201~"));
+        assert_ne!(refresh.state, PromptState::Running);
+        assert!(refresh.input(b"b\r"));
+        assert_eq!(refresh.state, PromptState::Running);
+        // Enter sent to a running command is not a new command start.
+        assert!(!refresh.input(b"\r"));
+
+        refresh.begin_request();
+        refresh.record_ack(3, Path::new("/tmp"), Some(rendered(2)));
+        assert_eq!(refresh.signal(3), SignalAction::Paint(rendered(2)));
+        assert!(refresh.input(b"\r"));
         assert_eq!(refresh.state, PromptState::Running);
     }
 
@@ -527,10 +554,10 @@ mod tests {
         let mut refresh = PromptRefresh::new();
         refresh.record_paint(&rendered(4));
         assert_eq!(refresh.rows_to_clear(100, 4), 0);
-        // A shorter header covers one row less than the old one did; clear that row.
+        // A shorter header covers one row less than the old one did; remove that row.
         assert_eq!(refresh.rows_to_clear(100, 3), 1);
         refresh.record_paint(&rendered(3));
-        // A taller header covers more rows than the old one did; clear nothing.
+        // A taller header covers more rows than the old one did; remove nothing.
         assert_eq!(refresh.rows_to_clear(100, 4), 0);
     }
 
