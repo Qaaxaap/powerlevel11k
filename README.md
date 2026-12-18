@@ -41,7 +41,7 @@ The four palettes are shown in one layout so that they can be compared. A preset
 - **Multi-line header**: p10k style, generated from a TOML config.
 - **Planned instant prompt**: the prompt appears as soon as the terminal opens, without waiting for the shell to finish loading its config. Not implemented yet.
 - **Transient prompt**: the header folds into a single placeholder `❯` line on command submission for zsh, fish, pwsh and bash with ble.sh; `prompt_char` will supply the real prompt character and OK/ERROR colours.
-- **Shell integration markers**: OSC 133 `A/B/C/D` with command exit status for zsh, fish, pwsh and bash with ble.sh (plain bash uses `PS0`/`PROMPT_COMMAND` fallbacks). In VS Code/VSCodium, OSC 633 adds `E` (with `VSCODE_NONCE`), properties (`Cwd`, `Prompt`, `ContinuationPrompt`, `IsWindows`, `HasRichCommandDetection`), `F/G` continuation markers, `H/I` right-prompt markers and environment reporting through `EnvSingle*`.
+- **Shell integration markers**: OSC 133 `A/B/C/D` with command exit status for zsh, fish, pwsh and bash. Plain bash uses a `DEBUG` trap for command line/start and falls back to `PS0`/`PROMPT_COMMAND` when a user `DEBUG` trap or bash-preexec owns `DEBUG`. In VS Code/VSCodium, OSC 633 adds `E` (with `VSCODE_NONCE`), properties (`Cwd`, `Prompt`, `ContinuationPrompt`, `IsWindows`, `HasRichCommandDetection`), `F/G` continuation markers, `H/I` right-prompt markers and environment reporting through `EnvSingle*`.
 - **Segment catalogue**: initially `dir` and `text`; the target is p10k's full segment set, registered one module at a time.
 - **git status**: computed on a background thread, so even a huge repository does not block the prompt.
 - **TOML theme language**: `version` plus `layout` / `segments` / `defaults` / `separators` / `frame` / `ruler` / `dir-classes` / `vcs-remote-icons` / `icon-mode` / `icons`. See [docs/design/config.md](docs/design/config.md). Visuals are not hardcoded in the engine, so swapping the config swaps the theme.
@@ -178,7 +178,7 @@ Current:
 - gitstatus daemon restored from the previous engine
 - partial TOML config loading and the initial `dir` / `text` segment registry
 - transient prompt folding for zsh, fish, pwsh and bash with ble.sh (placeholder prompt until `prompt_char`)
-- OSC 133 and OSC 633 command lifecycle markers with exit status; plain bash 633 lacks `E` and `HasRichCommandDetection`; VSCodium command decorations were checked in a headless VSCodium 1.143 window, environment-change UI is not yet checked
+- OSC 133 and OSC 633 command lifecycle markers with exit status; VSCodium command decorations were checked in a headless VSCodium 1.143 window for zsh, fish, pwsh and plain bash, including the zsh real-injection nonce/environment path; VSCodium's environment consumer has no public UI check
 - the configuration design in [docs/design/config.md](docs/design/config.md)
 
 Not current:

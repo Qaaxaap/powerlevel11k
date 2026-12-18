@@ -48,8 +48,12 @@ The markers are emitted where their information is known:
   no markers. The transient prompt carries `A` and `B` around its single line.
 - `C` and (on 633) `E` are written by the shell's preexec/accept hook before the command runs. `E`
   carries the command line, escaped as `\\`, `\x3b` and `\xHH` for backslash, semicolon and
-  control bytes. The engine no longer writes `C` on Enter. Plain bash has no preexec hook: it
-  writes `C` from `PS0` after a complete line and writes no `E` or rich-detection property.
+  control bytes. The engine no longer writes `C` on Enter. Plain bash has no native preexec hook:
+  when no user `DEBUG` trap visible at template init or bash-preexec (`bash_preexec_imported`)
+  owns `DEBUG`, the template installs a `DEBUG` trap that reports the parsed `BASH_COMMAND` (and
+  the command-submitted event) before the command runs. If a user `DEBUG` trap or bash-preexec is
+  present, plain bash falls back to `C` from `PS0` after a complete line and writes no `E` or
+  rich-detection property.
 - `D;status` is written when the command finishes, before the next prompt. zsh, fish and bash
   report the shell's real exit status. pwsh reports `0` for success and `1` for failure, matching
   VS Code's prompt integration, so a stale `$LASTEXITCODE` from an earlier native command cannot
@@ -61,7 +65,7 @@ The markers are emitted where their information is known:
 
 | Sequence | p11k | Condition and meaning |
 | --- | --- | --- |
-| `P;HasRichCommandDetection=True` | yes | zsh, fish, pwsh and bash with ble.sh; omitted for plain bash, which cannot report `E` |
+| `P;HasRichCommandDetection=True` | yes | zsh, fish, pwsh, bash with ble.sh and plain bash with the installed `DEBUG` trap; omitted on the PS0 fallback, which cannot report `E` |
 | `P;Cwd=<escaped path>` | yes | every 633 prompt with an ack; carries the nonce when `VSCODE_NONCE` is set |
 | `P;Prompt=<escaped visible left prompt>` | yes | every 633 prompt with an ack and an input row; plain text comes from the rendered input row |
 | `P;ContinuationPrompt=<escaped PS2>` | yes | zsh, bash and pwsh; omitted for fish |
@@ -77,10 +81,12 @@ The markers are emitted where their information is known:
 
 Shell hooks are zsh `preexec`/`precmd`, fish `fish_preexec`/`fish_postexec`, pwsh's
 `PSConsoleHostReadLine` wrapper and prompt function, and ble.sh's `PREEXEC`/`POSTEXEC` for bash.
-Plain bash emits `C` from `PS0` and `D` from `PROMPT_COMMAND` by watching the history count. Fish
-4.9's own OSC 133 prompt marking is disabled with `--features=no-mark-prompt` so the terminal sees
-only p11k's markers. The pwsh wrapper covers Enter, Ctrl+O/AcceptAndGetNext and custom accept
-bindings, not only the Enter key handler used for transient folding.
+Plain bash uses a `DEBUG` trap for `E`/`C`/`c` when it owns `DEBUG`; otherwise it emits `C` from
+`PS0`. `D;status` always comes from `PROMPT_COMMAND`, capturing `$?` before user hooks and
+watching the history count for commands that do not raise a trap. Fish 4.9's own OSC 133 prompt
+marking is disabled with `--features=no-mark-prompt` so the terminal sees only p11k's markers. The
+pwsh wrapper covers Enter, Ctrl+O/AcceptAndGetNext and custom accept bindings, not only the Enter
+key handler used for transient folding.
 
 The old prompt is not repainted while a command runs: the shell has no active input row then, and
 moving a header over output or a full-screen program would corrupt it. The next prompt is marked
@@ -327,16 +333,19 @@ mode; kitty has supported `redraw=0` in every version that clears prompts, and G
 the extension (not run). A terminal without DL would fail differently; DL is part of ANSI/VT and
 present in the tested terminals.
 
-Known limit: plain bash does not provide a preexec hook. It emits `133;C`/`633;C` from `PS0`
-after a complete line and `D;status` from `PROMPT_COMMAND` by comparing the history count, so a
-command excluded from history can miss `D`; it emits no 633 `E` or rich-detection property. Bash
-with ble.sh uses real `PREEXEC`/`POSTEXEC` hooks. Fish, zsh and pwsh use their preexec/accept and
-postexec/prompt hooks; the engine's prompt phase no longer depends on an Enter read for marker
-emission. A typeahead command can still print a matching prompt OSC sequence while the phase says
-`Prompt`; a resize in that window can send the pwsh redraw key before the queued command starts.
+Known limit: plain bash reports `E`/`C` through a `DEBUG` trap only when no user `DEBUG` trap or
+bash-preexec is installed; a user `DEBUG` trap or bash-preexec keeps the `PS0` fallback, which
+emits `C` after a complete line and writes no `E` or rich-detection property. Plain bash always
+emits `D;status` from `PROMPT_COMMAND` by comparing the history count, so a command excluded from
+history can miss `D`. Bash with ble.sh uses real `PREEXEC`/`POSTEXEC` hooks. Fish, zsh and pwsh use
+their preexec/accept and postexec/prompt hooks; the engine's prompt phase no longer depends on an
+Enter read for marker emission. A typeahead command can still print a matching prompt OSC
+sequence while the phase says `Prompt`; a resize in that window can send the pwsh redraw key
+before the queued command starts.
 
 Known limit: the 633 coverage is intentionally bounded by what each shell can report. Plain bash
-has no `E`/`P;HasRichCommandDetection`; pwsh reports `D;0`/`D;1` instead of the native exit code to
+has no `E`/`P;HasRichCommandDetection` when a user `DEBUG` trap or bash-preexec owns `DEBUG`; pwsh
+reports `D;0`/`D;1` instead of the native exit code to
 avoid a stale `$LASTEXITCODE`; `F/G` are emitted by zsh and bash only (VS Code's fish and pwsh
 scripts do not emit them); `H/I` cover zsh's right prompt and the fish right prompt, while bash
 and pwsh have no right prompt. `P;PromptType`, `P;Task`, `SetMark` and `EnvJson` are not emitted:
@@ -355,6 +364,13 @@ from the shell yet.
 
 The 633 wire sequences are covered by `tests/osc.rs`, which records the raw pty output. In
 VSCodium 1.143 the resulting command decorations were also checked in a controlled headless
-VSCodium window: a successful command showed the success dot and a failing command showed the
-failure dot and overview-ruler mark. Environment-change UI is not asserted automatically; the
-wire assertions follow the bundled VSCodium 1.143 parser and integration scripts.
+VSCodium window: zsh, fish, pwsh and plain bash all showed a blue success dot for `true` and a red
+failure dot plus overview-ruler mark for `false`; hover reported rich shell integration for plain
+bash. The zsh run went through VSCodium's real injection path (`VSCODE_INJECTION`, `VSCODE_NONCE`,
+`VSCODE_SHELL_ENV_REPORTING`), p11k consumed them, a rerun from the decoration menu did not show
+the untrusted-command confirmation, and a multi-line loop produced one decoration for the whole
+command while the right prompt stayed outside the command. The
+`p11k` profile launched directly is not injected by VSCodium, so its markers are untrusted unless
+the terminal supplies a nonce. VSCodium does not expose the reported shell environment in a
+terminal UI; the extension-host consumer has no public API assertion here, so environment
+reporting is covered by the injected-variable check and the wire tests only.

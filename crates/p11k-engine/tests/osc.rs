@@ -220,32 +220,18 @@ fn vscode_markers_include_command_line_properties_and_status() {
             markers(&raw, "133").is_empty(),
             "{shell}: unexpected 133: {raw:?}"
         );
-        // bash without ble.sh cannot report the command line from a preexec hook; its 633 path
-        // still has A/B/C/D/P and leaves the command line to the terminal's A/B/C fallback.
-        if shell != "bash" || ble {
-            assert!(
-                found.iter().any(|m| m == "E;echo 'a\\x3bb\\\\c';"),
-                "{shell}: E was not escaped: {found:?}"
-            );
-            assert!(
-                found.iter().any(|m| m == "E;false;"),
-                "{shell}: E false missing: {found:?}"
-            );
-            assert!(
-                found.iter().any(|m| m == "P;HasRichCommandDetection=True"),
-                "{shell}: no rich detection property: {found:?}"
-            );
-        } else {
-            // Plain bash has no preexec hook; it must not claim rich command detection.
-            assert!(
-                !found.iter().any(|m| m.starts_with("E;")),
-                "plain bash emitted E without a command line: {found:?}"
-            );
-            assert!(
-                !found.iter().any(|m| m == "P;HasRichCommandDetection=True"),
-                "plain bash claimed rich command detection: {found:?}"
-            );
-        }
+        assert!(
+            found.iter().any(|m| m == "E;echo 'a\\x3bb\\\\c';"),
+            "{shell}: E was not escaped: {found:?}"
+        );
+        assert!(
+            found.iter().any(|m| m == "E;false;"),
+            "{shell}: E false missing: {found:?}"
+        );
+        assert!(
+            found.iter().any(|m| m == "P;HasRichCommandDetection=True"),
+            "{shell}: no rich detection property: {found:?}"
+        );
         let c_positions: Vec<usize> = found
             .iter()
             .enumerate()
@@ -433,6 +419,43 @@ fn bash_user_prompt_command_keeps_exit_status() {
 }
 
 #[test]
+fn bash_with_preexec_owner_keeps_the_ps0_fallback() {
+    let session = Session::start_with_config_env_rc(
+        "bash",
+        CONFIG,
+        "P11K_OSC=633",
+        "bash_preexec_imported=1\n",
+    );
+    let raw_path = session.state_home.join("raw-user-debug");
+    session.wait_until(Duration::from_secs(8), wait_for_prompt);
+    session.record_output(&raw_path);
+    std::thread::sleep(Duration::from_millis(100));
+    session.send("false");
+    let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
+        raw.matches("D;1").count() >= 1
+    });
+    session.send("echo 'FALLBACK-OK'");
+    session.wait_until(Duration::from_secs(8), |screen| {
+        screen.contains("FALLBACK-OK")
+    });
+    let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
+        raw.matches("D;0").count() >= 1
+    });
+    let found = markers(&raw, "633");
+    assert!(
+        !found.iter().any(|m| m.starts_with("E;")),
+        "bash-preexec must keep the PS0 fallback without E: {found:?}"
+    );
+    assert!(
+        !found.iter().any(|m| m == "P;HasRichCommandDetection=True"),
+        "the PS0 fallback must not claim rich detection: {found:?}"
+    );
+    assert_eq!(found.iter().filter(|m| **m == "C").count(), 2, "{found:?}");
+    assert!(found.iter().any(|m| m == "D;1"), "{found:?}");
+    assert!(found.iter().any(|m| m == "D;0"), "{found:?}");
+}
+
+#[test]
 fn pwsh_ctrl_o_reports_command_start_and_status() {
     let session = Session::start_with_config_and_env("pwsh", CONFIG, "P11K_OSC=633");
     let raw_path = session.state_home.join("raw-ctrlo");
@@ -569,19 +592,10 @@ fn continuation_and_right_prompt_are_marked() {
         let raw = session
             .wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| raw.contains("D;0"));
         let found = markers(&raw, "633");
-        if shell == "zsh" {
-            assert!(
-                found.iter().any(|m| m == "E;echo 'a\\x0ab';"),
-                "{shell}: the multiline command line must be escaped: {found:?}"
-            );
-        } else {
-            // Plain bash has no preexec hook that can report the command line; F/G still mark
-            // the continuation prompt.
-            assert!(
-                !found.iter().any(|m| m.starts_with("E;")),
-                "{shell}: plain bash emitted E without a command line: {found:?}"
-            );
-        }
+        assert!(
+            found.iter().any(|m| m == "E;echo 'a\\x0ab';"),
+            "{shell}: the multiline command line must be escaped: {found:?}"
+        );
         assert!(
             found.iter().any(|m| m == "F") && found.iter().any(|m| m == "G"),
             "{shell}: continuation prompt must be bounded by F/G: {found:?}"

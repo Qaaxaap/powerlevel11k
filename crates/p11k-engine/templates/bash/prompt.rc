@@ -11,6 +11,9 @@ _p11k_markers=0
 _p11k_prompt_status=''
 _p11k_cmd_started=0
 _p11k_ble_hooked=0
+_p11k_debug_trap=0
+_p11k_in_command=0
+_p11k_in_prompt=0
 _p11k_osc=${P11K_OSC:-133}
 unset P11K_OSC VSCODE_INJECTION
 _p11k_nonce=${VSCODE_NONCE:-}
@@ -109,7 +112,7 @@ _p11k_update_ps2() {
 
 _p11k_emit_props() {
   local _value
-  if (( _p11k_ble )); then
+  if (( _p11k_ble || _p11k_debug_trap )); then
     printf '%s' "$_p11k_mark_rich"
   fi
   _p11k_escape_633 "$PWD"
@@ -152,7 +155,7 @@ _p11k_update_ps0() {
     if [[ ${PS0-} == "${_p11k_user_ps0}${_p11k_mark_c}" ]]; then
       PS0=$_p11k_user_ps0
     fi
-  elif (( _p11k_markers )); then
+  elif (( _p11k_markers )) && (( ! _p11k_debug_trap )); then
     PS0="${_p11k_user_ps0}${_p11k_mark_c}"
   else
     PS0=$_p11k_user_ps0
@@ -191,6 +194,44 @@ _p11k_hook_ble() {
 }
 _p11k_hook_ble
 
+# Plain bash has no preexec hook. When no user DEBUG trap or bash-preexec owns it, a DEBUG trap
+# reports the command line and command-start markers before the command runs, which lets VS Code
+# treat plain bash as rich command detection. The trap skips prompt commands and nested hits.
+_p11k_debug() {
+  if [[ ${_p11k_in_prompt:-0} == 1 || ${_p11k_in_command:-0} == 1 ]]; then
+    return 0
+  fi
+  case ${BASH_COMMAND:-} in
+    _p11k_*) return 0 ;;
+  esac
+  _p11k_in_command=1
+  _p11k_cmd_started=1
+  # BASH_COMMAND carries the whole parsed command including multi-line continuations. History
+  # would give the unexpanded aliases on single-line commands, but in a DEBUG trap it can still
+  # hold only the first line of a continuation; prefer the live command text.
+  local _p11k_cmd=${BASH_COMMAND:-}
+  if [[ -z $_p11k_cmd ]]; then
+    _p11k_cmd=$(builtin history 1 2>/dev/null)
+    if [[ -n $_p11k_cmd ]]; then
+      read -r _ _p11k_cmd <<< "$_p11k_cmd"
+    fi
+  fi
+  printf 'c\t%s\n' "$_p11k_gen" >> "$P11K_ANNOUNCE"
+  if (( _p11k_markers )); then
+    if [[ $_p11k_osc == 633 ]]; then
+      _p11k_escape_633 "$_p11k_cmd"
+      printf '%s%s;%s\a%s' "$_p11k_mark_e" "$REPLY" "$_p11k_nonce" "$_p11k_mark_c"
+    else
+      printf '%s' "$_p11k_mark_c"
+    fi
+  fi
+}
+
+if (( _p11k_ble == 0 )) && [[ -z "${bash_preexec_imported:-}" ]] && [[ -z "$(trap -p DEBUG 2>/dev/null)" ]]; then
+  trap '_p11k_debug' DEBUG
+  _p11k_debug_trap=1
+fi
+
 # The engine's prompt string contains user text. `promptvars` would expand a dollar sign or run
 # a command substitution in it, so only `\[..\]` and `\\` remain meaningful.
 shopt -u promptvars
@@ -198,8 +239,11 @@ shopt -u promptvars
 _p11k_prompt() {
   local _p11k_status=${_p11k_prompt_status:-$?}
   _p11k_prompt_status=''
+  _p11k_in_prompt=1
+  _p11k_in_command=0
   _p11k_detect_ble
   _p11k_hook_ble
+
   _p11k_update_ps0
   local _p11k_ran=${_p11k_cmd_started:-0}
   if (( ! _p11k_ble )); then
@@ -221,7 +265,11 @@ _p11k_prompt() {
   unset P11K_ENGINE
   _p11k_gen=$((_p11k_gen + 1))
   rm -f "$P11K_ACK"
-  printf 'e\t%s\nh\t%s\n' "$_p11k_ble" "$_p11k_gen" >> "$P11K_ANNOUNCE"
+  local _p11k_events=0
+  if (( _p11k_ble || _p11k_debug_trap )); then
+    _p11k_events=1
+  fi
+  printf 'e\t%s\nh\t%s\n' "$_p11k_events" "$_p11k_gen" >> "$P11K_ANNOUNCE"
   _p11k_rows=0
   _p11k_input=0
   _p11k_left=$'❯ '
@@ -289,12 +337,14 @@ _p11k_prompt() {
       bleopt prompt_ps1_final=''
     fi
   fi
+  _p11k_in_prompt=0
 }
 
 # Capture the status before any user PROMPT_COMMAND hook can overwrite `$?`; `_p11k_prompt`
 # runs last and reports the saved value.
 _p11k_capture_status() {
   _p11k_prompt_status=$?
+  _p11k_in_prompt=1
 }
 
 if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == "declare -a"* ]]; then

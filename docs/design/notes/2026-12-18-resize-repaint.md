@@ -54,3 +54,4 @@ resize 后立即同步 pty 尺寸，不按时间合并。绘制时用上次实�
 - 2026-12-18：去掉定时器，改为 `133;A;redraw=0`、`133;C` 和 `CSI M` 删除重排行；去掉 kitty 特判。
 - 2026-12-18：去臃肿化。
 - 2026-12-18：接入 shell 命令事件与 OSC 133/633 后端；补 `F/G`、`H/I`、`E/P` 属性、`VSCODE_NONCE` 和 `EnvSingle*` 环境上报。
+- 2026-12-18：plain bash 在 `DEBUG` 空闲时用 DEBUG trap 上报 `E/C/c` 并声明 rich；在无头 VSCodium 1.143 里验证 zsh/fish/pwsh/plain bash 的装饰、zsh 真实注入路径的 nonce/环境变量、右侧提示和多行命令；用户 `DEBUG` trap（初始化时可见）或 bash-preexec（`bash_preexec_imported`）存在时保留 `PS0` 回退。
