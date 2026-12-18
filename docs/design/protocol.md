@@ -369,8 +369,11 @@ failure dot plus overview-ruler mark for `false`; hover reported rich shell inte
 bash. The zsh run went through VSCodium's real injection path (`VSCODE_INJECTION`, `VSCODE_NONCE`,
 `VSCODE_SHELL_ENV_REPORTING`), p11k consumed them, a rerun from the decoration menu did not show
 the untrusted-command confirmation, and a multi-line loop produced one decoration for the whole
-command while the right prompt stayed outside the command. The
-`p11k` profile launched directly is not injected by VSCodium, so its markers are untrusted unless
-the terminal supplies a nonce. VSCodium does not expose the reported shell environment in a
-terminal UI; the extension-host consumer has no public API assertion here, so environment
-reporting is covered by the injected-variable check and the wire tests only.
+command while the right prompt stayed outside the command. A direct `p11k` terminal profile (no
+injected scripts) also reported rich shell integration and blue/red decorations: VSCodium passed
+`VSCODE_NONCE` and `TERM_PROGRAM=vscode` without `VSCODE_INJECTION`, `USER_ZDOTDIR` or
+`VSCODE_SHELL_ENV_REPORTING`; p11k consumed and echoed the nonce, rerun from the decoration menu
+ran without the untrusted confirmation, and environment reporting stayed inactive. VSCodium does
+not expose the reported shell environment in a terminal UI; the extension-host consumer has no
+public API assertion here, so environment reporting is covered by the injected-variable check and
+the wire tests only.
