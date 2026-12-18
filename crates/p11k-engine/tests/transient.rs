@@ -375,3 +375,24 @@ fn same_dir_keeps_the_prompt_after_cd_and_folds_the_next_one() {
         );
     }
 }
+
+#[test]
+fn bash_with_ble_same_dir_folds_only_later_prompts() {
+    let ble = std::env::var("P11K_TEST_BLESH")
+        .expect("P11K_TEST_BLESH must point at ble.sh (set by the devShell and nix check)");
+    let rc = format!("mkdir -p \"$HOME/.cache\"\nsource '{ble}'\n");
+    let session = Session::start_with_config_and_rc("bash", CONFIG_SAME_DIR, &rc);
+    session.wait_until(Duration::from_secs(8), |screen| screen.contains("TOP-MARK"));
+    session.send("printf 'OUT-%s\\n' ONE");
+    wait_for_output_and_input(&session, "OUT-ONE", Duration::from_secs(8));
+    session.send("printf 'OUT-%s\\n' TWO");
+    let screen = wait_for_output_and_input(&session, "OUT-TWO", Duration::from_secs(8));
+    assert!(
+        screen.contains("IN> printf 'OUT-%s\\n' ONE"),
+        "ble: first prompt must stay whole: {screen:?}"
+    );
+    assert!(
+        screen.contains("❯ printf 'OUT-%s\\n' TWO"),
+        "ble: second prompt should fold: {screen:?}"
+    );
+}

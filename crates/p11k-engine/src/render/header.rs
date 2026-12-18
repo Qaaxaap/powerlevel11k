@@ -19,6 +19,9 @@ use super::width::{display_width, sanitize_text, truncate};
 pub(crate) struct RenderedInput {
     pub(crate) left: String,
     pub(crate) right: String,
+    /// Visible text of the left prompt, without shell encoding. VS Code's `P;Prompt`
+    /// property expects prompt text rather than shell prompt syntax.
+    pub(crate) plain_left: String,
     pub(crate) right_indent: u32,
 }
 
@@ -35,16 +38,35 @@ pub(crate) struct RenderedPrompt {
 }
 
 impl RenderedPrompt {
+    /// A prompt with no header and no input row, used to mark the prompt start on the input row
+    /// when p11k has no theme to draw but still owns the shell integration.
+    pub(crate) fn marker_only(columns: u16, rows: u16) -> Self {
+        Self {
+            header_rows: 0,
+            right_indent: 0,
+            header: Vec::new(),
+            input: None,
+            columns,
+            rows,
+        }
+    }
+
     pub(crate) fn ack(
         &self,
         generation: u64,
         fold: bool,
         transient_prompt: &str,
     ) -> crate::protocol::PromptAck {
-        let (input_left, input_right) = self
+        let (input_left, input_right, prompt_text) = self
             .input
             .as_ref()
-            .map(|input| (input.left.clone(), input.right.clone()))
+            .map(|input| {
+                (
+                    input.left.clone(),
+                    input.right.clone(),
+                    input.plain_left.clone(),
+                )
+            })
             .unwrap_or_default();
         crate::protocol::PromptAck {
             header_rows: self.header_rows,
@@ -55,6 +77,7 @@ impl RenderedPrompt {
             right_indent: self.right_indent,
             generation,
             transient_prompt: transient_prompt.to_owned(),
+            prompt_text,
         }
     }
 
@@ -78,6 +101,10 @@ impl RenderedPrompt {
             .sum();
         rows.saturating_sub(self.header.len())
     }
+}
+
+pub(crate) fn marker_only_prompt(columns: u16, rows: u16) -> RenderedPrompt {
+    RenderedPrompt::marker_only(columns, rows)
 }
 
 pub(crate) fn render_prompt(
@@ -171,6 +198,7 @@ fn render_input(
         }
     }
 
+    let plain_left: String = left_spans.iter().map(|span| span.text.as_str()).collect();
     let left = prompt::encode_input(&left_spans, shell)?;
     let right = if right_supported {
         prompt::encode_input(&right_spans, shell)?
@@ -180,6 +208,7 @@ fn render_input(
     Ok(Some(RenderedInput {
         left,
         right,
+        plain_left,
         right_indent: theme.layout.right_indent,
     }))
 }
@@ -548,6 +577,7 @@ mod tests {
         assert_eq!(ack.input_right, "RPIS");
         assert_eq!(ack.right_indent, 1);
         assert_eq!(ack.generation, 9);
+        assert_eq!(ack.prompt_text, "ILIN");
 
         let no_input = toml::from_str::<ThemeFile>(
             r#"
@@ -582,6 +612,7 @@ mod tests {
                 right_indent: 1,
                 generation: 10,
                 transient_prompt: "❯ ".to_owned(),
+                prompt_text: String::new(),
             }
         );
     }

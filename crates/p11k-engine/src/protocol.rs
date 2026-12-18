@@ -13,7 +13,8 @@ const MAX_GENERATION_DIGITS: usize = 20;
 /// The prompt shape returned to the shell after a render.
 ///
 /// The wire format is one value per line: header rows, fold flag, whether `layout.input` exists,
-/// input-row left, input-row right, right indent, generation and the transient prompt string.
+/// input-row left, input-row right, right indent, generation, the transient prompt string and the
+/// visible prompt text reported as `P;Prompt`.
 /// The fold flag tells the shell whether the current prompt folds when the command is submitted.
 /// Input strings must not contain a line break.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +27,7 @@ pub(crate) struct PromptAck {
     pub(crate) right_indent: u32,
     pub(crate) generation: u64,
     pub(crate) transient_prompt: String,
+    pub(crate) prompt_text: String,
 }
 
 impl PromptAck {
@@ -34,13 +36,14 @@ impl PromptAck {
             ("input-left", &self.input_left),
             ("input-right", &self.input_right),
             ("transient-prompt", &self.transient_prompt),
+            ("prompt-text", &self.prompt_text),
         ] {
             if value.contains(['\n', '\r']) {
                 return Err(format!("the prompt {name} contains a line break"));
             }
         }
         Ok(format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
             self.header_rows,
             u8::from(self.fold),
             u8::from(self.input_row),
@@ -48,7 +51,8 @@ impl PromptAck {
             self.input_right,
             self.right_indent,
             self.generation,
-            self.transient_prompt
+            self.transient_prompt,
+            self.prompt_text
         ))
     }
 
@@ -92,6 +96,10 @@ impl PromptAck {
             .next()
             .ok_or_else(|| "prompt ack has no transient-prompt value".to_owned())?
             .to_owned();
+        let prompt_text = lines
+            .next()
+            .ok_or_else(|| "prompt ack has no prompt-text value".to_owned())?
+            .to_owned();
         if lines.next().is_some() {
             return Err("prompt ack has extra lines".to_owned());
         }
@@ -104,24 +112,37 @@ impl PromptAck {
             right_indent,
             generation,
             transient_prompt,
+            prompt_text,
         })
     }
 }
 
-/// Counts complete prompt announcement lines from the shell.
-///
-/// `h\t<generation>` asks the engine to render the prompt shape and write an ack for that
-/// generation. Unknown lines are ignored.
-pub(crate) struct PromptRequests {
-    pending: Vec<u8>,
-    requests: Vec<u64>,
+/// One complete message from the shell on the announce FIFO.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Announcement {
+    /// `h\t<generation>`: render the prompt shape and write an ack for this generation.
+    Prompt(u64),
+    /// `c\t<generation>`: the shell started executing a command from this prompt. Unlike an
+    /// Enter read by the engine, this event is emitted by the shell's preexec hook, so typeahead,
+    /// multi-line continuations and custom accept widgets cannot fabricate or lose it.
+    CommandSubmitted(u64),
+    /// `e\t<0|1>`: this shell reports command lifecycle events (and therefore prefexec-based
+    /// command submission) or not. Bash has no preexec hook without a line editor such as ble.sh.
+    ShellEvents(bool),
 }
 
-impl PromptRequests {
+/// Counts complete announce lines from the shell. Unknown lines are ignored so a newer shell can
+/// add messages without breaking an older engine.
+pub(crate) struct Announcements {
+    pending: Vec<u8>,
+    events: Vec<Announcement>,
+}
+
+impl Announcements {
     pub(crate) fn new() -> Self {
         Self {
             pending: Vec::new(),
-            requests: Vec::new(),
+            events: Vec::new(),
         }
     }
 
@@ -129,11 +150,17 @@ impl PromptRequests {
         for &byte in input {
             if byte == b'\n' {
                 if let Some(rest) = self.pending.strip_prefix(b"h\t")
-                    && let Some(generation) = std::str::from_utf8(rest)
-                        .ok()
-                        .and_then(|text| text.parse().ok())
+                    && let Some(generation) = parse_generation(rest)
                 {
-                    self.requests.push(generation);
+                    self.events.push(Announcement::Prompt(generation));
+                } else if let Some(rest) = self.pending.strip_prefix(b"c\t")
+                    && let Some(generation) = parse_generation(rest)
+                {
+                    self.events.push(Announcement::CommandSubmitted(generation));
+                } else if self.pending == b"e\t1" {
+                    self.events.push(Announcement::ShellEvents(true));
+                } else if self.pending == b"e\t0" {
+                    self.events.push(Announcement::ShellEvents(false));
                 }
                 self.pending.clear();
             } else if byte != b'\r' && self.pending.len() < 32 {
@@ -142,12 +169,16 @@ impl PromptRequests {
         }
     }
 
-    pub(crate) fn take_requests(&mut self) -> Vec<u64> {
-        std::mem::take(&mut self.requests)
+    pub(crate) fn take_events(&mut self) -> Vec<Announcement> {
+        std::mem::take(&mut self.events)
     }
 }
 
-impl Default for PromptRequests {
+fn parse_generation(rest: &[u8]) -> Option<u64> {
+    std::str::from_utf8(rest).ok()?.parse().ok()
+}
+
+impl Default for Announcements {
     fn default() -> Self {
         Self::new()
     }
@@ -314,9 +345,10 @@ mod tests {
             right_indent: 1,
             generation: 42,
             transient_prompt: "❯ ".to_owned(),
+            prompt_text: "IN>".to_owned(),
         };
         let encoded = ack.encode().expect("ack encodes");
-        assert_eq!(encoded, "3\n0\n1\n❯ \ngit \n1\n42\n❯ \n");
+        assert_eq!(encoded, "3\n0\n1\n❯ \ngit \n1\n42\n❯ \nIN>\n");
         assert_eq!(PromptAck::decode(&encoded).expect("ack decodes"), ack);
     }
 
@@ -331,12 +363,17 @@ mod tests {
             right_indent: 0,
             generation: 1,
             transient_prompt: "❯ ".to_owned(),
+            prompt_text: String::new(),
         };
         assert!(ack.encode().is_err());
         assert!(PromptAck::decode("1\n0\n1\n\n\n0\n").is_err());
         assert!(PromptAck::decode("1\n2\n1\n\n\n0\n1\n\n").is_err());
-        assert!(PromptAck::decode("1\n0\n1\n\n\n0\n1\nextra\n\n").is_err());
+        assert!(PromptAck::decode("1\n0\n1\n\n\n0\n1\nextra\n\n\n").is_err());
         assert!(PromptAck::decode("1\n0\n1\n\n\n0\nx\n\n").is_err());
+        assert!(
+            PromptAck::decode("1\n0\n1\n\n\n0\n1\n\n").is_err(),
+            "the prompt-text line is required"
+        );
     }
 
     #[test]
@@ -350,25 +387,36 @@ mod tests {
             right_indent: 0,
             generation: 5,
             transient_prompt: String::new(),
+            prompt_text: String::new(),
         };
         let encoded = ack.encode().expect("ack encodes");
-        assert_eq!(encoded, "2\n0\n0\n\n\n0\n5\n\n");
+        assert_eq!(encoded, "2\n0\n0\n\n\n0\n5\n\n\n");
         assert_eq!(PromptAck::decode(&encoded).expect("ack decodes"), ack);
     }
 
     #[test]
     fn prompt_requests_are_line_delimited_and_unknown_lines_are_ignored() {
-        let mut requests = PromptRequests::new();
-        requests.push(b"h\t7\nno");
-        assert_eq!(requests.take_requests(), vec![7]);
-        requests.push(b"ise\n");
-        assert!(requests.take_requests().is_empty());
-        requests.push(b"h\r\nh\t8\n");
-        assert_eq!(requests.take_requests(), vec![8]);
-        requests.push(b"h\t9");
-        assert!(requests.take_requests().is_empty());
-        requests.push(b"\n");
-        assert_eq!(requests.take_requests(), vec![9]);
-        assert!(requests.take_requests().is_empty());
+        use super::Announcement;
+        let mut events = Announcements::new();
+        events.push(b"h\t7\nno");
+        assert_eq!(events.take_events(), vec![Announcement::Prompt(7)]);
+        events.push(b"ise\n");
+        assert!(events.take_events().is_empty());
+        events.push(b"h\r\nh\t8\n");
+        assert_eq!(events.take_events(), vec![Announcement::Prompt(8)]);
+        events.push(b"h\t9");
+        assert!(events.take_events().is_empty());
+        events.push(b"\n");
+        assert_eq!(events.take_events(), vec![Announcement::Prompt(9)]);
+        events.push(b"c\t10\ne\t1\nh\t11\ne\tx\nc\ty\n");
+        assert_eq!(
+            events.take_events(),
+            vec![
+                Announcement::CommandSubmitted(10),
+                Announcement::ShellEvents(true),
+                Announcement::Prompt(11),
+            ]
+        );
+        assert!(events.take_events().is_empty());
     }
 }

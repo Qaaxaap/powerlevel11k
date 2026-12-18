@@ -68,9 +68,15 @@ pub(crate) struct PromptRefresh {
     /// ble.sh startup re-prompt) leaves it unchanged.
     last_prompt_cwd: Option<PathBuf>,
     /// Working directory of the prompt currently being requested or displayed, including when
-    /// its ack failed and the shell shows the fallback prompt. Enter/Ctrl-C copies it into
-    /// `last_prompt_cwd`.
+    /// its ack failed and the shell shows the fallback prompt. A command-submitted event or a
+    /// fallback Enter/Ctrl-C copies it into `last_prompt_cwd`.
     current_prompt_cwd: Option<PathBuf>,
+    /// Generation of the current prompt request, used to ignore stale command events.
+    current_generation: Option<u64>,
+    /// The shell reports real command submission (preexec/accept events). When true, Enter does
+    /// not advance `last_prompt_cwd`; the `c` announce event does. Plain bash, which has no
+    /// preexec hook, keeps the Enter fallback.
+    shell_events: bool,
     /// The header currently painted on the screen. Reflow rows are computed from this snapshot
     /// and the current terminal width at paint time, so rapid resizes cannot clear by a stale
     /// row count.
@@ -87,6 +93,8 @@ impl PromptRefresh {
             current: None,
             last_prompt_cwd: None,
             current_prompt_cwd: None,
+            current_generation: None,
+            shell_events: false,
             painted: None,
             input: InputTracker::new(),
         }
@@ -103,13 +111,30 @@ impl PromptRefresh {
     /// Clear the previous prompt before rendering a new request. A signal from the old prompt
     /// must not paint it after the shell has started replacing it. `cwd` is remembered as the
     /// current prompt's directory even if its ack fails and the shell prints a fallback prompt.
-    pub(crate) fn begin_request(&mut self, cwd: &Path) {
+    pub(crate) fn begin_request(&mut self, generation: u64, cwd: &Path) {
         self.state = PromptState::Running;
         self.current_prompt_cwd = Some(cwd.to_path_buf());
+        self.current_generation = Some(generation);
         self.pending = None;
         self.last = None;
         self.current = None;
         self.input = InputTracker::new();
+    }
+
+    pub(crate) fn set_shell_events(&mut self, enabled: bool) {
+        self.shell_events = enabled;
+    }
+
+    /// The shell's preexec hook reported that this prompt's command started. Advance the
+    /// `same-dir` comparison now; a prompt re-request before this event (pwsh F12, bash + ble.sh
+    /// startup) leaves the previous directory alone. Stale generations are ignored.
+    pub(crate) fn record_command_submitted(&mut self, generation: u64) {
+        if self.current_generation != Some(generation) {
+            return;
+        }
+        if let Some(cwd) = self.current_prompt_cwd.clone() {
+            self.last_prompt_cwd = Some(cwd);
+        }
     }
 
     /// Record a successful ack. The header stays pending until the shell prints the prompt signal
@@ -176,10 +201,11 @@ impl PromptRefresh {
         for &byte in bytes {
             match self.input.feed(byte) {
                 InputEffect::Enter => {
-                    // Record even when the phase is still Running: typeahead can submit a
-                    // command before the prompt signal is consumed, and a fallback prompt has no
-                    // signal at all.
-                    if let Some(cwd) = self.current_prompt_cwd.clone() {
+                    // Event-reporting shells advance the directory from their preexec `c` event;
+                    // Enter is only the fallback for plain bash, which has no preexec hook.
+                    if !self.shell_events
+                        && let Some(cwd) = self.current_prompt_cwd.clone()
+                    {
                         self.last_prompt_cwd = Some(cwd);
                     }
                     if self.state.at_prompt() {
@@ -472,7 +498,7 @@ mod tests {
 
     fn acknowledged(cwd: &Path, rows: usize) -> PromptRefresh {
         let mut refresh = PromptRefresh::new();
-        refresh.begin_request(cwd);
+        refresh.begin_request(2, cwd);
         refresh.record_ack(2, cwd, Some(rendered(rows)));
         refresh
     }
@@ -482,7 +508,7 @@ mod tests {
         let mut refresh = PromptRefresh::new();
         assert_eq!(refresh.state, PromptState::Running);
 
-        refresh.begin_request(Path::new("/tmp"));
+        refresh.begin_request(2, Path::new("/tmp"));
         refresh.record_ack(2, Path::new("/tmp"), Some(rendered(2)));
         assert_eq!(refresh.state, PromptState::Running);
 
@@ -515,7 +541,7 @@ mod tests {
         // Enter sent to a running command is not a new command start.
         assert!(!refresh.input(b"\r"));
 
-        refresh.begin_request(Path::new("/tmp"));
+        refresh.begin_request(3, Path::new("/tmp"));
         refresh.record_ack(3, Path::new("/tmp"), Some(rendered(2)));
         assert_eq!(refresh.signal(3), SignalAction::Paint(rendered(2)));
         assert!(refresh.input(b"\r"));
@@ -548,7 +574,7 @@ mod tests {
             RefreshOutcome::Skipped
         );
 
-        refresh.begin_request(cwd);
+        refresh.begin_request(3, cwd);
         refresh.record_ack(3, cwd, Some(rendered(2)));
         assert_eq!(refresh.signal(3), SignalAction::Paint(rendered(2)));
         assert_eq!(refresh.state, PromptState::Prompt);
@@ -561,7 +587,7 @@ mod tests {
         refresh.input(b"a");
         assert_eq!(refresh.state, PromptState::Typing);
 
-        refresh.begin_request(Path::new("/tmp"));
+        refresh.begin_request(3, Path::new("/tmp"));
         refresh.record_ack(3, Path::new("/tmp"), Some(rendered(2)));
         assert_eq!(refresh.signal(3), SignalAction::Paint(rendered(2)));
         assert_eq!(refresh.state, PromptState::Prompt);
@@ -700,41 +726,51 @@ mod tests {
     }
 
     #[test]
-    fn the_previous_prompt_directory_advances_when_the_line_finishes() {
+    fn the_previous_prompt_directory_advances_from_the_command_event() {
         let mut refresh = PromptRefresh::new();
+        refresh.set_shell_events(true);
         assert_eq!(refresh.last_prompt_cwd(), None);
-        refresh.begin_request(Path::new("/work"));
+        refresh.begin_request(2, Path::new("/work"));
         refresh.record_ack(2, Path::new("/work"), Some(rendered(2)));
         assert_eq!(refresh.last_prompt_cwd(), None);
 
-        // The prompt is visible; Enter submits its command and records /work.
         assert_eq!(refresh.signal(2), SignalAction::Paint(rendered(2)));
+        // Enter alone no longer advances the directory for event-reporting shells.
         assert!(refresh.input(b"\r"));
+        assert_eq!(refresh.last_prompt_cwd(), None);
+        refresh.record_command_submitted(2);
         assert_eq!(refresh.last_prompt_cwd(), Some(Path::new("/work")));
-
-        refresh.begin_request(Path::new("/other"));
+        // A stale command event must not advance the next prompt.
+        refresh.record_command_submitted(2);
+        refresh.begin_request(3, Path::new("/other"));
         refresh.record_ack(3, Path::new("/other"), Some(rendered(2)));
+        assert_eq!(refresh.last_prompt_cwd(), Some(Path::new("/work")));
+        refresh.record_command_submitted(2);
         assert_eq!(refresh.last_prompt_cwd(), Some(Path::new("/work")));
     }
 
     #[test]
-    fn a_re_request_or_redraw_before_enter_leaves_the_previous_directory_alone() {
+    fn a_re_request_or_redraw_before_the_command_event_leaves_the_previous_directory_alone() {
         let mut refresh = PromptRefresh::new();
-        refresh.begin_request(Path::new("/work"));
+        refresh.set_shell_events(true);
+        refresh.begin_request(2, Path::new("/work"));
         refresh.record_ack(2, Path::new("/work"), Some(rendered(2)));
         assert_eq!(refresh.signal(2), SignalAction::Paint(rendered(2)));
         // bash + ble.sh re-requests its first prompt before any command; pwsh F12 does too.
-        refresh.begin_request(Path::new("/work"));
+        refresh.begin_request(3, Path::new("/work"));
         refresh.record_ack(3, Path::new("/work"), Some(rendered(2)));
         assert_eq!(refresh.last_prompt_cwd(), None);
         assert_eq!(refresh.signal(3), SignalAction::Paint(rendered(2)));
         assert!(refresh.input(b"\r"));
+        assert_eq!(refresh.last_prompt_cwd(), None);
+        refresh.record_command_submitted(3);
         assert_eq!(refresh.last_prompt_cwd(), Some(Path::new("/work")));
     }
 
     #[test]
     fn ctrl_c_records_the_interrupted_prompt_directory() {
         let mut refresh = acknowledged(Path::new("/work"), 2);
+        refresh.set_shell_events(true);
         assert_eq!(refresh.signal(2), SignalAction::Paint(rendered(2)));
         refresh.input(b"abc");
         refresh.input(&[0x03]);
@@ -743,25 +779,35 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_ack_records_the_fallback_prompt_directory_only_when_its_line_finishes() {
+    fn a_failed_ack_records_the_fallback_prompt_directory_on_line_finish() {
         let mut refresh = PromptRefresh::new();
-        refresh.begin_request(Path::new("/fallback"));
+        refresh.begin_request(2, Path::new("/fallback"));
         refresh.ack_failed();
         assert_eq!(refresh.last_prompt_cwd(), None);
         // A redraw/re-request before the fallback line finishes must not advance it.
-        refresh.begin_request(Path::new("/fallback"));
+        refresh.begin_request(3, Path::new("/fallback"));
         assert_eq!(refresh.last_prompt_cwd(), None);
-        // Enter at the fallback prompt has no signal, so the phase is still Running.
+        // Plain-bash fallback: Enter has no signal, so the phase is still Running.
         assert!(!refresh.input(b"\r"));
+        assert_eq!(refresh.last_prompt_cwd(), Some(Path::new("/fallback")));
+
+        // Event-reporting shells record the fallback directory from the command event instead.
+        let mut refresh = PromptRefresh::new();
+        refresh.set_shell_events(true);
+        refresh.begin_request(2, Path::new("/fallback"));
+        refresh.ack_failed();
+        refresh.input(b"\r");
+        assert_eq!(refresh.last_prompt_cwd(), None);
+        refresh.record_command_submitted(2);
         assert_eq!(refresh.last_prompt_cwd(), Some(Path::new("/fallback")));
     }
 
     #[test]
-    fn typeahead_enter_before_the_signal_records_the_prompt_directory() {
+    fn typeahead_enter_is_still_only_a_fallback_for_plain_bash() {
         let mut refresh = PromptRefresh::new();
-        refresh.begin_request(Path::new("/typeahead"));
+        refresh.begin_request(2, Path::new("/typeahead"));
         refresh.record_ack(2, Path::new("/typeahead"), Some(rendered(2)));
-        // The user pressed Enter before the engine consumed the prompt-ready signal.
+        // Plain bash has no preexec event; Enter before the prompt signal records the directory.
         assert!(!refresh.input(b"\r"));
         assert_eq!(refresh.last_prompt_cwd(), Some(Path::new("/typeahead")));
         assert_eq!(refresh.signal(2), SignalAction::Paint(rendered(2)));
@@ -788,13 +834,13 @@ mod tests {
         refresh.input(b"\r");
         assert_eq!(refresh.state, PromptState::Running);
 
-        refresh.begin_request(Path::new("/tmp"));
+        refresh.begin_request(3, Path::new("/tmp"));
         refresh.record_ack(3, Path::new("/tmp"), Some(rendered(2)));
         assert_eq!(refresh.signal(3), SignalAction::Paint(rendered(2)));
         refresh.input(&[ESC, b'[', b'1', b'\r']);
         assert_eq!(refresh.state, PromptState::Running);
 
-        refresh.begin_request(Path::new("/tmp"));
+        refresh.begin_request(4, Path::new("/tmp"));
         refresh.record_ack(4, Path::new("/tmp"), Some(rendered(2)));
         assert_eq!(refresh.signal(4), SignalAction::Paint(rendered(2)));
         refresh.input(&[ESC, b']', b'x', b'\r']);

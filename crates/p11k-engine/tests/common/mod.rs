@@ -125,6 +125,59 @@ impl Session {
         )
     }
 
+    /// Start a supported shell with a config and extra environment assignments.
+    pub(crate) fn start_with_config_and_env(shell: &str, config: &str, env: &str) -> Self {
+        Self::spawn(
+            Some(shell),
+            None,
+            Some(env),
+            false,
+            &[(".config/p11k/config.toml", config)],
+            None,
+        )
+    }
+
+    /// Start a supported shell with a config, extra environment assignments and a user rc.
+    pub(crate) fn start_with_config_env_rc(shell: &str, config: &str, env: &str, rc: &str) -> Self {
+        Self::spawn(
+            Some(shell),
+            Some(rc),
+            Some(env),
+            false,
+            &[(".config/p11k/config.toml", config)],
+            None,
+        )
+    }
+
+    /// Append the pane's raw output to `path` from now on. Screen captures do not expose OSC
+    /// shell-integration sequences, so marker tests read this file instead.
+    pub(crate) fn record_output(&self, path: &std::path::Path) {
+        let command = format!("cat >> '{}'", path.display());
+        let out = tmux(&self.socket, &["pipe-pane", "-o", "-t", SESSION, &command]);
+        assert!(
+            out.status.success(),
+            "tmux pipe-pane failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// Poll the raw output file until `predicate` accepts its bytes or the timeout expires.
+    pub(crate) fn wait_for_raw_output(
+        &self,
+        path: &std::path::Path,
+        timeout: Duration,
+        predicate: impl Fn(&str) -> bool,
+    ) -> String {
+        let start = Instant::now();
+        loop {
+            let current = std::fs::read_to_string(path).unwrap_or_default();
+            if predicate(&current) || start.elapsed() >= timeout {
+                return current;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// Start a login shell with files written into an isolated HOME.
     pub(crate) fn start_login(shell: &str, files: &[(&str, &str)]) -> Self {
         Self::spawn(Some(shell), None, None, true, files, None)
@@ -193,7 +246,8 @@ impl Session {
                         format!("P11K_USER_RC='{}'", path.display())
                     }
                 };
-                (rc, format!(" --shell {shell}"))
+                let extra = env_override.unwrap_or("");
+                (format!("{rc} {extra}"), format!(" --shell {shell}"))
             }
             // No `--shell`: the engine reads $SHELL. `sh` is not one of the four, so the engine
             // starts it without a template and still has to work.
@@ -265,6 +319,11 @@ impl Session {
     /// Type text without submitting it, so the input line keeps a buffer across a resize.
     pub(crate) fn send_text(&self, text: &str) {
         tmux(&self.socket, &["send-keys", "-t", SESSION, "-l", text]);
+    }
+
+    /// Send a named tmux key such as `Enter` or `C-o` without typing literal text.
+    pub(crate) fn send_key(&self, key: &str) {
+        tmux(&self.socket, &["send-keys", "-t", SESSION, key]);
     }
 
     pub(crate) fn resize(&self, cols: u16, rows: u16) {

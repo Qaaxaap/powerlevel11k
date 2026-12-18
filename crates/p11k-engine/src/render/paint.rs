@@ -2,7 +2,7 @@
 
 use std::io::Write;
 
-use crate::escape::{CSI, ERASE_LINE, OUTPUT_START, PROMPT_START, RESTORE_CURSOR, SAVE_CURSOR};
+use crate::escape::{CSI, ERASE_LINE, MarkerProtocol, RESTORE_CURSOR, SAVE_CURSOR};
 
 use super::ansi;
 use super::row::StyledRow;
@@ -20,26 +20,23 @@ use super::row::StyledRow;
 /// leaves the prompt in place, Ctrl-L clears the screen, and a resize repaint draws a new layout.
 /// Rewriting the marker at the top row keeps terminal prompt tracking pointed at the rows that
 /// are actually drawn.
-pub(crate) fn paint_header(stdout: &mut impl Write, rows: &[StyledRow]) -> std::io::Result<()> {
+pub(crate) fn paint_header(
+    stdout: &mut impl Write,
+    rows: &[StyledRow],
+    protocol: MarkerProtocol,
+) -> std::io::Result<()> {
+    let prompt_start = protocol.prompt_start();
     if rows.is_empty() {
-        return stdout.write_all(PROMPT_START.as_bytes());
+        return stdout.write_all(prompt_start.as_bytes());
     }
     write!(stdout, "{SAVE_CURSOR}{CSI}{}A", rows.len())?;
-    stdout.write_all(PROMPT_START.as_bytes())?;
+    stdout.write_all(prompt_start.as_bytes())?;
     for row in rows {
         write!(stdout, "\r{ERASE_LINE}")?;
         ansi::write_spans(stdout, &row.spans)?;
         write!(stdout, "\r\n")?;
     }
     write!(stdout, "{RESTORE_CURSOR}")
-}
-
-/// Mark the current row as the start of command output when a command is submitted at the prompt.
-/// The row is the old input row; a terminal with shell integration then treats the prompt above as
-/// history while the command runs, and its `cursor_at_prompt` answer is false.
-pub(crate) fn write_output_start(stdout: &mut impl Write) -> std::io::Result<()> {
-    stdout.write_all(OUTPUT_START.as_bytes())?;
-    stdout.flush()
 }
 
 /// Remove the rows that terminal reflow added above the old header before a resize repaint.
@@ -100,9 +97,12 @@ mod tests {
             },
         ];
         let mut out = Vec::new();
-        paint_header(&mut out, &rows).unwrap();
+        paint_header(&mut out, &rows, MarkerProtocol::FinalTerm).unwrap();
         let text = String::from_utf8(out).unwrap();
-        assert!(text.starts_with(&format!("{SAVE_CURSOR}{CSI}3A{PROMPT_START}")));
+        assert!(text.starts_with(&format!(
+            "{SAVE_CURSOR}{CSI}3A{}",
+            MarkerProtocol::FinalTerm.prompt_start()
+        )));
         assert!(text.contains(&format!("\r{ERASE_LINE}{CSI}38;5;1mfirst{RESET_SGR}\r\n")));
         assert!(text.contains(&format!("\r{ERASE_LINE}\r\n")));
         assert!(text.contains(&format!("\r{ERASE_LINE}{CSI}38;5;2mlast{RESET_SGR}\r\n")));
@@ -110,18 +110,18 @@ mod tests {
     }
 
     #[test]
-    fn output_start_writes_the_osc_133_c_marker() {
+    fn an_empty_header_still_marks_the_prompt_start() {
         let mut out = Vec::new();
-        write_output_start(&mut out).unwrap();
-        assert_eq!(String::from_utf8(out).unwrap(), "\x1b]133;C\x07");
+        paint_header(&mut out, &[], MarkerProtocol::FinalTerm).unwrap();
+        // Spell out the marker: the redraw=0 extension is what disables prompt clearing.
+        assert_eq!(String::from_utf8(out).unwrap(), "\x1b]133;A;redraw=0\x07");
     }
 
     #[test]
-    fn an_empty_header_still_marks_the_prompt_start() {
+    fn vscode_paints_its_own_prompt_start_marker() {
         let mut out = Vec::new();
-        paint_header(&mut out, &[]).unwrap();
-        // Spell out the marker: the redraw=0 extension is what disables prompt clearing.
-        assert_eq!(String::from_utf8(out).unwrap(), "\x1b]133;A;redraw=0\x07");
+        paint_header(&mut out, &[], MarkerProtocol::VsCode).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), "\x1b]633;A\x07");
     }
 
     #[test]

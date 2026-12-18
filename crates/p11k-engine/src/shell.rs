@@ -25,6 +25,7 @@ pub(crate) const SESSION_VARS: &[&str] = &[
     "P11K_FISH_INIT",
     "P11K_INSTANT",
     "P11K_LOG_FILE",
+    "P11K_OSC",
     "P11K_LOGIN",
     "P11K_PREFIX_ERR",
     "P11K_PREFIX_OK",
@@ -212,6 +213,9 @@ pub fn command(
                     cmd.arg("-l");
                 }
                 cmd.env("P11K_FISH_INIT", dir.join("fish").join("p11k.fish"));
+                // This template owns the OSC 133/633 markers. Fish 4.9+ emits its own OSC 133
+                // prompt marks by default; disable them so a terminal does not see two sets.
+                cmd.arg("--features=no-mark-prompt");
                 cmd.arg("--init-command");
                 cmd.arg("source \"$P11K_FISH_INIT\"");
             }
@@ -234,6 +238,10 @@ pub fn command(
                 cmd.arg(". $env:P11K_PWSH_INIT");
             }
         }
+        cmd.env(
+            "P11K_OSC",
+            crate::escape::MarkerProtocol::detect().env_value(),
+        );
         cmd.env("P11K_ACK", session.ack_path());
         cmd.env("P11K_ANNOUNCE", session.announce_path());
         cmd.env("P11K_ENGINE_SESSION", session.path());
@@ -254,10 +262,13 @@ fn zsh_user_zdotdir() -> Option<PathBuf> {
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
     };
+    let vscode_injection = std::env::var("VSCODE_INJECTION").is_ok_and(|value| value == "1");
     zsh_user_zdotdir_from(
         nonempty("P11K_ENGINE_SESSION"),
         nonempty("ZDOTDIR"),
         nonempty("P11K_ZDOTDIR"),
+        nonempty("USER_ZDOTDIR"),
+        vscode_injection,
         dirs::home_dir(),
     )
 }
@@ -266,14 +277,23 @@ fn zsh_user_zdotdir_from(
     outer_session: Option<PathBuf>,
     inherited: Option<PathBuf>,
     p11k_zdotdir: Option<PathBuf>,
+    user_zdotdir: Option<PathBuf>,
+    vscode_injection: bool,
     home: Option<PathBuf>,
 ) -> Option<PathBuf> {
+    // VS Code/VSCodium launches zsh with ZDOTDIR pointed at its injection wrapper and keeps the
+    // user's original value in USER_ZDOTDIR. p11k emits its own OSC 633 markers, so under that
+    // injection it must load the user's real .zshrc instead of the wrapper that would install a
+    // second integration. Without VSCODE_INJECTION an explicit ZDOTDIR stays authoritative.
+    if vscode_injection && let Some(path) = user_zdotdir {
+        return Some(path);
+    }
     if let Some(path) = inherited
         && outer_session.as_ref() != Some(&path)
     {
         return Some(path);
     }
-    p11k_zdotdir.or(home)
+    p11k_zdotdir.or(user_zdotdir).or(home)
 }
 
 /// Start the selected shell without the templates. Used when the state directory cannot hold
@@ -390,7 +410,9 @@ mod tests {
                 Some(run.clone()),
                 Some(run.clone()),
                 None,
-                Some(home.clone())
+                None,
+                false,
+                Some(home.clone()),
             ),
             Some(home.clone())
         );
@@ -399,13 +421,41 @@ mod tests {
                 Some(run),
                 Some(user_zdotdir.clone()),
                 None,
-                Some(home.clone())
+                None,
+                false,
+                Some(home.clone()),
             ),
-            Some(user_zdotdir)
+            Some(user_zdotdir.clone())
         );
         assert_eq!(
-            zsh_user_zdotdir_from(None, Some(home.clone()), None, None),
-            Some(home)
+            zsh_user_zdotdir_from(None, Some(home.clone()), None, None, false, None),
+            Some(home.clone())
+        );
+        // VSCodium sets ZDOTDIR to its injection wrapper, USER_ZDOTDIR to the user's value and
+        // VSCODE_INJECTION=1.
+        assert_eq!(
+            zsh_user_zdotdir_from(
+                None,
+                Some(PathBuf::from("/tmp/vscode-shell-integration")),
+                None,
+                Some(user_zdotdir.clone()),
+                true,
+                Some(home.clone())
+            ),
+            Some(user_zdotdir.clone())
+        );
+        // An explicit ZDOTDIR stays authoritative outside VS Code's injection, even when
+        // USER_ZDOTDIR leaked from an outer VS Code terminal.
+        assert_eq!(
+            zsh_user_zdotdir_from(
+                None,
+                Some(PathBuf::from("/custom/zdotdir")),
+                None,
+                Some(user_zdotdir.clone()),
+                false,
+                Some(home)
+            ),
+            Some(PathBuf::from("/custom/zdotdir"))
         );
     }
 
@@ -434,6 +484,7 @@ mod tests {
             "P11K_ENGINE_SESSION",
             "P11K_FISH_INIT",
             "P11K_LOGIN",
+            "P11K_OSC",
             "P11K_PWSH_INIT",
             "P11K_RC",
             "P11K_ZDOTDIR",

@@ -13,37 +13,89 @@ generation matches the pending or most recently acked header.
 
 ## Shell-integration markers
 
-Every header paint writes `ESC ] 133 ; A ; redraw=0 BEL` at the first header row: after moving
-above the input row for the new prompt, for a resize repaint, for a pwsh F12 redraw, and for a
-refresh after Ctrl-L or another prompt redraw. When there are no header rows, the marker goes on
-the input row. Terminals that track shell integration use the marker for prompt navigation and
-`cursor_at_prompt`. The `redraw=0` parameter is the shell-redraw protocol extension: it tells a
-terminal that would otherwise clear the live prompt on resize and wait for the shell to redraw it
-that this prompt must not be cleared. The terminal then reflows it like ordinary history. Terminals
-that reflow the screen but do not implement the extension ignore the parameter and reflow the
-prompt themselves. `redraw=0` only disables prompt clearing; it does not make a non-reflowing
-terminal wrap old lines. This path therefore assumes the terminal reflows on width changes (see
-the known limits). With that assumption the engine needs no terminal detection and no
-terminal-specific repaint path. Writing the marker on every paint matters: a marker written once
-before the ack would be left on the input row by a pwsh F12 redraw and would be erased by Ctrl-L,
-so the marker would no longer identify the prompt.
+The engine and the shell templates emit terminal shell-integration markers for every prompt and
+command. Two protocols share the command lifecycle:
 
-When an Enter at the prompt submits a command, the engine writes `ESC ] 133 ; C BEL` before it
-forwards the Enter to the shell. This marks the old input row as the start of command output.
-Terminals that track shell integration treat the prompt above as history for the duration of the
-command, and `cursor_at_prompt` reports false while the command runs. The engine does not write
-`133;D`; it learns the command result with the next prompt request, not from the input stream. The
-old prompt is not repainted while a command runs: the shell has no active input row then, and
-moving a header over output or a full-screen program would corrupt it. The new prompt after the
-command is marked with `133;A;redraw=0` when it is painted at the current width.
+- FinalTerm's **OSC 133** (`A` prompt start, `B` prompt end, `C` command executed, `D` execution
+  finished with an exit code) is the default for terminals such as kitty, foot, WezTerm and
+  Zellij.
+- VS Code/VSCodium's **OSC 633** adds `E` (command line), `P` (properties), `F/G` (continuation
+  prompt), `H/I` (right prompt) and environment reporting to the same `A/B/C/D` lifecycle. It
+  is selected when `TERM_PROGRAM` is `vscode` or `vscodium`, or when `TERM_PROGRAM` is absent and
+  a `VSCODE_*` terminal variable is present. An explicit non-VS Code `TERM_PROGRAM` (for example
+  `kitty` inherited from a nested terminal) selects 133 even when VS Code variables leaked in.
+  `P11K_OSC=133` or `P11K_OSC=633` overrides detection. The engine passes the selection to the
+  shell as `P11K_OSC`; each template reads and unsets it, so user commands and nested p11k
+  sessions do not inherit the outer protocol choice.
 
-The command-start marker is inferred from input, not reported by the shell template. See the
-typeahead and command-start limits below. Since the prompt uses `redraw=0`, a missing `133;C`
-affects prompt navigation and `cursor_at_prompt`, but not the reflow itself.
+VS Code/VSCodium normally injects its own shell integration scripts. p11k takes over the shell
+prompt, so its templates emit 633 themselves. Under the zsh injection (`VSCODE_INJECTION=1`) the
+engine loads the user's real `.zshrc` from `USER_ZDOTDIR` instead of VSCodium's wrapper, which
+would install a second integration. `VSCODE_NONCE`, when present, is consumed by the template and
+attached to `E`, `P;Cwd` and `EnvSingle*`; it is not inherited by user commands.
+
+The markers are emitted where their information is known:
+
+- `A` is written by the engine at the first header row on every paint (`133;A;redraw=0` or
+  `633;A`). With no header rows it goes on the input row. When p11k has no theme to draw, a
+  marker-only prompt still writes `A` on the input row after the prompt-ready signal, so the
+  shell's `B/C/D` remain paired with `A`. `redraw=0` is the shell-redraw extension described
+  below. Writing `A` on every paint keeps terminal prompt tracking on the rows actually drawn
+  after a resize, pwsh F12 redraw, Ctrl-L or another prompt redraw.
+- `B` is part of the shell prompt string after the prompt's left text and before user input. It is
+  written only after a valid ack, the same condition under which the shell prints the prompt-ready
+  signal that makes the engine write `A`. On a failed ack the shell shows its fallback prompt with
+  no markers. The transient prompt carries `A` and `B` around its single line.
+- `C` and (on 633) `E` are written by the shell's preexec/accept hook before the command runs. `E`
+  carries the command line, escaped as `\\`, `\x3b` and `\xHH` for backslash, semicolon and
+  control bytes. The engine no longer writes `C` on Enter. Plain bash has no preexec hook: it
+  writes `C` from `PS0` after a complete line and writes no `E` or rich-detection property.
+- `D;status` is written when the command finishes, before the next prompt. zsh, fish and bash
+  report the shell's real exit status. pwsh reports `0` for success and `1` for failure, matching
+  VS Code's prompt integration, so a stale `$LASTEXITCODE` from an earlier native command cannot
+  leak into a failed cmdlet. Bash captures `$?` before any user `PROMPT_COMMAND` hook and reports
+  it after the hook runs, so a user hook returning success cannot turn `false` into `D;0`.
+- On 633 the shell reports the following properties and auxiliary sequences. The table lists
+  what p11k emits and what it intentionally leaves to VS Code's own integration; p11k does not
+  send empty or guessed values for features it does not have.
+
+| Sequence | p11k | Condition and meaning |
+| --- | --- | --- |
+| `P;HasRichCommandDetection=True` | yes | zsh, fish, pwsh and bash with ble.sh; omitted for plain bash, which cannot report `E` |
+| `P;Cwd=<escaped path>` | yes | every 633 prompt with an ack; carries the nonce when `VSCODE_NONCE` is set |
+| `P;Prompt=<escaped visible left prompt>` | yes | every 633 prompt with an ack and an input row; plain text comes from the rendered input row |
+| `P;ContinuationPrompt=<escaped PS2>` | yes | zsh, bash and pwsh; omitted for fish |
+| `P;IsWindows=False` | yes | every 633 prompt; p11k targets POSIX terminals |
+| `F` / `G` | yes | zsh and bash `PS2` while p11k owns the prompt |
+| `H` / `I` | yes | zsh `RPROMPT` and the fish right prompt when non-empty |
+| `EnvSingleStart;1` / `EnvSingleEntry` / `EnvSingleEnd` | yes | only when `VSCODE_SHELL_ENV_REPORTING` names variables; full snapshot, values escaped, nonce attached |
+| `P;PromptType` | no | p11k is not starship, oh-my-posh, posh-git or p10k; no proxy value is emitted |
+| `P;Task` | no | p11k is not a task terminal |
+| `SetMark` | no | used by VS Code's AI/Copilot terminal marks, not by shell integration |
+| `EnvJson` | no | `EnvSingle*` carries the same environment snapshot |
+| `F/G` on fish and pwsh | no | VS Code's own fish and pwsh scripts do not emit them either |
+
+Shell hooks are zsh `preexec`/`precmd`, fish `fish_preexec`/`fish_postexec`, pwsh's
+`PSConsoleHostReadLine` wrapper and prompt function, and ble.sh's `PREEXEC`/`POSTEXEC` for bash.
+Plain bash emits `C` from `PS0` and `D` from `PROMPT_COMMAND` by watching the history count. Fish
+4.9's own OSC 133 prompt marking is disabled with `--features=no-mark-prompt` so the terminal sees
+only p11k's markers. The pwsh wrapper covers Enter, Ctrl+O/AcceptAndGetNext and custom accept
+bindings, not only the Enter key handler used for transient folding.
+
+The old prompt is not repainted while a command runs: the shell has no active input row then, and
+moving a header over output or a full-screen program would corrupt it. The next prompt is marked
+with `A` when its header is painted. `133;A;redraw=0` only disables prompt clearing on a
+shell-redraw terminal; it does not make a non-reflowing terminal wrap old lines, and this path
+therefore assumes the terminal reflows on width changes (see the known limits).
+
+The engine's prompt-ready signal (`OSC 1337 ; p11k ; p ; gen`) is a separate protocol. The engine
+removes that signal from the forwarded stream; OSC 133/633 markers are forwarded to the terminal.
+The engine does not read the shell's exit status or command line yet; those markers are for the
+terminal.
 
 ## Ack
 
-The engine writes the ack atomically to `P11K_ACK`. The format is line-oriented and has eight
+The engine writes the ack atomically to `P11K_ACK`. The format is line-oriented and has nine
 lines:
 
 ```text
@@ -55,6 +107,7 @@ lines:
 <right indent>
 <generation>
 <transient prompt>
+<prompt text>
 ```
 
 - `header rows` is the number of rows the shell reserves above the input row. It includes blank
@@ -77,6 +130,9 @@ lines:
   The current implementation sends the fixed placeholder `❯ `; the `prompt_char` segment will
   replace it. Plain bash ignores this field because it has no transient prompt. The value must
   not contain a line break.
+- `prompt text` is the visible text of the input row's left prompt, without shell encoding. It is
+  empty when there is no input row. The shell reports it as VS Code's `P;Prompt` property; the
+  value must not contain a line break.
 
 The engine writes `ack.tmp` and renames it over `ack`. A failure leaves any previous ack file
 untouched. The shell reads the ack after it announces the prompt state and removes it only when
@@ -89,8 +145,19 @@ are raw values; only the prompt strings carry shell syntax.
 The shell increments a per-session generation for each prompt and writes `h<TAB><generation>` to
 the `P11K_ANNOUNCE` FIFO. The engine renders the prompt for that generation and writes an ack with
 the same generation. The shell ignores an ack whose generation does not match its current request
-and keeps waiting; it removes stale ack files before announcing. Unknown request lines are ignored
-so a newer shell can add messages without breaking an older engine.
+and keeps waiting; it removes stale ack files before announcing. Unknown lines are ignored so a
+newer shell can add messages without breaking an older engine.
+
+Two lifecycle events share the FIFO:
+
+- `e<TAB><0|1>` says whether this shell reports command submission from a preexec/accept hook.
+  zsh, fish, pwsh and bash with ble.sh send `1`; plain bash sends `0` and keeps the Enter fallback.
+- `c<TAB><generation>` says the shell really submitted a command for that prompt. The engine
+  records the prompt's working directory for `same-dir`. A stale generation is ignored.
+
+Prompt requests, capability and command events are processed in FIFO order. The `c` event is
+written by the preexec/accept hook, so typeahead, Ctrl-O, custom accept widgets and multi-line
+continuations cannot create or lose it.
 
 If the ack does not arrive, the shell prints its fallback prompt without the prompt-ready signal.
 The engine then does not paint rows the shell did not reserve, even if a late ack arrives after the
@@ -100,19 +167,21 @@ request, and its header is never painted for the wrong prompt.
 ## Transient prompt
 
 The fold decision is made when a prompt is acknowledged. `same-dir` compares the current
-prompt's working directory with the working directory of the last prompt whose command line
-finished, in the same way p10k records the directory at line finish. The engine records the
-current prompt's directory when it receives the prompt request, and copies it to the previous
-directory when Enter submits the command or Ctrl-C interrupts the line. The first prompt has no
-previous directory and stays whole. The fold flag and the transient string travel in the same ack
-as the prompt shape.
+prompt's working directory with the working directory of the last prompt following command
+submission, in the same way p10k records the directory at line finish. The engine records the
+current prompt's directory when it receives the prompt request and advances the previous
+directory when the shell's `c` event reports a real command submission. Plain bash has no preexec
+hook; it keeps the Enter fallback. Ctrl-C advances the previous directory from the input stream
+in every shell, which is why the shells that do not re-run their prompt after Ctrl-C keep the
+old ack's fold until the next prompt. The first prompt has no previous directory and stays whole.
+The fold flag and the transient string travel in the same ack as the prompt shape.
 
-A prompt re-request before that finish, such as a pwsh F12/resize redraw or bash + ble.sh running
-PROMPT_COMMAND a second time while starting, leaves the previous directory unchanged and computes
-the same fold decision again. A refresh of the same generation does not change them either. If
-the ack cannot be written, the shell still displays its fallback prompt; the engine records the
-requested directory when Enter or Ctrl-C finishes that line, not when the ack fails, so a
-re-request before the line finishes does not advance it.
+A prompt re-request before command submission, such as a pwsh F12/resize redraw or bash + ble.sh
+running PROMPT_COMMAND a second time while starting, leaves the previous directory unchanged and
+computes the same fold decision again. A refresh of the same generation does not change them
+either. If the ack cannot be written, the shell still displays its fallback prompt; the directory
+is recorded on the next command event or Enter/Ctrl-C, not when the ack fails. For plain bash the
+fallback Enter still records the requested directory.
 
 On submission, the shell replaces the current prompt with the transient string and clears its
 right prompt. zsh registers its `zle-line-finish` hook through `add-zle-hook-widget` when
@@ -127,9 +196,8 @@ keeps the full prompt.
 
 The transient prompt is currently the fixed placeholder `❯ `. It is intentionally independent of
 `layout.input` and `prompt_char`; when `prompt_char` is implemented, its OK/ERROR rendering
-replaces the placeholder without changing the shell hooks. The `133;C` marker is still written on
-Enter and the transient line is not wrapped in `133;A/B`; accurate command-start markers remain
-follow-up work.
+replaces the placeholder without changing the shell hooks. The transient row carries `A`/`B`
+markers, and `C`/`D` follow from the same preexec/postexec hooks as a normal prompt.
 
 ## Order
 
@@ -138,10 +206,11 @@ shell increments the generation and announces prompt state
 → engine renders header and input row for that generation
 → engine writes the ack with the same generation
 → shell accepts the matching ack and installs the prompt strings
-→ shell prints the reserved rows, the prompt-ready signal with the generation and the input row
-→ engine paints the header and its prompt-start marker when a matching signal reaches it
-→ user submits a command: engine writes the command-start marker, then forwards the Enter
+→ shell prints the reserved rows, the prompt-ready signal with the generation, the input row and B
+→ engine paints the header and its A marker when a matching signal reaches it
+→ user submits a command: the shell's preexec hook writes E/C and sends c<generation>
 → shell runs the command; its old prompt is history, not a live prompt
+→ the shell's postexec/precmd hook writes D;status before the next prompt
 → shell announces the next prompt, starting a new handshake
 ```
 
@@ -215,11 +284,6 @@ re-announce the header on resize, and fish reprints the previous ack on a visibl
 so they show the clipped layout until the next prompt. pwsh requests a new ack on its F12
 redraw.
 
-Known limit: Ctrl-C records the current directory as the previous one, and zsh re-runs its prompt
-so the next command folds consistently. fish does not re-run `fish_prompt` on Ctrl-C; its current
-prompt keeps the fold from the old ack until the next prompt. pwsh's PSReadLine Ctrl-C re-prompt
-has not been verified.
-
 Known tradeoff: Ctrl-C records the current directory as the previous one, and zsh re-runs its
 prompt so the next command folds consistently. fish does not re-run `fish_prompt` on Ctrl-C; its
 current prompt keeps the fold from the old ack until the next prompt. pwsh's PSReadLine Ctrl-C
@@ -263,14 +327,34 @@ mode; kitty has supported `redraw=0` in every version that clears prompts, and G
 the extension (not run). A terminal without DL would fail differently; DL is part of ANSI/VT and
 present in the tested terminals.
 
-Known limit: typeahead and command starts other than Enter. The current templates do not report
-command start; `133;C` is inferred from an Enter read while the prompt phase is active. If the user
-submits a command while another command is running, or a shell accepts a line through another key
-or widget (for example zsh's Ctrl-O accept-line-and-down-history), the engine sends no `133;C`;
-`cursor_at_prompt` can read true while the command runs and prompt navigation loses the command
-boundary. A multi-line continuation emits `133;C` on its first Enter before the command actually
-starts. When the marker is sent, it sits on the old input row rather than the first row after the
-shell's newline, so terminal output-selection features may include the prompt and command line.
-Shell-side preexec events are needed to close these gaps. A typeahead command can also print a
-matching prompt OSC sequence while the phase says `Prompt`; a resize in that window can send the
-pwsh redraw key before the queued command starts.
+Known limit: plain bash does not provide a preexec hook. It emits `133;C`/`633;C` from `PS0`
+after a complete line and `D;status` from `PROMPT_COMMAND` by comparing the history count, so a
+command excluded from history can miss `D`; it emits no 633 `E` or rich-detection property. Bash
+with ble.sh uses real `PREEXEC`/`POSTEXEC` hooks. Fish, zsh and pwsh use their preexec/accept and
+postexec/prompt hooks; the engine's prompt phase no longer depends on an Enter read for marker
+emission. A typeahead command can still print a matching prompt OSC sequence while the phase says
+`Prompt`; a resize in that window can send the pwsh redraw key before the queued command starts.
+
+Known limit: the 633 coverage is intentionally bounded by what each shell can report. Plain bash
+has no `E`/`P;HasRichCommandDetection`; pwsh reports `D;0`/`D;1` instead of the native exit code to
+avoid a stale `$LASTEXITCODE`; `F/G` are emitted by zsh and bash only (VS Code's fish and pwsh
+scripts do not emit them); `H/I` cover zsh's right prompt and the fish right prompt, while bash
+and pwsh have no right prompt. `P;PromptType`, `P;Task`, `SetMark` and `EnvJson` are not emitted:
+p11k is not one of the named prompt frameworks, is not a task terminal, does not create AI buffer
+marks and reports the environment through `EnvSingle*`. Environment reporting starts only when
+`VSCODE_SHELL_ENV_REPORTING` is present. When `VSCODE_NONCE` is absent, `E` and `EnvSingle*`
+carry an empty nonce field and `P;Cwd` omits it; without the nonce VS Code treats those values as
+untrusted. With the nonce present it is attached to `E`, `P;Cwd` and `EnvSingle*`, and the
+variable is consumed before user commands run.
+
+Known limit: the prompt-ready signal (`OSC 1337 ; p11k ; p ; gen`) and shell integration markers are
+separate protocols. The engine removes the p11k signal from the forwarded stream; OSC 133/633
+markers are forwarded to the terminal. The engine still uses the input stream for `.same-dir`
+Ctrl-C handling and for plain bash fallback; it does not consume exit status or command lines
+from the shell yet.
+
+The 633 wire sequences are covered by `tests/osc.rs`, which records the raw pty output. In
+VSCodium 1.143 the resulting command decorations were also checked in a controlled headless
+VSCodium window: a successful command showed the success dot and a failing command showed the
+failure dot and overview-ruler mark. Environment-change UI is not asserted automatically; the
+wire assertions follow the bundled VSCodium 1.143 parser and integration scripts.

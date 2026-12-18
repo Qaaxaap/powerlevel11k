@@ -33,6 +33,7 @@ The matrix below was run against the old engine, with the instant prompt disable
 | Transient | zsh `zle-line-finish` + `reset-prompt` (old engine survey) | Passed for zsh |
 | Transient | fish `fish_transient_prompt` + `--final-rendering`; pwsh PSReadLine Enter handler + `InvokePrompt`; bash + ble.sh `prompt_ps1_final` | Current templates, covered by `tests/transient.rs`; not part of the old survey |
 | Transient | bash without ble.sh | No transient mechanism; keeps the full prompt |
+| Shell integration | OSC 133 `A/B/C/D` for zsh, fish, pwsh and bash + ble.sh; OSC 633 `A/B/C/D/E/P` with `F/G`, `H/I`, `P;Prompt`/`P;ContinuationPrompt`/`P;IsWindows` and `EnvSingle*` when the terminal is VS Code/VSCodium | Current templates, covered by `tests/osc.rs`; command decorations checked in a headless VSCodium 1.143 window; environment-change UI still needs a GUI check; plain bash lacks 633 `E`/`P;HasRichCommandDetection` |
 | Shell plugins | bash + ble.sh + fzf; zsh + zsh-autosuggestions + zsh-syntax-highlighting + fzf + zoxide; fish + fzf + zoxide; pwsh + PSReadLine | Passed for typing, Ctrl-R and resize |
 | Multiplexers | tmux 3.8, zellij 0.46.0, screen 5.0.2 | Passed for start, typing and resize |
 | Terminal | kitty 0.51.1 through Umbriel directed input | Passed for typing and column resize |
@@ -54,6 +55,10 @@ Not covered by the survey:
 
 - The interim instant prompt leaves two headers on screen at startup (#125, #113). It is a documented stopgap with an option, not a compatibility failure.
 - Ctrl-C updates the previous prompt directory in the engine. zsh re-runs its prompt, so the next command folds consistently; fish does not re-run `fish_prompt` on Ctrl-C and keeps the old ack fold until the next prompt, and pwsh's Ctrl-C re-prompt is unverified. This is a shell-specific tradeoff; the next prompt uses the recorded directory.
+- Plain bash has no preexec hook. It emits OSC 133/633 `C` from `PS0` and `D;status` from `PROMPT_COMMAND` by watching the history count, so a command excluded from history can miss `D`; it also lacks 633 `E` and the rich-detection property. Bash with ble.sh uses real `PREEXEC`/`POSTEXEC` hooks.
+- OSC 633 uses `VSCODE_NONCE` when VSCodium provides it and consumes it; without the variable, `E` and `EnvSingle*` carry an empty nonce field, `P;Cwd` omits it and VS Code treats those values as untrusted. The wire markers are covered by `tests/osc.rs`; command decorations were checked manually in a headless VSCodium 1.143 window (success and failure dots), but there is no automated VSCodium GUI assertion.
+- OSC 633 coverage follows what each shell can report: `F/G` and `P;ContinuationPrompt` come from zsh/bash `PS2` (pwsh also reports `ContinuationPrompt`); `H/I` cover zsh's right prompt and the fish right prompt; `P;PromptType`, `P;Task`, `SetMark` and `EnvJson` are not emitted. Environment reporting activates only with `VSCODE_SHELL_ENV_REPORTING`.
+- pwsh reports `D;0` or `D;1` rather than the native exit code, following VS Code's own prompt integration and avoiding a stale `$LASTEXITCODE`; bash captures the status before user `PROMPT_COMMAND` hooks run.
 - A header wider than the terminal wraps, which moves the input line down. Width calculation and truncation belong to the render work.
 - Other prompt managers (powerlevel10k, oh-my-posh, starship) replace the same prompt and must not run at the same time.
 - ble.sh passed the basic matrix. Other plugins that replace or wrap the bash line editor can change redraw timing and need their own tests.

@@ -15,14 +15,137 @@ set -g _p11k_last_rows $LINES
 set -g _p11k_prompted 0
 set -g _p11k_fold 0
 set -g _p11k_transient ''
+set -g _p11k_prompt_text ''
+set -g _p11k_markers 0
+set -g _p11k_cmd_started 0
 set -g fish_transient_prompt 0
+set -g _p11k_osc $P11K_OSC
+if set -q P11K_OSC; set -e P11K_OSC; end
+if set -q VSCODE_INJECTION; set -e VSCODE_INJECTION; end
+if set -q VSCODE_NONCE
+    set -g _p11k_nonce $VSCODE_NONCE
+    set -e VSCODE_NONCE
+else
+    set -g _p11k_nonce ''
+end
+set -g _p11k_env_vars
+if test "$_p11k_osc" = 633; and set -q VSCODE_SHELL_ENV_REPORTING
+    for key in (string split ',' -- $VSCODE_SHELL_ENV_REPORTING)
+        if string match -rq '^[A-Za-z_][A-Za-z0-9_]*$' -- $key
+            set -a _p11k_env_vars $key
+        end
+    end
+end
+if set -q VSCODE_SHELL_ENV_REPORTING; set -e VSCODE_SHELL_ENV_REPORTING; end
+if test "$_p11k_osc" = 633
+    set -g _p11k_mark_a (printf '\e]633;A\a')
+    set -g _p11k_mark_b (printf '\e]633;B\a')
+    set -g _p11k_mark_c (printf '\e]633;C\a')
+    set -g _p11k_mark_d (printf '\e]633;D;')
+    set -g _p11k_mark_e (printf '\e]633;E;')
+    set -g _p11k_mark_p (printf '\e]633;P;Cwd=')
+    set -g _p11k_mark_rich (printf '\e]633;P;HasRichCommandDetection=True\a')
+    set -g _p11k_mark_h (printf '\e]633;H\a')
+    set -g _p11k_mark_i (printf '\e]633;I\a')
+    set -g _p11k_mark_iswindows (printf '\e]633;P;IsWindows=False\a')
+    set -g _p11k_mark_prompt (printf '\e]633;P;Prompt=')
+else
+    set -g _p11k_osc 133
+    set -g _p11k_mark_a (printf '\e]133;A\a')
+    set -g _p11k_mark_b (printf '\e]133;B\a')
+    set -g _p11k_mark_c (printf '\e]133;C\a')
+    set -g _p11k_mark_d (printf '\e]133;D;')
+end
+
+function _p11k_escape_633
+    set -l s $argv[1]
+    set -l out ''
+    for c in (string split '' -- $s)
+        switch $c
+            case '\\'
+                set out "$out\\\\"
+            case ';'
+                set out "$out\\x3b"
+            case \n
+                set out "$out\\x0a"
+            case \t
+                set out "$out\\x09"
+            case \r
+                set out "$out\\x0d"
+            case '*'
+                set -l n (printf '%d' "'$c")
+                if test $n -lt 32 -o $n -eq 127
+                    set -l hex (printf '%02x' $n)
+                    set out "$out\\x$hex"
+                else
+                    set out "$out$c"
+                end
+        end
+    end
+    printf '%s' "$out"
+end
+
+function _p11k_preexec --on-event fish_preexec
+    set -g _p11k_cmd_started 1
+    printf 'c\t%s\n' $_p11k_gen >> $P11K_ANNOUNCE
+    if test "$_p11k_markers" != 1
+        return
+    end
+    if test "$_p11k_osc" = 633
+        set -l _esc (_p11k_escape_633 "$argv[1]")
+        printf '%s%s;%s\a%s' $_p11k_mark_e "$_esc" $_p11k_nonce $_p11k_mark_c
+    else
+        printf '%s' $_p11k_mark_c
+    end
+end
+
+function _p11k_emit_props
+    set -l _cwd (_p11k_escape_633 "$PWD")
+    printf '%s' $_p11k_mark_rich
+    if test -n "$_p11k_nonce"
+        printf '%s%s;%s\a' $_p11k_mark_p "$_cwd" $_p11k_nonce
+    else
+        printf '%s%s\a' $_p11k_mark_p "$_cwd"
+    end
+    if test -n "$_p11k_prompt_text"
+        set -l _prompt (_p11k_escape_633 "$_p11k_prompt_text")
+        printf '%s%s\a' $_p11k_mark_prompt "$_prompt"
+    end
+    printf '%s' $_p11k_mark_iswindows
+end
+
+function _p11k_emit_env
+    if test (count $_p11k_env_vars) -eq 0
+        return
+    end
+    set -l _start "EnvSingleStart;1;$_p11k_nonce"
+    set -l _end "EnvSingleEnd;$_p11k_nonce"
+    printf '\e]633;%s\a' $_start
+    for _key in $_p11k_env_vars
+        if set -q $_key
+            set -l _value $$_key
+            set -l _esc (_p11k_escape_633 "$_value")
+            printf '\e]633;EnvSingleEntry;%s;%s;%s\a' $_key "$_esc" $_p11k_nonce
+        end
+    end
+    printf '\e]633;%s\a' $_end
+end
 
 # Remember the size that belonged to the last prompt after a command. A later size change can
 # then only mean a resize while the prompt was visible, where the prompt is redrawn in place.
 function _p11k_postexec --on-event fish_postexec
+    set -l _status $status
     set -g _p11k_last_cols $COLUMNS
     set -g _p11k_last_rows $LINES
+    if test "$_p11k_cmd_started" = 1
+        set -g _p11k_cmd_started 0
+        if test "$_p11k_markers" = 1
+            printf '%s%s\a' $_p11k_mark_d $_status
+        end
+    end
 end
+
+printf 'e\t1\n' >> $P11K_ANNOUNCE
 
 function _p11k_read_ack
     set -l _expected $argv[1]
@@ -33,7 +156,7 @@ function _p11k_read_ack
             while read -l _line
                 set -a _ack $_line
             end < "$P11K_ACK"
-            if test (count $_ack) -ge 7
+            if test (count $_ack) -ge 9
                 if test "$_ack[7]" = "$_expected"
                     rm -f "$P11K_ACK"
                     set -g _p11k_rows $_ack[1]
@@ -43,6 +166,8 @@ function _p11k_read_ack
                     set -g _p11k_indent $_ack[6]
                     set -g _p11k_fold $_ack[2]
                     set -g _p11k_transient $_ack[8]
+                    set -g _p11k_prompt_text $_ack[9]
+                    set -g _p11k_markers 1
                     return 0
                 end
             end
@@ -55,8 +180,8 @@ end
 
 function fish_prompt
     if test "$argv[1]" = "--final-rendering"
-        if test "$_p11k_fold" = 1; and test -n "$_p11k_transient"
-            printf '%s' "$_p11k_transient"
+        if test "$_p11k_markers" = 1; and test "$_p11k_fold" = 1; and test -n "$_p11k_transient"
+            printf '%s%s%s' $_p11k_mark_a "$_p11k_transient" $_p11k_mark_b
         end
         return
     end
@@ -85,8 +210,13 @@ function fish_prompt
             printf '\n%.0s' (seq 1 $_p11k_rows)
         end
         printf '\e]1337;p11k;p;%s\a%s' "$_p11k_gen" "$_old_left"
+        if test "$_p11k_markers" = 1
+            printf '%s' $_p11k_mark_b
+        end
         return
     end
+    set -g _p11k_markers 0
+    set -g _p11k_prompt_text ''
     set -g _p11k_gen (math $_p11k_gen + 1)
     rm -f "$P11K_ACK"
     printf 'h\t%s\n' "$_p11k_gen" >> "$P11K_ANNOUNCE"
@@ -111,12 +241,19 @@ function fish_prompt
         set _left "$_p11k_left"
         set _right "$_p11k_right"
     end
+    if test "$_p11k_osc" = 633; and test "$_p11k_markers" = 1
+        _p11k_emit_props
+        _p11k_emit_env
+    end
     printf '\r'
     if test "$_p11k_rows" -gt 0
         printf '\n%.0s' (seq 1 $_p11k_rows)
     end
     if test $_acked -eq 1
         printf '\e]1337;p11k;p;%s\a%s' "$_p11k_gen" "$_left"
+        if test "$_p11k_markers" = 1
+            printf '%s' $_p11k_mark_b
+        end
     else
         printf '%s' "$_left"
     end
@@ -127,7 +264,11 @@ function fish_right_prompt
         return
     end
     if test "$_p11k_input" = 1; and test -n "$_p11k_right"
-        printf '%s' "$_p11k_right"
+        if test "$_p11k_osc" = 633; and test "$_p11k_markers" = 1
+            printf '%s%s%s' $_p11k_mark_h "$_p11k_right" $_p11k_mark_i
+        else
+            printf '%s' "$_p11k_right"
+        end
         if test "$_p11k_indent" -gt 0
             string repeat -n $_p11k_indent ' '
         end

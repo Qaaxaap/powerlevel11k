@@ -18,10 +18,10 @@ use crate::cli::Cli;
 use crate::config;
 use crate::config::compile::CompiledTheme;
 use crate::config::raw::TransientPrompt;
-use crate::escape::ESC;
+use crate::escape::{ESC, MarkerProtocol};
 use crate::i18n;
 use crate::logging;
-use crate::protocol::{PromptAck, PromptPiece, PromptRequests, PromptSignal};
+use crate::protocol::{Announcement, Announcements, PromptAck, PromptPiece, PromptSignal};
 use crate::pty::{RawMode, tty_size};
 use crate::refresh::{PromptRefresh, RefreshOutcome, SignalAction};
 use crate::render;
@@ -218,8 +218,9 @@ pub fn run() -> anyhow::Result<()> {
     })?;
     let mut system = System::new().ok();
     let mut prompt_signal = PromptSignal::new();
-    let mut prompt_requests = PromptRequests::new();
+    let mut announcements = Announcements::new();
     let mut prompt = PromptRefresh::new();
+    let osc = MarkerProtocol::detect();
     let mut terminated = false;
     loop {
         let (stdin_ready, master_ready, resize_ready, terminate_ready, announce_ready) = {
@@ -287,15 +288,15 @@ pub fn run() -> anyhow::Result<()> {
         }
 
         if announce_ready {
-            let mut requests = Vec::new();
+            let mut events = Vec::new();
             if let Some(announce) = &announce {
                 let mut input = [0u8; 1024];
                 loop {
                     match announce.read(&mut input) {
                         Ok(0) => break,
                         Ok(n) => {
-                            prompt_requests.push(&input[..n]);
-                            requests.extend(prompt_requests.take_requests());
+                            announcements.push(&input[..n]);
+                            events.extend(announcements.take_events());
                         }
                         Err(Errno::AGAIN) => break,
                         Err(Errno::INTR) => continue,
@@ -303,16 +304,26 @@ pub fn run() -> anyhow::Result<()> {
                     }
                 }
             }
-            for generation in requests {
+            for event in events {
+                let generation = match event {
+                    Announcement::ShellEvents(enabled) => {
+                        prompt.set_shell_events(enabled);
+                        continue;
+                    }
+                    Announcement::CommandSubmitted(generation) => {
+                        prompt.record_command_submitted(generation);
+                        continue;
+                    }
+                    Announcement::Prompt(generation) => generation,
+                };
                 let cwd = child_cwd(child_pid, &mut system, &startup_cwd);
                 let transient_mode = config
                     .as_ref()
                     .map_or(TransientPrompt::Off, |theme| theme.layout.transient_prompt);
-                // `same-dir` compares with the cwd of the last finished prompt, not with the last
-                // request. A redraw or re-request before Enter/Ctrl-C therefore keeps this
-                // prompt's fold decision.
+                // `same-dir` compares with the cwd of the last submitted command. A prompt
+                // re-request before the shell's command event keeps this prompt's fold decision.
                 let fold = transient_mode.folds(prompt.last_prompt_cwd(), &cwd);
-                prompt.begin_request(&cwd);
+                prompt.begin_request(generation, &cwd);
                 let rendered =
                     render_current(&config, selected_shell, &cwd, terminal_cols, terminal_rows);
                 let transient_prompt = render::transient_prompt();
@@ -326,6 +337,7 @@ pub fn run() -> anyhow::Result<()> {
                         right_indent: 0,
                         generation,
                         transient_prompt: transient_prompt.to_owned(),
+                        prompt_text: String::new(),
                     },
                     |rendered| rendered.ack(generation, fold, transient_prompt),
                 );
@@ -339,6 +351,11 @@ pub fn run() -> anyhow::Result<()> {
                 // The shell can only reserve the header rows after it has read the ack. When the
                 // write fails, painting those rows would cover command output or the input line.
                 if acked {
+                    // Without a theme there is no header to paint, but the prompt-ready signal
+                    // still marks the start of the prompt; a marker-only prompt writes A on the
+                    // input row so B/C/D stay paired with A.
+                    let rendered = rendered
+                        .or_else(|| Some(render::marker_only_prompt(terminal_cols, terminal_rows)));
                     prompt.record_ack(generation, &cwd, rendered);
                 } else {
                     prompt.ack_failed();
@@ -351,12 +368,7 @@ pub fn run() -> anyhow::Result<()> {
             if n == 0 {
                 break;
             }
-            if prompt.input(&buf[..n]) {
-                // The input row becomes the first row of command output. Mark it before the shell
-                // sees Enter, so a terminal with shell integration stops treating the rows above
-                // as the live prompt and reports that a command is running while it is.
-                render::write_output_start(&mut stdout)?;
-            }
+            prompt.input(&buf[..n]);
             writer.write_all(&buf[..n])?;
             writer.flush()?;
         }
@@ -401,6 +413,7 @@ pub fn run() -> anyhow::Result<()> {
                                 &mut prompt,
                                 &rendered,
                                 terminal_cols,
+                                osc,
                             )?;
                         }
                         SignalAction::Refresh => {
@@ -419,6 +432,7 @@ pub fn run() -> anyhow::Result<()> {
                                         &mut prompt,
                                         &rendered,
                                         terminal_cols,
+                                        osc,
                                     )?;
                                 }
                                 RefreshOutcome::NeedsHandshake {
@@ -539,12 +553,13 @@ fn paint_prompt_header(
     prompt: &mut PromptRefresh,
     rendered: &render::RenderedPrompt,
     columns: u16,
+    osc: MarkerProtocol,
 ) -> std::io::Result<()> {
     let clear_rows = prompt.rows_to_clear(columns, rendered.header_rows);
     if clear_rows > 0 {
         render::remove_reflowed_rows(stdout, rendered.header_rows, clear_rows)?;
     }
-    render::paint_header(stdout, &rendered.header)?;
+    render::paint_header(stdout, &rendered.header, osc)?;
     prompt.record_paint(rendered);
     Ok(())
 }
@@ -710,11 +725,18 @@ mod tests {
             old.reflow_extra_rows(60)
         );
         let mut painted = Vec::new();
-        paint_prompt_header(&mut painted, &mut prompt, &new, 60).expect("paint");
+        paint_prompt_header(
+            &mut painted,
+            &mut prompt,
+            &new,
+            60,
+            MarkerProtocol::FinalTerm,
+        )
+        .expect("paint");
 
         let mut expected = Vec::new();
         render::remove_reflowed_rows(&mut expected, new.header_rows, extra).expect("remove");
-        render::paint_header(&mut expected, &new.header).expect("paint");
+        render::paint_header(&mut expected, &new.header, MarkerProtocol::FinalTerm).expect("paint");
         assert_eq!(painted, expected);
     }
 
