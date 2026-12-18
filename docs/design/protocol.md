@@ -11,6 +11,36 @@ input row. The generation is the prompt request that produced the header. The te
 unknown OSC; the engine removes it from the forwarded stream and paints the header only when its
 generation matches the pending or most recently acked header.
 
+## Shell-integration markers
+
+Every header paint writes `ESC ] 133 ; A ; redraw=0 BEL` at the first header row: after moving
+above the input row for the new prompt, for a resize repaint, for a pwsh F12 redraw, and for a
+refresh after Ctrl-L or another prompt redraw. When there are no header rows, the marker goes on
+the input row. Terminals that track shell integration use the marker for prompt navigation and
+`cursor_at_prompt`. The `redraw=0` parameter is the shell-redraw protocol extension: it tells a
+terminal that would otherwise clear the live prompt on resize and wait for the shell to redraw it
+that this prompt must not be cleared. The terminal then reflows it like ordinary history. Terminals
+that reflow the screen but do not implement the extension ignore the parameter and reflow the
+prompt themselves. `redraw=0` only disables prompt clearing; it does not make a non-reflowing
+terminal wrap old lines. This path therefore assumes the terminal reflows on width changes (see
+the known limits). With that assumption the engine needs no terminal detection and no
+terminal-specific repaint path. Writing the marker on every paint matters: a marker written once
+before the ack would be left on the input row by a pwsh F12 redraw and would be erased by Ctrl-L,
+so the marker would no longer identify the prompt.
+
+When an Enter at the prompt submits a command, the engine writes `ESC ] 133 ; C BEL` before it
+forwards the Enter to the shell. This marks the old input row as the start of command output.
+Terminals that track shell integration treat the prompt above as history for the duration of the
+command, and `cursor_at_prompt` reports false while the command runs. The engine does not write
+`133;D`; it learns the command result with the next prompt request, not from the input stream. The
+old prompt is not repainted while a command runs: the shell has no active input row then, and
+moving a header over output or a full-screen program would corrupt it. The new prompt after the
+command is marked with `133;A;redraw=0` when it is painted at the current width.
+
+The command-start marker is inferred from input, not reported by the shell template. See the
+typeahead and command-start limits below. Since the prompt uses `redraw=0`, a missing `133;C`
+affects prompt navigation and `cursor_at_prompt`, but not the reflow itself.
+
 ## Ack
 
 The engine writes the ack atomically to `P11K_ACK`. The format is line-oriented and has seven
@@ -66,7 +96,10 @@ shell increments the generation and announces prompt state
 → engine writes the ack with the same generation
 → shell accepts the matching ack and installs the prompt strings
 → shell prints the reserved rows, the prompt-ready signal with the generation and the input row
-→ engine paints the header when a matching signal reaches it
+→ engine paints the header and its prompt-start marker when a matching signal reaches it
+→ user submits a command: engine writes the command-start marker, then forwards the Enter
+→ shell runs the command; its old prompt is history, not a live prompt
+→ shell announces the next prompt, starting a new handshake
 ```
 
 When `layout.input` is absent, the handshake still reserves the header rows; the ack carries
@@ -101,15 +134,16 @@ The initial implementation renders synchronously. Generation matching makes a la
 discard. On a resize the engine keeps the current prompt snapshot, resizes the pty immediately,
 and records the header snapshot last painted on screen. The previous header's physical rows are
 computed at paint time from that painted snapshot and the current width, not from an earlier
-resize; a resize back to the old width therefore does not clear by a larger intermediate count.
+resize; a resize back to the old width therefore does not remove by a larger intermediate count.
 A pending header rendered for an older terminal size is re-rendered before it is painted. A
-repaint clears the rows of the previous header that the new header does not cover, then paints
-the new header over the rows the shell reserved. Clearing before the paint is what makes
-terminals with different reflow behavior agree: kitty moves the cursor with the reflowed content
-and leaves the extra rows above the prompt, while tmux keeps the cursor on its screen row and
-pushes the extra rows into scrollback. After a clear the paint fills the header rows again, so a
-clear that reaches rows already in scrollback and a clear that stops at the top of the screen
-both end with the new header complete.
+repaint removes the rows of the previous header that the new header does not cover with DL
+(`CSI M`), so the history, the new header and the input row close up instead of leaving blank
+rows. The terminal reflows the old prompt first; `133;A;redraw=0` keeps prompt-clearing terminals
+on that reflow path, so every reflowing terminal presents the same old-header geometry to the
+engine. Removing before the paint absorbs the different cursor and scrollback behaviour of kitty,
+tmux and other terminals: after DL the input row is back at the cursor and the paint fills the
+header rows above it. A removal that reaches rows already in scrollback and one that stops at the top of
+the screen both end with the new header complete.
 
 bash and zsh reprint their old prompt and signal, which reaches the refresh path above. readline
 clears its visible prompt lines and, for a multi-line prompt, redraws only the last line, so the
@@ -126,7 +160,9 @@ output. The handler passes `[Console]::CursorTop` as the Y argument: without it 
 uses PSReadLine's cached initial row, which is stale after a resize reflowed lines above the
 prompt, and writes the new prompt below the old header. This keeps repeated width changes from
 stacking one header per resize. Resize is ignored while a command runs, because the header must
-not move over its output. Transient folding is still follow-up work.
+not move over its output. Transient folding is still follow-up work. The resize repaint
+decisions and the limits behind this order are recorded in the
+[resize repaint note](notes/2026-12-18-resize-repaint.md).
 
 Known limit: a prompt started in a short terminal reserves a clipped header height. Growing the
 terminal later needs a new prompt request before the extra rows exist; bash and zsh do not
@@ -134,11 +170,12 @@ re-announce the header on resize, and fish reprints the previous ack on a visibl
 so they show the clipped layout until the next prompt. pwsh requests a new ack on its F12
 redraw.
 
-Known limit: rows that terminal reflow has already moved into scrollback cannot be erased.
-Resizing narrower wraps the previous header before the engine can repaint it; the engine clears
-the extra rows above the visible prompt, but earlier copies can remain in scrollback. zsh shows
-one copy per distinct width when the width is stepped and each step settles before the next;
-once a resize settles, the current prompt has one header in the visible pane.
+Known limit: rows that terminal reflow has already moved into scrollback cannot be removed.
+Resizing narrower wraps the previous header before the engine can repaint it; the engine removes
+the extra rows above the visible prompt with DL (`CSI M`), but earlier copies can remain in
+scrollback. zsh shows one copy per distinct width when the width is stepped and each step settles
+before the next. Terminals can also scroll reflowed history into scrollback to keep the cursor row;
+Alacritty does this in the tested setup.
 
 Known limit: a terminal that restores scrollback rows when its height grows (tmux) can bring
 earlier clipped header rows back above the prompt. When a prompt was painted in a terminal
@@ -148,7 +185,7 @@ row. The new header, input row and buffer are correct, and command output above 
 preserved. The old rows stay on screen until later output or scrolling moves them out of view; a
 new prompt does not remove them. The earlier implementation also left a fragment in this case.
 
-Known limit: a wrapped input buffer moves the cursor off the first input row. The clear and
+Known limit: a wrapped input buffer moves the cursor off the first input row. The row removal and
 paint count rows from the input row, so an old ruler row can stay above the new prompt in that
 case. The new header and typed buffer remain correct; only the old row is left behind. These
 rows are also what ends up in scrollback when the terminal has already reflowed them.
@@ -156,8 +193,28 @@ rows are also what ends up in scrollback when the terminal has already reflowed 
 The pwsh template binds F12 to `InvokePrompt`, so F12 is reserved while p11k runs; rebinding it
 after startup disables the automatic resize redraw until the next prompt.
 
-Known limit: typeahead. The current templates do not report command start. If the user submits a
-command while another command is running, the next prompt signal still resets the phase to
-`Prompt`; a command that immediately consumes the queued line can then print a matching prompt
-OSC sequence while the phase says `Prompt`. Shell command-start events are needed to close this
-gap. A resize in that window can also send the pwsh redraw key before the queued command starts.
+Known limit: the row-removal path requires the terminal to reflow content when its width
+changes. `133;A;redraw=0` only stops a shell-redraw terminal from clearing the live prompt; it
+does not make a non-reflowing terminal wrap old lines. On a terminal that keeps old rows in place, a
+shell redraw leaves only `new_header_rows` above the cursor while the engine still counts
+`old_header_rows + reflow_extra_rows`; DL (`CSI M`) then removes history rows above the prompt. The
+old in-place clearing had the same assumption. Modern GUI terminals checked here reflow: kitty,
+foot, Alacritty, Konsole, tmux and xterm.js/VSCodium were run; Ghostty, iTerm2, WezTerm and VTE
+were checked from sources and reports only. Classic non-reflowing terminals such as xterm, st
+without a reflow patch, and GNU screen are not supported; urxvt reflows only in some modes. A
+terminal that clears the live prompt on resize without honouring `redraw=0` has the same failure
+mode; kitty has supported `redraw=0` in every version that clears prompts, and Ghostty implements
+the extension (not run). A terminal without DL would fail differently; DL is part of ANSI/VT and
+present in the tested terminals.
+
+Known limit: typeahead and command starts other than Enter. The current templates do not report
+command start; `133;C` is inferred from an Enter read while the prompt phase is active. If the user
+submits a command while another command is running, or a shell accepts a line through another key
+or widget (for example zsh's Ctrl-O accept-line-and-down-history), the engine sends no `133;C`;
+`cursor_at_prompt` can read true while the command runs and prompt navigation loses the command
+boundary. A multi-line continuation emits `133;C` on its first Enter before the command actually
+starts. When the marker is sent, it sits on the old input row rather than the first row after the
+shell's newline, so terminal output-selection features may include the prompt and command line.
+Shell-side preexec events are needed to close these gaps. A typeahead command can also print a
+matching prompt OSC sequence while the phase says `Prompt`; a resize in that window can send the
+pwsh redraw key before the queued command starts.

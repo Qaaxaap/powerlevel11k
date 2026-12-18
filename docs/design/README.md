@@ -6,3 +6,4 @@
 - [Prompt protocol](protocol.md): the prompt-ready signal, ack wire format and the handshake order.
 - [Segment catalogue](segments.md): the target segment set, p10k mapping, refresh behavior, platforms and data sources.
 - [Maintenance note](notes/README.md): maintenance, design and implementation notes.
+- [Resize repaint note](notes/2026-12-18-resize-repaint.md): the resize repaint decisions, implementation notes and known limits (Chinese).

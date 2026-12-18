@@ -19,6 +19,8 @@ The shell template prints a fixed number of blank rows followed by a zero-width 
 
 The engine forwards ordinary pty bytes without parsing them. The signal is the only output it interprets. A resize sends `SIGWINCH` to both sides: the engine repaints the header, the shell repaints its prompt. `vim`, `less` and other full-screen programs take the alternate screen, where the header is not visible; it returns with the next shell prompt.
 
+The resize repaint decisions, implementation notes and known limits are recorded in the [resize repaint note](notes/2026-12-18-resize-repaint.md).
+
 The instant header is painted before the shell starts. The old implementation moved the cursor up a fixed number of rows and overwrote the area in place. That approach raced with the shell, so the interim version leaves the instant rows above the real header instead of erasing them. The double line at startup is that interim behaviour. `instant-prompt #false` disables it. A cleaner in-place redraw is tracked in issue #125.
 
 ## Compatibility survey
