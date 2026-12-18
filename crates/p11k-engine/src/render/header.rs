@@ -35,7 +35,12 @@ pub(crate) struct RenderedPrompt {
 }
 
 impl RenderedPrompt {
-    pub(crate) fn ack(&self, generation: u64) -> crate::protocol::PromptAck {
+    pub(crate) fn ack(
+        &self,
+        generation: u64,
+        fold: bool,
+        transient_prompt: &str,
+    ) -> crate::protocol::PromptAck {
         let (input_left, input_right) = self
             .input
             .as_ref()
@@ -43,12 +48,13 @@ impl RenderedPrompt {
             .unwrap_or_default();
         crate::protocol::PromptAck {
             header_rows: self.header_rows,
-            fold: false,
+            fold,
             input_row: self.input.is_some(),
             input_left,
             input_right,
             right_indent: self.right_indent,
             generation,
+            transient_prompt: transient_prompt.to_owned(),
         }
     }
 
@@ -536,7 +542,7 @@ mod tests {
 
     #[test]
     fn ack_marks_whether_the_input_row_exists() {
-        let ack = render(Shell::Zsh, 24).ack(9);
+        let ack = render(Shell::Zsh, 24).ack(9, false, "❯ ");
         assert!(ack.input_row);
         assert_eq!(ack.input_left, "ILIN");
         assert_eq!(ack.input_right, "RPIS");
@@ -566,7 +572,7 @@ mod tests {
         .expect("prompt renders");
         assert!(prompt.input.is_none());
         assert_eq!(
-            prompt.ack(10),
+            prompt.ack(10, false, "❯ "),
             PromptAck {
                 header_rows: 1,
                 fold: false,
@@ -575,6 +581,7 @@ mod tests {
                 input_right: String::new(),
                 right_indent: 1,
                 generation: 10,
+                transient_prompt: "❯ ".to_owned(),
             }
         );
     }

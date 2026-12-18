@@ -13,6 +13,9 @@ set -g _p11k_indent 1
 set -g _p11k_last_cols $COLUMNS
 set -g _p11k_last_rows $LINES
 set -g _p11k_prompted 0
+set -g _p11k_fold 0
+set -g _p11k_transient ''
+set -g fish_transient_prompt 0
 
 # Remember the size that belonged to the last prompt after a command. A later size change can
 # then only mean a resize while the prompt was visible, where the prompt is redrawn in place.
@@ -38,6 +41,8 @@ function _p11k_read_ack
                     set -g _p11k_left $_ack[4]
                     set -g _p11k_right $_ack[5]
                     set -g _p11k_indent $_ack[6]
+                    set -g _p11k_fold $_ack[2]
+                    set -g _p11k_transient $_ack[8]
                     return 0
                 end
             end
@@ -49,6 +54,12 @@ function _p11k_read_ack
 end
 
 function fish_prompt
+    if test "$argv[1]" = "--final-rendering"
+        if test "$_p11k_fold" = 1; and test -n "$_p11k_transient"
+            printf '%s' "$_p11k_transient"
+        end
+        return
+    end
     set -e P11K_ENGINE
     set -l _resized 0
     if test $COLUMNS != $_p11k_last_cols; or test $LINES != $_p11k_last_rows
@@ -84,9 +95,15 @@ function fish_prompt
     set -g _p11k_left '❯ '
     set -g _p11k_right ''
     set -g _p11k_indent 1
+    set -g _p11k_fold 0
+    set -g _p11k_transient ''
     set -l _acked 0
     if _p11k_read_ack $_p11k_gen
         set _acked 1
+    end
+    set -g fish_transient_prompt 0
+    if test "$_p11k_fold" = 1; and test -n "$_p11k_transient"
+        set -g fish_transient_prompt 1
     end
     set -l _left '❯ '
     set -l _right ''
@@ -106,6 +123,9 @@ function fish_prompt
 end
 
 function fish_right_prompt
+    if test "$argv[1]" = "--final-rendering"
+        return
+    end
     if test "$_p11k_input" = 1; and test -n "$_p11k_right"
         printf '%s' "$_p11k_right"
         if test "$_p11k_indent" -gt 0

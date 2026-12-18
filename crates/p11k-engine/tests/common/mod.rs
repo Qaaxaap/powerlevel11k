@@ -113,6 +113,18 @@ impl Session {
         Self::spawn(shell, rc, None, false, &[], None)
     }
 
+    /// Start a supported shell with both a config and a user rc.
+    pub(crate) fn start_with_config_and_rc(shell: &str, config: &str, rc: &str) -> Self {
+        Self::spawn(
+            Some(shell),
+            Some(rc),
+            None,
+            false,
+            &[(".config/p11k/config.toml", config)],
+            None,
+        )
+    }
+
     /// Start a login shell with files written into an isolated HOME.
     pub(crate) fn start_login(shell: &str, files: &[(&str, &str)]) -> Self {
         Self::spawn(Some(shell), None, None, true, files, None)

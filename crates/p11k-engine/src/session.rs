@@ -261,11 +261,12 @@ mod tests {
             input_right: "git ".to_owned(),
             right_indent: 2,
             generation: 7,
+            transient_prompt: "❯ ".to_owned(),
         };
         session.write_ack(&ack).expect("write the ack");
         assert_eq!(
             std::fs::read_to_string(base.join("ack")).unwrap(),
-            "4\n0\n1\n❯ \ngit \n2\n7\n"
+            "4\n0\n1\n❯ \ngit \n2\n7\n❯ \n"
         );
         assert!(!base.join("ack.tmp").exists());
     }
@@ -285,6 +286,7 @@ mod tests {
             input_right: String::new(),
             right_indent: 1,
             generation: 3,
+            transient_prompt: "❯ ".to_owned(),
         };
         session.write_ack(&valid).expect("write the valid ack");
         let invalid = PromptAck {
@@ -294,7 +296,7 @@ mod tests {
         assert!(session.write_ack(&invalid).is_err());
         assert_eq!(
             std::fs::read_to_string(base.join("ack")).unwrap(),
-            "2\n0\n1\n❯ \n\n1\n3\n"
+            "2\n0\n1\n❯ \n\n1\n3\n❯ \n"
         );
         assert!(!base.join("ack.tmp").exists());
     }

@@ -153,3 +153,59 @@ fn parses_states_roles_and_parts() {
     assert!(dir.parts.left.is_some());
     assert!(dir.roles.contains_key("ANCHOR"));
 }
+
+#[test]
+fn parses_the_transient_prompt_modes() {
+    for (text, expected) in [
+        ("off", TransientPrompt::Off),
+        ("always", TransientPrompt::Always),
+        ("same-dir", TransientPrompt::SameDir),
+    ] {
+        let theme: ThemeFile = toml::from_str(&format!(
+            r#"
+                version = 1
+                [layout]
+                left = []
+                right = []
+                transient-prompt = "{text}"
+            "#
+        ))
+        .expect("transient mode parses");
+        assert_eq!(theme.layout.transient_prompt, expected);
+    }
+}
+
+#[test]
+fn transient_prompt_defaults_to_off() {
+    let theme: ThemeFile = toml::from_str(MINIMAL).expect("minimal config parses");
+    assert_eq!(theme.layout.transient_prompt, TransientPrompt::Off);
+}
+
+#[test]
+fn transient_fold_modes_follow_the_previous_prompt_directory() {
+    use std::path::Path;
+    let current = Path::new("/work");
+    assert!(!TransientPrompt::Off.folds(Some(current), current));
+    assert!(TransientPrompt::Always.folds(None, current));
+    assert!(!TransientPrompt::SameDir.folds(None, current));
+    assert!(TransientPrompt::SameDir.folds(Some(current), current));
+    assert!(!TransientPrompt::SameDir.folds(Some(Path::new("/other")), current));
+}
+
+#[test]
+fn rejects_an_unknown_transient_prompt_with_the_localized_message() {
+    let error = toml::from_str::<ThemeFile>(
+        r#"
+            version = 1
+            [layout]
+            left = []
+            right = []
+            transient-prompt = "sometimes"
+        "#,
+    )
+    .expect_err("an unknown mode must fail");
+    assert!(
+        error.to_string().contains("transient-prompt must be"),
+        "{error}"
+    );
+}

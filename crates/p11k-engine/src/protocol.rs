@@ -13,8 +13,9 @@ const MAX_GENERATION_DIGITS: usize = 20;
 /// The prompt shape returned to the shell after a render.
 ///
 /// The wire format is one value per line: header rows, fold flag, whether `layout.input` exists,
-/// input-row left, input-row right, right indent and generation. The fold flag is reserved for
-/// transient prompts and is currently always false. Input strings must not contain a line break.
+/// input-row left, input-row right, right indent, generation and the transient prompt string.
+/// The fold flag tells the shell whether the current prompt folds when the command is submitted.
+/// Input strings must not contain a line break.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PromptAck {
     pub(crate) header_rows: usize,
@@ -24,6 +25,7 @@ pub(crate) struct PromptAck {
     pub(crate) input_right: String,
     pub(crate) right_indent: u32,
     pub(crate) generation: u64,
+    pub(crate) transient_prompt: String,
 }
 
 impl PromptAck {
@@ -31,20 +33,22 @@ impl PromptAck {
         for (name, value) in [
             ("input-left", &self.input_left),
             ("input-right", &self.input_right),
+            ("transient-prompt", &self.transient_prompt),
         ] {
             if value.contains(['\n', '\r']) {
                 return Err(format!("the prompt {name} contains a line break"));
             }
         }
         Ok(format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
             self.header_rows,
             u8::from(self.fold),
             u8::from(self.input_row),
             self.input_left,
             self.input_right,
             self.right_indent,
-            self.generation
+            self.generation,
+            self.transient_prompt
         ))
     }
 
@@ -84,6 +88,10 @@ impl PromptAck {
             .ok_or_else(|| "prompt ack has no generation value".to_owned())?
             .parse()
             .map_err(|_| "prompt ack has an invalid generation".to_owned())?;
+        let transient_prompt = lines
+            .next()
+            .ok_or_else(|| "prompt ack has no transient-prompt value".to_owned())?
+            .to_owned();
         if lines.next().is_some() {
             return Err("prompt ack has extra lines".to_owned());
         }
@@ -95,14 +103,15 @@ impl PromptAck {
             input_right,
             right_indent,
             generation,
+            transient_prompt,
         })
     }
 }
 
 /// Counts complete prompt announcement lines from the shell.
 ///
-/// The initial protocol only needs one message: `h\t<generation>`, which asks the engine to
-/// render the prompt shape and write an ack for that generation. Unknown lines are ignored.
+/// `h\t<generation>` asks the engine to render the prompt shape and write an ack for that
+/// generation. Unknown lines are ignored.
 pub(crate) struct PromptRequests {
     pending: Vec<u8>,
     requests: Vec<u64>,
@@ -304,9 +313,10 @@ mod tests {
             input_right: "git ".to_owned(),
             right_indent: 1,
             generation: 42,
+            transient_prompt: "❯ ".to_owned(),
         };
         let encoded = ack.encode().expect("ack encodes");
-        assert_eq!(encoded, "3\n0\n1\n❯ \ngit \n1\n42\n");
+        assert_eq!(encoded, "3\n0\n1\n❯ \ngit \n1\n42\n❯ \n");
         assert_eq!(PromptAck::decode(&encoded).expect("ack decodes"), ack);
     }
 
@@ -320,12 +330,13 @@ mod tests {
             input_right: String::new(),
             right_indent: 0,
             generation: 1,
+            transient_prompt: "❯ ".to_owned(),
         };
         assert!(ack.encode().is_err());
         assert!(PromptAck::decode("1\n0\n1\n\n\n0\n").is_err());
-        assert!(PromptAck::decode("1\n2\n1\n\n\n0\n1\n").is_err());
-        assert!(PromptAck::decode("1\n0\n1\n\n\n0\n1\nextra\n").is_err());
-        assert!(PromptAck::decode("1\n0\n1\n\n\n0\nx\n").is_err());
+        assert!(PromptAck::decode("1\n2\n1\n\n\n0\n1\n\n").is_err());
+        assert!(PromptAck::decode("1\n0\n1\n\n\n0\n1\nextra\n\n").is_err());
+        assert!(PromptAck::decode("1\n0\n1\n\n\n0\nx\n\n").is_err());
     }
 
     #[test]
@@ -338,9 +349,10 @@ mod tests {
             input_right: String::new(),
             right_indent: 0,
             generation: 5,
+            transient_prompt: String::new(),
         };
         let encoded = ack.encode().expect("ack encodes");
-        assert_eq!(encoded, "2\n0\n0\n\n\n0\n5\n");
+        assert_eq!(encoded, "2\n0\n0\n\n\n0\n5\n\n");
         assert_eq!(PromptAck::decode(&encoded).expect("ack decodes"), ack);
     }
 

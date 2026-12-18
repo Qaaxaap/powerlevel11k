@@ -62,6 +62,15 @@ pub(crate) struct PromptRefresh {
     pending: Option<(u64, RenderedPrompt)>,
     last: Option<(u64, RenderedPrompt)>,
     current: Option<CurrentPrompt>,
+    /// Working directory of the last prompt whose command line was submitted (Enter) or
+    /// interrupted (Ctrl-C). `same-dir` compares the next prompt's directory with it, matching
+    /// p10k's line-finish bookkeeping. A prompt re-request before that (pwsh F12/resize, bash +
+    /// ble.sh startup re-prompt) leaves it unchanged.
+    last_prompt_cwd: Option<PathBuf>,
+    /// Working directory of the prompt currently being requested or displayed, including when
+    /// its ack failed and the shell shows the fallback prompt. Enter/Ctrl-C copies it into
+    /// `last_prompt_cwd`.
+    current_prompt_cwd: Option<PathBuf>,
     /// The header currently painted on the screen. Reflow rows are computed from this snapshot
     /// and the current terminal width at paint time, so rapid resizes cannot clear by a stale
     /// row count.
@@ -76,9 +85,15 @@ impl PromptRefresh {
             pending: None,
             last: None,
             current: None,
+            last_prompt_cwd: None,
+            current_prompt_cwd: None,
             painted: None,
             input: InputTracker::new(),
         }
+    }
+
+    pub(crate) fn last_prompt_cwd(&self) -> Option<&Path> {
+        self.last_prompt_cwd.as_deref()
     }
 
     pub(crate) fn at_prompt(&self) -> bool {
@@ -86,9 +101,11 @@ impl PromptRefresh {
     }
 
     /// Clear the previous prompt before rendering a new request. A signal from the old prompt
-    /// must not paint it after the shell has started replacing it.
-    pub(crate) fn begin_request(&mut self) {
+    /// must not paint it after the shell has started replacing it. `cwd` is remembered as the
+    /// current prompt's directory even if its ack fails and the shell prints a fallback prompt.
+    pub(crate) fn begin_request(&mut self, cwd: &Path) {
         self.state = PromptState::Running;
+        self.current_prompt_cwd = Some(cwd.to_path_buf());
         self.pending = None;
         self.last = None;
         self.current = None;
@@ -96,7 +113,9 @@ impl PromptRefresh {
     }
 
     /// Record a successful ack. The header stays pending until the shell prints the prompt signal
-    /// that reserves its rows; the same header remains available for in-place redraws.
+    /// that reserves its rows; the same header remains available for in-place redraws. The cwd
+    /// used by `same-dir` advances when the command line finishes, not here, so a redraw or a
+    /// bash + ble.sh startup re-request does not change the fold decision.
     pub(crate) fn record_ack(
         &mut self,
         generation: u64,
@@ -120,6 +139,9 @@ impl PromptRefresh {
         self.pending = Some((generation, rendered));
     }
 
+    /// Record a failed ack. The shell still displays its fallback prompt; its directory is
+    /// recorded when Enter or Ctrl-C finishes that line, like a prompt with an ack. Recording it
+    /// here would treat a redraw/re-request before the line finishes as the next prompt.
     pub(crate) fn ack_failed(&mut self) {
         self.state = PromptState::Running;
         self.pending = None;
@@ -146,13 +168,20 @@ impl PromptRefresh {
 
     /// Update the prompt phase from input sent to the shell. Terminal replies are not typing, and
     /// Enter leaves the input line. Newlines inside a bracketed paste are pasted text, not Enter.
-    /// Returns true when an Enter submitted a command from the prompt, so the engine can mark the
-    /// old input row as the start of command output.
+    /// Enter and Ctrl-C record the current prompt's directory as the previous one for `same-dir`,
+    /// matching p10k's line-finish bookkeeping. Returns true when an Enter submitted a command
+    /// from the prompt, so the engine can mark the old input row as the start of command output.
     pub(crate) fn input(&mut self, bytes: &[u8]) -> bool {
         let mut command_started = false;
         for &byte in bytes {
             match self.input.feed(byte) {
                 InputEffect::Enter => {
+                    // Record even when the phase is still Running: typeahead can submit a
+                    // command before the prompt signal is consumed, and a fallback prompt has no
+                    // signal at all.
+                    if let Some(cwd) = self.current_prompt_cwd.clone() {
+                        self.last_prompt_cwd = Some(cwd);
+                    }
                     if self.state.at_prompt() {
                         command_started = true;
                     }
@@ -160,6 +189,14 @@ impl PromptRefresh {
                     // Old reflowed rows become history after submission; a later prompt must not
                     // clear rows above a header that is no longer being replaced.
                     self.painted = None;
+                }
+                InputEffect::Interrupt => {
+                    if let Some(cwd) = self.current_prompt_cwd.clone() {
+                        self.last_prompt_cwd = Some(cwd);
+                    }
+                    if self.state.at_prompt() {
+                        self.state = PromptState::Typing;
+                    }
                 }
                 InputEffect::Typing => {
                     if self.state.at_prompt() {
@@ -237,6 +274,7 @@ enum InputEffect {
     None,
     Typing,
     Enter,
+    Interrupt,
 }
 
 enum InputMode {
@@ -269,6 +307,8 @@ impl InputTracker {
                     InputEffect::None
                 } else if byte == b'\r' || byte == b'\n' {
                     InputEffect::Enter
+                } else if byte == 0x03 {
+                    InputEffect::Interrupt
                 } else {
                     InputEffect::Typing
                 }
@@ -287,6 +327,10 @@ impl InputTracker {
                     self.mode = InputMode::Ground;
                     InputEffect::Enter
                 }
+                0x03 => {
+                    self.mode = InputMode::Ground;
+                    InputEffect::Interrupt
+                }
                 _ => {
                     self.mode = InputMode::Ground;
                     InputEffect::Typing
@@ -295,7 +339,9 @@ impl InputTracker {
             InputMode::Csi(params) => {
                 if byte == ESC || byte < 0x20 || byte == 0x7f {
                     self.mode = InputMode::Ground;
-                    return if byte == b'\r' || byte == b'\n' {
+                    return if byte == 0x03 {
+                        InputEffect::Interrupt
+                    } else if byte == b'\r' || byte == b'\n' {
                         InputEffect::Enter
                     } else {
                         InputEffect::Typing
@@ -426,7 +472,7 @@ mod tests {
 
     fn acknowledged(cwd: &Path, rows: usize) -> PromptRefresh {
         let mut refresh = PromptRefresh::new();
-        refresh.begin_request();
+        refresh.begin_request(cwd);
         refresh.record_ack(2, cwd, Some(rendered(rows)));
         refresh
     }
@@ -436,7 +482,7 @@ mod tests {
         let mut refresh = PromptRefresh::new();
         assert_eq!(refresh.state, PromptState::Running);
 
-        refresh.begin_request();
+        refresh.begin_request(Path::new("/tmp"));
         refresh.record_ack(2, Path::new("/tmp"), Some(rendered(2)));
         assert_eq!(refresh.state, PromptState::Running);
 
@@ -469,7 +515,7 @@ mod tests {
         // Enter sent to a running command is not a new command start.
         assert!(!refresh.input(b"\r"));
 
-        refresh.begin_request();
+        refresh.begin_request(Path::new("/tmp"));
         refresh.record_ack(3, Path::new("/tmp"), Some(rendered(2)));
         assert_eq!(refresh.signal(3), SignalAction::Paint(rendered(2)));
         assert!(refresh.input(b"\r"));
@@ -502,7 +548,7 @@ mod tests {
             RefreshOutcome::Skipped
         );
 
-        refresh.begin_request();
+        refresh.begin_request(cwd);
         refresh.record_ack(3, cwd, Some(rendered(2)));
         assert_eq!(refresh.signal(3), SignalAction::Paint(rendered(2)));
         assert_eq!(refresh.state, PromptState::Prompt);
@@ -515,7 +561,7 @@ mod tests {
         refresh.input(b"a");
         assert_eq!(refresh.state, PromptState::Typing);
 
-        refresh.begin_request();
+        refresh.begin_request(Path::new("/tmp"));
         refresh.record_ack(3, Path::new("/tmp"), Some(rendered(2)));
         assert_eq!(refresh.signal(3), SignalAction::Paint(rendered(2)));
         assert_eq!(refresh.state, PromptState::Prompt);
@@ -654,6 +700,85 @@ mod tests {
     }
 
     #[test]
+    fn the_previous_prompt_directory_advances_when_the_line_finishes() {
+        let mut refresh = PromptRefresh::new();
+        assert_eq!(refresh.last_prompt_cwd(), None);
+        refresh.begin_request(Path::new("/work"));
+        refresh.record_ack(2, Path::new("/work"), Some(rendered(2)));
+        assert_eq!(refresh.last_prompt_cwd(), None);
+
+        // The prompt is visible; Enter submits its command and records /work.
+        assert_eq!(refresh.signal(2), SignalAction::Paint(rendered(2)));
+        assert!(refresh.input(b"\r"));
+        assert_eq!(refresh.last_prompt_cwd(), Some(Path::new("/work")));
+
+        refresh.begin_request(Path::new("/other"));
+        refresh.record_ack(3, Path::new("/other"), Some(rendered(2)));
+        assert_eq!(refresh.last_prompt_cwd(), Some(Path::new("/work")));
+    }
+
+    #[test]
+    fn a_re_request_or_redraw_before_enter_leaves_the_previous_directory_alone() {
+        let mut refresh = PromptRefresh::new();
+        refresh.begin_request(Path::new("/work"));
+        refresh.record_ack(2, Path::new("/work"), Some(rendered(2)));
+        assert_eq!(refresh.signal(2), SignalAction::Paint(rendered(2)));
+        // bash + ble.sh re-requests its first prompt before any command; pwsh F12 does too.
+        refresh.begin_request(Path::new("/work"));
+        refresh.record_ack(3, Path::new("/work"), Some(rendered(2)));
+        assert_eq!(refresh.last_prompt_cwd(), None);
+        assert_eq!(refresh.signal(3), SignalAction::Paint(rendered(2)));
+        assert!(refresh.input(b"\r"));
+        assert_eq!(refresh.last_prompt_cwd(), Some(Path::new("/work")));
+    }
+
+    #[test]
+    fn ctrl_c_records_the_interrupted_prompt_directory() {
+        let mut refresh = acknowledged(Path::new("/work"), 2);
+        assert_eq!(refresh.signal(2), SignalAction::Paint(rendered(2)));
+        refresh.input(b"abc");
+        refresh.input(&[0x03]);
+        assert_eq!(refresh.last_prompt_cwd(), Some(Path::new("/work")));
+        assert_eq!(refresh.state, PromptState::Typing);
+    }
+
+    #[test]
+    fn a_failed_ack_records_the_fallback_prompt_directory_only_when_its_line_finishes() {
+        let mut refresh = PromptRefresh::new();
+        refresh.begin_request(Path::new("/fallback"));
+        refresh.ack_failed();
+        assert_eq!(refresh.last_prompt_cwd(), None);
+        // A redraw/re-request before the fallback line finishes must not advance it.
+        refresh.begin_request(Path::new("/fallback"));
+        assert_eq!(refresh.last_prompt_cwd(), None);
+        // Enter at the fallback prompt has no signal, so the phase is still Running.
+        assert!(!refresh.input(b"\r"));
+        assert_eq!(refresh.last_prompt_cwd(), Some(Path::new("/fallback")));
+    }
+
+    #[test]
+    fn typeahead_enter_before_the_signal_records_the_prompt_directory() {
+        let mut refresh = PromptRefresh::new();
+        refresh.begin_request(Path::new("/typeahead"));
+        refresh.record_ack(2, Path::new("/typeahead"), Some(rendered(2)));
+        // The user pressed Enter before the engine consumed the prompt-ready signal.
+        assert!(!refresh.input(b"\r"));
+        assert_eq!(refresh.last_prompt_cwd(), Some(Path::new("/typeahead")));
+        assert_eq!(refresh.signal(2), SignalAction::Paint(rendered(2)));
+        assert_eq!(refresh.state, PromptState::Prompt);
+    }
+
+    #[test]
+    fn esc_then_ctrl_c_is_an_interrupt() {
+        let mut refresh = acknowledged(Path::new("/work"), 2);
+        assert_eq!(refresh.signal(2), SignalAction::Paint(rendered(2)));
+        refresh.input(&[ESC]);
+        refresh.input(&[0x03]);
+        assert_eq!(refresh.last_prompt_cwd(), Some(Path::new("/work")));
+        assert_eq!(refresh.state, PromptState::Typing);
+    }
+
+    #[test]
     fn control_after_escape_aborts_to_enter() {
         let mut refresh = acknowledged(Path::new("/tmp"), 2);
         assert_eq!(refresh.signal(2), SignalAction::Paint(rendered(2)));
@@ -663,13 +788,13 @@ mod tests {
         refresh.input(b"\r");
         assert_eq!(refresh.state, PromptState::Running);
 
-        refresh.begin_request();
+        refresh.begin_request(Path::new("/tmp"));
         refresh.record_ack(3, Path::new("/tmp"), Some(rendered(2)));
         assert_eq!(refresh.signal(3), SignalAction::Paint(rendered(2)));
         refresh.input(&[ESC, b'[', b'1', b'\r']);
         assert_eq!(refresh.state, PromptState::Running);
 
-        refresh.begin_request();
+        refresh.begin_request(Path::new("/tmp"));
         refresh.record_ack(4, Path::new("/tmp"), Some(rendered(2)));
         assert_eq!(refresh.signal(4), SignalAction::Paint(rendered(2)));
         refresh.input(&[ESC, b']', b'x', b'\r']);

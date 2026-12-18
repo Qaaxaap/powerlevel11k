@@ -14,6 +14,7 @@ left = [
 right = [["time"]]
 prompt-add-newline = 0
 show-ruler = false
+transient-prompt = "off"
 right-indent = 1
 
 [layout.input]

@@ -170,6 +170,7 @@ Built-in values, used when no configuration level sets the property:
 | `separators.icon-padding` | `"moderate"` |
 | `layout.prompt-add-newline` | `0` |
 | `layout.show-ruler` | `false` |
+| `layout.transient-prompt` | `"off"` |
 | `layout.right-indent` | `1` |
 | `ruler.char` | `"─"` |
 | `ruler.fg` | `"default"` |
@@ -250,6 +251,7 @@ right = [
 
 prompt-add-newline = 0
 show-ruler = false
+transient-prompt = "off"
 right-indent = 1
 
 [layout.input]
@@ -263,13 +265,13 @@ Header rows are paired by index after padding the shorter side. When `right` has
 
 `prompt-add-newline` inserts that many blank rows before the ruler and header. The rows belong to the fixed prompt geometry and count toward the reserved header height. `show-ruler` draws one ruler row immediately below those blank rows and above the first header row. `right-indent` reserves columns to the right of the right column, from 0 to 65535.
 
+`transient-prompt` selects whether a submitted prompt folds to a single line: `off` (the default), `always`, or `same-dir`. `same-dir` folds when the prompt's working directory equals that of the last prompt whose command line was submitted or interrupted with Ctrl-C; the first prompt is not folded. The engine records that directory when the line finishes, so a redraw or a shell re-prompt before then does not change the decision. The folded line is a separate left-only transient prompt, independent of `layout.input` and of the header; it has no right prompt. The current implementation renders a fixed placeholder `❯ ` until the `prompt_char` segment exists. `layout.input.right` and header right columns belong to the normal prompt and are not printed on the transient line. zsh, fish, pwsh and bash with ble.sh implement the fold; plain bash keeps the full prompt. The bash template detects ble.sh after the user rc and refreshes that check at each prompt; there is no separate shell kind or flag for it.
+
 A header row's right side is omitted when the row's left side, right side, frame pieces and `right-indent` do not fit in the terminal width. The left side stays intact. Each header row makes this decision independently. If the left side alone exceeds the terminal width, the left content is clipped to the terminal width; it is not wrapped. Input-row fitting is the shell's responsibility.
 
 When `layout.input` is absent, the engine contributes no input segments. `frame.last` is ignored and the shell keeps its existing prompt.
 
 When `layout.input` is present but both rows are empty, the input segment area is empty; `frame.last` is still applied.
-
-Transient prompts are postponed. zsh can implement them with ZLE's `reset-prompt`; fish 4.2 and later has `fish_transient_prompt`; bash and pwsh have no equivalent hook.
 
 ### Layout items
 
@@ -900,7 +902,7 @@ Step 14 checks these rules:
 - Unknown keys, tables, segment names, states, roles, variables, behavior keys and icon names are errors.
 - Colors outside the accepted forms are errors. `"none"` is accepted only for `bg`.
 - `layout.input` has at most one row on each side; an empty row is allowed.
-- `prompt-add-newline` is a non-negative integer; `right-indent` is an integer from 0 to 65535.
+- `prompt-add-newline` is a non-negative integer; `transient-prompt` is `"off"`, `"always"` or `"same-dir"` (the error message is localized); `right-indent` is an integer from 0 to 65535.
 - A layout item must contain exactly one of `segment` or `text`; the string form is a segment shorthand.
 - `joined` is valid only on a layout instance.
 - `roles.<NAME>` contains only `fg`, `bg` and `bold`; `states.<NAME>` must not contain nested `states`.
@@ -959,6 +961,7 @@ State, role and variable descriptions are added when the documentation and schem
 | `VCS_BRANCH_ICON` / `VCS_UNTRACKED_ICON` / `VCS_COMMIT_ICON` | `segments.vcs.behavior.{branch,untracked,commit}-icon`, values reference `[icons]` |
 | `PROMPT_CHAR_*_CONTENT_EXPANSION` | `segments.prompt_char.states.{OK,ERROR,OK_VIINS,OK_VIOWR,OK_VICMD,OK_VIVIS,ERROR_VIINS,ERROR_VIOWR,ERROR_VICMD,ERROR_VIVIS}.content` covers prompt-time and keymap states |
 | `PROMPT_CHAR_OVERWRITE_STATE` | `segments.prompt_char.behavior.overwrite-state`; default `false` |
+| `TRANSIENT_PROMPT` | `layout.transient-prompt` (`off`, `always`, `same-dir`); the folded line is currently a fixed left-only placeholder, with prompt-char OK/ERROR content to follow |
 
 ### Status of gaps
 
@@ -991,7 +994,7 @@ Requires a config-model extension:
 Requires engine/protocol work:
 
 - `*_SHOW_ON_COMMAND`; it depends on live input-line refresh, which is not part of this target. Keymap-driven `prompt_char` updates are a header event and belong to the header refresh work, not the input-row refresh;
-- transient prompts; zsh can use ZLE, fish has `fish_transient_prompt`, bash and pwsh have no equivalent;
+- transient prompt right column and arbitrary transient prompt templates; the current transient prompt is a fixed left-only placeholder, with p10k-compatible prompt-char states to follow;
 - instant prompt, `p10k display` and asynchronous header repaint;
 - `svn` and `hg` VCS backends; the schema accepts them, but only `git` is implemented;
 - right-column overlap handling beyond hiding a row's whole right side.

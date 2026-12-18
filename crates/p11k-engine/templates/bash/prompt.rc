@@ -4,6 +4,23 @@ _p11k_rows=0
 _p11k_input=0
 _p11k_left=$'❯ '
 _p11k_indent=1
+_p11k_fold=0
+_p11k_transient=''
+
+# ble.sh is a user-loaded line editor. Only a ble session gets transient prompts; plain bash
+# keeps the full prompt. Detect it after the user rc and refresh at each prompt, so a ble.sh
+# loaded later in the session is still picked up.
+_p11k_ble=0
+_p11k_detect_ble() {
+  # `BLE_SESSION_ID` is exported by ble.sh and can be inherited by a nested shell that never
+  # loaded ble.sh. Check the shell-local version, or the function itself, instead.
+  if [[ -n "${BLE_VERSION:-}" ]] || [[ $(type -t bleopt 2>/dev/null) == function ]]; then
+    _p11k_ble=1
+  else
+    _p11k_ble=0
+  fi
+}
+_p11k_detect_ble
 
 # The engine's prompt string contains user text. `promptvars` would expand a dollar sign or run
 # a command substitution in it, so only `\[..\]` and `\\` remain meaningful.
@@ -18,6 +35,8 @@ _p11k_prompt() {
   _p11k_input=0
   _p11k_left=$'❯ '
   _p11k_indent=1
+  _p11k_fold=0
+  _p11k_transient=''
   local _wait=0
   local _acked=0
   local _left=$'❯ '
@@ -32,6 +51,8 @@ _p11k_prompt() {
         _p11k_input=${_ack[2]:-0}
         _p11k_left=${_ack[3]:-}
         _p11k_indent=${_ack[5]:-1}
+        _p11k_fold=${_ack[1]:-0}
+        _p11k_transient=${_ack[7]:-}
         if [[ "$_p11k_input" == 1 ]]; then
           _left=$_p11k_left
         fi
@@ -53,6 +74,18 @@ _p11k_prompt() {
     PS1+='\]'
   fi
   PS1+="$_left"
+  _p11k_detect_ble
+  if (( _p11k_ble )); then
+    # The engine already decided whether this prompt folds. ble.sh replaces PS1 on leave when
+    # prompt_ps1_final is set; a non-folding prompt clears both options again.
+    if [[ "${_p11k_fold:-0}" == 1 && -n "${_p11k_transient:-}" ]]; then
+      bleopt prompt_ps1_transient=always
+      bleopt prompt_ps1_final="$_p11k_transient"
+    else
+      bleopt prompt_ps1_transient=''
+      bleopt prompt_ps1_final=''
+    fi
+  fi
 }
 
 if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == "declare -a"* ]]; then

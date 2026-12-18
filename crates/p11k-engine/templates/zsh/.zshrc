@@ -21,6 +21,8 @@ _p11k_input=0
 _p11k_left=$'❯ '
 _p11k_right=''
 _p11k_indent=1
+_p11k_fold=0
+_p11k_transient=''
 _p11k_prompt() {
   unset P11K_ENGINE
   _p11k_gen=$((_p11k_gen + 1))
@@ -31,6 +33,8 @@ _p11k_prompt() {
   _p11k_left=$'❯ '
   _p11k_right=''
   _p11k_indent=1
+  _p11k_fold=0
+  _p11k_transient=''
   local _wait=0
   local _acked=0
   local _left=$'❯ '
@@ -47,6 +51,8 @@ _p11k_prompt() {
         _p11k_left=${_ack[4]:-}
         _p11k_right=${_ack[5]:-}
         _indent=${_ack[6]:-1}
+        _p11k_fold=${_ack[2]:-0}
+        _p11k_transient=${_ack[8]:-}
         if [[ "$_p11k_input" == 1 ]]; then
           _left=$_p11k_left
           _right=$_p11k_right
@@ -71,6 +77,49 @@ _p11k_prompt() {
   ZLE_RPROMPT_INDENT=$_indent
 }
 add-zsh-hook precmd _p11k_prompt
+
+# A command submission folds the prompt to the transient string carried in the ack. The busy
+# guard prevents a re-entrant reset-prompt from calling this hook again.
+#
+# Plugins that use `add-zle-hook-widget` leave `zle-line-finish` as a `user:azhw:*` dispatcher.
+# Copying that dispatcher with `zle -A` and invoking it under another widget name makes it look
+# up hooks for the new name, so their hooks never run. Register with add-zle-hook-widget instead;
+# only plain widget chains go through `zle -A`.
+_p11k_line_finish() {
+  ((${+_p11k_busy})) && return 0
+  typeset -g _p11k_busy=1
+  {
+    if [[ "${_p11k_chain_prev:-0}" == 1 ]]; then
+      zle ._p11k_prev_line_finish -- "$@"
+    fi
+    if [[ "${_p11k_fold:-0}" == 1 && -n "${_p11k_transient:-}" ]]; then
+      PROMPT=$_p11k_transient
+      RPROMPT=''
+      zle .reset-prompt
+    fi
+  } always {
+    unset _p11k_busy
+  }
+}
+_p11k_noop() { :; }
+_p11k_chain_prev=0
+# zsh's add-zle-hook-widget is the supported hook registry; plugins such as zsh-autocomplete
+# register there before this template runs. At `.zshrc` time the `widgets` map may still be
+# empty, so detect the registry rather than the widget name, and join it before ZLE starts.
+# It calls existing hooks and ours in registration order. Without it, fall back to the direct
+# widget chain.
+_p11k_azhw=0
+if zmodload zsh/zle 2>/dev/null && autoload -Uz add-zle-hook-widget 2>/dev/null && (( $+functions[add-zle-hook-widget] )); then
+  add-zle-hook-widget zle-line-finish _p11k_line_finish && _p11k_azhw=1
+fi
+if (( ! _p11k_azhw )); then
+  zle -N ._p11k_prev_line_finish _p11k_noop
+  if [[ -n "${widgets[zle-line-finish]:-}" ]]; then
+    zle -A zle-line-finish ._p11k_prev_line_finish
+    _p11k_chain_prev=1
+  fi
+  zle -N zle-line-finish _p11k_line_finish
+fi
 
 # A login shell reads .zlogin and .zlogout after .zshrc. Restore the user's ZDOTDIR so those
 # files come from the user directory, not the engine directory.

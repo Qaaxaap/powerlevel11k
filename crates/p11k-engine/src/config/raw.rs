@@ -4,6 +4,7 @@
 //! the full presentation fields; `config::compile` resolves it against the segment registry.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -60,6 +61,49 @@ pub struct StyleFile {
     pub bold: Option<bool>,
 }
 
+/// When the engine folds the previous prompt into a single transient line.
+#[derive(Debug, Clone, Copy, Default, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum TransientPrompt {
+    /// Keep the full prompt in the scrollback.
+    #[default]
+    Off,
+    /// Fold after every command.
+    Always,
+    /// Fold only when the command did not change the working directory.
+    SameDir,
+}
+
+impl<'de> Deserialize<'de> for TransientPrompt {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        match String::deserialize(deserializer)?.as_str() {
+            "off" => Ok(Self::Off),
+            "always" => Ok(Self::Always),
+            "same-dir" => Ok(Self::SameDir),
+            _ => Err(de::Error::custom(i18n::t(
+                "config-transient-prompt-invalid",
+            ))),
+        }
+    }
+}
+
+impl TransientPrompt {
+    /// Whether the prompt for `current` folds when its command is submitted.
+    ///
+    /// `previous` is the working directory of the prompt before `current`. The first prompt has
+    /// no previous directory, so `same-dir` keeps it whole (matching p10k and the old engine).
+    pub fn folds(self, previous: Option<&Path>, current: &Path) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Always => true,
+            Self::SameDir => previous == Some(current),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct LayoutFile {
@@ -71,6 +115,8 @@ pub struct LayoutFile {
     pub prompt_add_newline: u32,
     #[serde(default)]
     pub show_ruler: bool,
+    #[serde(default)]
+    pub transient_prompt: TransientPrompt,
     #[serde(default = "default_right_indent")]
     #[schemars(range(min = 0, max = 65535))]
     pub right_indent: u32,

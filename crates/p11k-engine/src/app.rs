@@ -17,6 +17,7 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use crate::cli::Cli;
 use crate::config;
 use crate::config::compile::CompiledTheme;
+use crate::config::raw::TransientPrompt;
 use crate::escape::ESC;
 use crate::i18n;
 use crate::logging;
@@ -303,21 +304,30 @@ pub fn run() -> anyhow::Result<()> {
                 }
             }
             for generation in requests {
-                prompt.begin_request();
                 let cwd = child_cwd(child_pid, &mut system, &startup_cwd);
+                let transient_mode = config
+                    .as_ref()
+                    .map_or(TransientPrompt::Off, |theme| theme.layout.transient_prompt);
+                // `same-dir` compares with the cwd of the last finished prompt, not with the last
+                // request. A redraw or re-request before Enter/Ctrl-C therefore keeps this
+                // prompt's fold decision.
+                let fold = transient_mode.folds(prompt.last_prompt_cwd(), &cwd);
+                prompt.begin_request(&cwd);
                 let rendered =
                     render_current(&config, selected_shell, &cwd, terminal_cols, terminal_rows);
+                let transient_prompt = render::transient_prompt();
                 let ack = rendered.as_ref().map_or_else(
                     || PromptAck {
                         header_rows: 0,
-                        fold: false,
+                        fold,
                         input_row: false,
                         input_left: String::new(),
                         input_right: String::new(),
                         right_indent: 0,
                         generation,
+                        transient_prompt: transient_prompt.to_owned(),
                     },
-                    |rendered| rendered.ack(generation),
+                    |rendered| rendered.ack(generation, fold, transient_prompt),
                 );
                 let mut acked = false;
                 if let Ok(session) = session.as_ref() {

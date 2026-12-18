@@ -43,7 +43,7 @@ affects prompt navigation and `cursor_at_prompt`, but not the reflow itself.
 
 ## Ack
 
-The engine writes the ack atomically to `P11K_ACK`. The format is line-oriented and has seven
+The engine writes the ack atomically to `P11K_ACK`. The format is line-oriented and has eight
 lines:
 
 ```text
@@ -54,11 +54,15 @@ lines:
 <input row right>
 <right indent>
 <generation>
+<transient prompt>
 ```
 
 - `header rows` is the number of rows the shell reserves above the input row. It includes blank
   rows and the ruler row.
-- `fold flag` is `0` or `1`. It is reserved for transient prompts and is currently always `0`.
+- `fold flag` is `0` or `1`. It says whether the prompt currently being acknowledged folds when
+  its command is submitted. It is decided by `layout.transient-prompt`: `always` folds every
+  prompt, `same-dir` folds when the prompt's working directory equals the previous prompt's, and
+  `off` never folds. The first prompt never folds under `same-dir`.
 - `input-row present` is `1` when `layout.input` exists. When it is `0`, the shell keeps its
   existing prompt and ignores the empty input strings.
 - `input row left` and `input row right` are the prompt strings encoded for the target shell by
@@ -68,6 +72,11 @@ lines:
   rejects such a value instead of producing a truncated or shifted ack.
 - `right indent` is the number of columns kept free to the right of the right column.
 - `generation` echoes the generation from the announce request.
+- `transient prompt` is the left-only single-line prompt the shell swaps in when the command is
+  submitted and `fold flag` is `1`. It is not derived from the input row and has no right prompt.
+  The current implementation sends the fixed placeholder `❯ `; the `prompt_char` segment will
+  replace it. Plain bash ignores this field because it has no transient prompt. The value must
+  not contain a line break.
 
 The engine writes `ack.tmp` and renames it over `ack`. A failure leaves any previous ack file
 untouched. The shell reads the ack after it announces the prompt state and removes it only when
@@ -87,6 +96,40 @@ If the ack does not arrive, the shell prints its fallback prompt without the pro
 The engine then does not paint rows the shell did not reserve, even if a late ack arrives after the
 timeout. If an ack from an older prompt arrives late, its generation does not match the next
 request, and its header is never painted for the wrong prompt.
+
+## Transient prompt
+
+The fold decision is made when a prompt is acknowledged. `same-dir` compares the current
+prompt's working directory with the working directory of the last prompt whose command line
+finished, in the same way p10k records the directory at line finish. The engine records the
+current prompt's directory when it receives the prompt request, and copies it to the previous
+directory when Enter submits the command or Ctrl-C interrupts the line. The first prompt has no
+previous directory and stays whole. The fold flag and the transient string travel in the same ack
+as the prompt shape.
+
+A prompt re-request before that finish, such as a pwsh F12/resize redraw or bash + ble.sh running
+PROMPT_COMMAND a second time while starting, leaves the previous directory unchanged and computes
+the same fold decision again. A refresh of the same generation does not change them either. If
+the ack cannot be written, the shell still displays its fallback prompt; the engine records the
+requested directory when Enter or Ctrl-C finishes that line, not when the ack fails, so a
+re-request before the line finishes does not advance it.
+
+On submission, the shell replaces the current prompt with the transient string and clears its
+right prompt. zsh registers its `zle-line-finish` hook through `add-zle-hook-widget` when
+available, so hooks that plugins such as zsh-autocomplete registered there still run; otherwise
+it chains the previous widget directly. It then calls `zle .reset-prompt` with `PROMPT` set to
+the transient string. fish prints it from `fish_prompt --final-rendering` and omits
+`fish_right_prompt --final-rendering`; pwsh's PSReadLine Enter handler reruns the prompt through
+`InvokePrompt` and the transient branch of the prompt function returns the string without
+requesting an ack or painting a header; bash with ble.sh sets `bleopt prompt_ps1_final` and
+`bleopt prompt_ps1_transient=always` for folding prompts. Plain bash has no transient prompt and
+keeps the full prompt.
+
+The transient prompt is currently the fixed placeholder `❯ `. It is intentionally independent of
+`layout.input` and `prompt_char`; when `prompt_char` is implemented, its OK/ERROR rendering
+replaces the placeholder without changing the shell hooks. The `133;C` marker is still written on
+Enter and the transient line is not wrapped in `133;A/B`; accurate command-start markers remain
+follow-up work.
 
 ## Order
 
@@ -153,14 +196,16 @@ ack and emits that signal, and requests a new ack only for a new command prompt.
 resize event, so its template binds F12 to PSReadLine's `InvokePrompt`; the engine writes the
 standard F12 sequence while the prompt is active. The handler marks that prompt invocation as a
 redraw, so the prompt function keeps the rows already on screen and prints only the rows a taller
-terminal added; it requests a new ack for the new height, the engine paints the new header over
-the old header rows, and `InvokePrompt` redraws the current input without submitting the buffer.
+terminal added; it requests a new ack for the new height, the engine recomputes the same fold decision because
+the previous prompt's directory only changes when a command line finishes, and paints the new
+header over the old header rows; `InvokePrompt` redraws the current input without submitting the
+buffer.
 The extra rows keep a taller header from covering the line above the prompt, which can be command
 output. The handler passes `[Console]::CursorTop` as the Y argument: without it `InvokePrompt`
 uses PSReadLine's cached initial row, which is stale after a resize reflowed lines above the
 prompt, and writes the new prompt below the old header. This keeps repeated width changes from
 stacking one header per resize. Resize is ignored while a command runs, because the header must
-not move over its output. Transient folding is still follow-up work. The resize repaint
+not move over its output. The resize repaint
 decisions and the limits behind this order are recorded in the
 [resize repaint note](notes/2026-12-18-resize-repaint.md).
 
@@ -169,6 +214,17 @@ terminal later needs a new prompt request before the extra rows exist; bash and 
 re-announce the header on resize, and fish reprints the previous ack on a visible-prompt resize,
 so they show the clipped layout until the next prompt. pwsh requests a new ack on its F12
 redraw.
+
+Known limit: Ctrl-C records the current directory as the previous one, and zsh re-runs its prompt
+so the next command folds consistently. fish does not re-run `fish_prompt` on Ctrl-C; its current
+prompt keeps the fold from the old ack until the next prompt. pwsh's PSReadLine Ctrl-C re-prompt
+has not been verified.
+
+Known tradeoff: Ctrl-C records the current directory as the previous one, and zsh re-runs its
+prompt so the next command folds consistently. fish does not re-run `fish_prompt` on Ctrl-C; its
+current prompt keeps the fold from the old ack until the next prompt. pwsh's PSReadLine Ctrl-C
+re-prompt has not been verified. The shell-specific line-finish behavior is the reason for the
+difference; the next prompt always uses the recorded directory.
 
 Known limit: rows that terminal reflow has already moved into scrollback cannot be removed.
 Resizing narrower wraps the previous header before the engine can repaint it; the engine removes

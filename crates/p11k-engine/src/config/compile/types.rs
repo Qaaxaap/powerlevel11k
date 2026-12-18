@@ -5,7 +5,7 @@ use super::super::Color;
 use super::super::raw::Role;
 use super::super::raw::{
     BgColor, DirClass, FrameFile, Icon, IconMode, IconSpec, RulerFile, SeparatorFile, StyleFile,
-    VcsRemoteIcon,
+    TransientPrompt, VcsRemoteIcon,
 };
 use super::super::template::Template;
 use crate::segments::{InputRow, SegmentBehavior};
@@ -63,6 +63,7 @@ pub struct CompiledLayout {
     pub input: Option<CompiledInput>,
     pub prompt_add_newline: u32,
     pub show_ruler: bool,
+    pub transient_prompt: TransientPrompt,
     pub right_indent: u32,
 }
 

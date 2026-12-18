@@ -42,6 +42,7 @@ config-template-brace = 模板中的花括号未配对
 config-template-env = 环境变量“{ $name }”无效
 config-template-name = 模板变量名“{ $name }”无效
 config-template-variable = 未知的模板变量“{ $name }”
+config-transient-prompt-invalid = transient-prompt 必须为“off”、“always”或“same-dir”
 config-unknown-segment = 未知段名 "{ $segment }"
 config-version-unsupported = 不支持的配置文件版本 { $version }
 log-init-failed = 无法打开日志文件：{ $error }

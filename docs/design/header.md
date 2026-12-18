@@ -9,7 +9,7 @@ The alternative is to let each shell draw the header in its prompt. That works f
 - **Consistency.** zsh, bash, fish and pwsh have different prompt syntax, different line editors and different redraw rules. A header that lives in the engine looks the same in all four.
 - **Instant header.** The header is visible before the shell has loaded its rc. At that point there is no shell prompt to draw it.
 - **Input geometry.** The number of header rows decides where the input line starts and how many rows the shell must reserve. The engine owns that number.
-- **Resize and transient.** The engine redraws on `SIGWINCH` and folds the header when a command is submitted. The shell-side support is uneven: zsh has `zle-line-finish` with `zle .reset-prompt`, fish 4.2 and later has `fish_transient_prompt`; bash and pwsh have no native transient mechanism.
+- **Resize and transient.** The engine redraws on `SIGWINCH` and folds the prompt when a command is submitted. The shell-side support is uneven: zsh has `zle-line-finish` with `zle .reset-prompt`, fish 4.2 and later has `fish_transient_prompt`, pwsh needs a PSReadLine Enter handler, and bash needs ble.sh; plain bash has no transient mechanism. The folded line is a separate left-only transient prompt, not the input row; `prompt_char` will supply its content after the current placeholder.
 
 The engine therefore draws the header for all four shells, and the shell only reserves rows and reports the prompt boundary.
 
@@ -30,8 +30,9 @@ The matrix below was run against the old engine, with the instant prompt disable
 | Area | Cases | Result |
 | --- | --- | --- |
 | Multi-line prompt | zsh 5.9.2, bash 5.3.20, fish 4.9.3, pwsh 7.7.0 | Passed |
-| Transient | zsh `zle-line-finish` + `reset-prompt`; fish 4.2+ `fish_transient_prompt=1` + `--final-rendering` | Passed for zsh and fish |
-| Transient | bash, pwsh | No native mechanism |
+| Transient | zsh `zle-line-finish` + `reset-prompt` (old engine survey) | Passed for zsh |
+| Transient | fish `fish_transient_prompt` + `--final-rendering`; pwsh PSReadLine Enter handler + `InvokePrompt`; bash + ble.sh `prompt_ps1_final` | Current templates, covered by `tests/transient.rs`; not part of the old survey |
+| Transient | bash without ble.sh | No transient mechanism; keeps the full prompt |
 | Shell plugins | bash + ble.sh + fzf; zsh + zsh-autosuggestions + zsh-syntax-highlighting + fzf + zoxide; fish + fzf + zoxide; pwsh + PSReadLine | Passed for typing, Ctrl-R and resize |
 | Multiplexers | tmux 3.8, zellij 0.46.0, screen 5.0.2 | Passed for start, typing and resize |
 | Terminal | kitty 0.51.1 through Umbriel directed input | Passed for typing and column resize |
@@ -39,19 +40,20 @@ The matrix below was run against the old engine, with the instant prompt disable
 | Job control | Ctrl-Z, `fg` | Header shows the stopped job and the exit status |
 | Long input | Input wider than the terminal | Wraps correctly, header stays in place |
 
-The shell-side transient result is the reason the engine keeps its own transient logic: two of the four shells have no equivalent.
+The old survey found that bash and pwsh had no native transient mechanism. The current templates add a PSReadLine Enter handler for pwsh and use ble.sh when bash loads it; plain bash keeps the full prompt.
 
 The survey ran each shell in a tmux session at 100x30 with a clean rc and the instant prompt disabled. Each case typed a command, opened the shell's history search, and resized the window to 70x24; the pane was captured after each step. The zellij and screen cases nested the same shell setup. The kitty case used an Umbriel session with directed input and a column resize from 738 to 584 pixels.
 
 Not covered by the survey:
 
-- transient behaviour of the engine's own zsh template, which uses its own `zle` hook rather than the shell's generic mechanism;
+- transient behaviour of the current shell templates; it is covered by `tests/transient.rs` rather than this survey;
 - custom line editors other than ble.sh;
 - Windows and ConPTY, which the project does not support.
 
 ## Known limits
 
 - The interim instant prompt leaves two headers on screen at startup (#125, #113). It is a documented stopgap with an option, not a compatibility failure.
+- Ctrl-C updates the previous prompt directory in the engine. zsh re-runs its prompt, so the next command folds consistently; fish does not re-run `fish_prompt` on Ctrl-C and keeps the old ack fold until the next prompt, and pwsh's Ctrl-C re-prompt is unverified. This is a shell-specific tradeoff; the next prompt uses the recorded directory.
 - A header wider than the terminal wraps, which moves the input line down. Width calculation and truncation belong to the render work.
 - Other prompt managers (powerlevel10k, oh-my-posh, starship) replace the same prompt and must not run at the same time.
 - ble.sh passed the basic matrix. Other plugins that replace or wrap the bash line editor can change redraw timing and need their own tests.

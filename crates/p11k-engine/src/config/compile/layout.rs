@@ -28,6 +28,7 @@ pub(super) fn compile_layout(
         input,
         prompt_add_newline: layout.prompt_add_newline,
         show_ruler: layout.show_ruler,
+        transient_prompt: layout.transient_prompt,
         right_indent: layout.right_indent,
     })
 }

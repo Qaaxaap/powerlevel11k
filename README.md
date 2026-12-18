@@ -40,7 +40,7 @@ The four palettes are shown in one layout so that they can be compared. A preset
 
 - **Multi-line header**: p10k style, generated from a TOML config.
 - **Planned instant prompt**: the prompt appears as soon as the terminal opens, without waiting for the shell to finish loading its config. Not implemented yet.
-- **Planned transient prompt**: the header folds into a single `❯` line once a command is submitted. Not implemented yet.
+- **Transient prompt**: the header folds into a single placeholder `❯` line on command submission for zsh, fish, pwsh and bash with ble.sh; `prompt_char` will supply the real prompt character and OK/ERROR colours.
 - **Segment catalogue**: initially `dir` and `text`; the target is p10k's full segment set, registered one module at a time.
 - **git status**: computed on a background thread, so even a huge repository does not block the prompt.
 - **TOML theme language**: `version` plus `layout` / `segments` / `defaults` / `separators` / `frame` / `ruler` / `dir-classes` / `vcs-remote-icons` / `icon-mode` / `icons`. See [docs/design/config.md](docs/design/config.md). Visuals are not hardcoded in the engine, so swapping the config swaps the theme.
@@ -176,12 +176,13 @@ Current:
 - pty proxy, shell bootstrap and signal handling
 - gitstatus daemon restored from the previous engine
 - partial TOML config loading and the initial `dir` / `text` segment registry
+- transient prompt folding for zsh, fish, pwsh and bash with ble.sh (placeholder prompt until `prompt_char`)
 - the configuration design in [docs/design/config.md](docs/design/config.md)
 
 Not current:
 
 - the compiled layout, role spans, input-row handshake and segment catalogue from the target model
-- instant / transient prompt and asynchronous header repaint
+- instant prompt and asynchronous header repaint
 - the p10k segment catalogue, presets, `p11k configure` and `p11k reload`
 - schema and generated documentation
 - macOS support

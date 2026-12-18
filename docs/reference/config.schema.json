@@ -384,6 +384,9 @@
         "show-ruler": {
           "default": false,
           "type": "boolean"
+        },
+        "transient-prompt": {
+          "$ref": "#/$defs/TransientPrompt"
         }
       },
       "required": [
@@ -907,6 +910,26 @@
         "text"
       ],
       "type": "object"
+    },
+    "TransientPrompt": {
+      "description": "When the engine folds the previous prompt into a single transient line.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "Keep the full prompt in the scrollback.",
+          "type": "string"
+        },
+        {
+          "const": "always",
+          "description": "Fold after every command.",
+          "type": "string"
+        },
+        {
+          "const": "same-dir",
+          "description": "Fold only when the command did not change the working directory.",
+          "type": "string"
+        }
+      ]
     },
     "VcsRemoteIcon": {
       "additionalProperties": false,

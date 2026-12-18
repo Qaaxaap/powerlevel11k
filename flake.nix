@@ -167,10 +167,14 @@
             zsh-autocomplete
             zsh-syntax-highlighting
             gitstatus
+            # The bash + ble.sh transient prompt path loads ble.sh from the test environment;
+            # plain bash has no transient prompt.
+            blesh
           ];
           shellHook = ''
             export P11K_TEST_ZSH_AUTOCOMPLETE=${pkgs.zsh-autocomplete}/share/zsh-autocomplete/zsh-autocomplete.plugin.zsh
             export P11K_TEST_ZSH_SYNTAX_HIGHLIGHTING=${pkgs.zsh-syntax-highlighting}/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
+            export P11K_TEST_BLESH=${pkgs.blesh}/share/blesh/ble.sh
             export GITSTATUSD_PATH=${pkgs.gitstatus}/bin/gitstatusd
           '';
           LOCALE_ARCHIVE = "${localesOf pkgs}/lib/locale/locale-archive";
@@ -249,6 +253,7 @@
             # reproduce, so the regression case loads the real ones instead of a mock.
             zsh-autocomplete
             zsh-syntax-highlighting
+            blesh
           ];
           preCheck = ''
             export LANG=C.UTF-8
@@ -256,6 +261,7 @@
             export TERMINFO_DIRS=${pkgs.ncurses.out}/share/terminfo
             export P11K_TEST_ZSH_AUTOCOMPLETE=${pkgs.zsh-autocomplete}/share/zsh-autocomplete/zsh-autocomplete.plugin.zsh
             export P11K_TEST_ZSH_SYNTAX_HIGHLIGHTING=${pkgs.zsh-syntax-highlighting}/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
+            export P11K_TEST_BLESH=${pkgs.blesh}/share/blesh/ble.sh
             export HOME=$TMPDIR
             git config --global user.email "ci@example.com"
             git config --global user.name "CI"

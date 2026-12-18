@@ -42,6 +42,7 @@ config-template-brace = unmatched brace in template
 config-template-env = invalid environment variable "{ $name }"
 config-template-name = invalid template variable name "{ $name }"
 config-template-variable = unknown template variable "{ $name }"
+config-transient-prompt-invalid = transient-prompt must be "off", "always" or "same-dir"
 config-unknown-segment = unknown segment "{ $segment }"
 config-version-unsupported = unsupported config version { $version }
 log-init-failed = cannot open the log: { $error }
