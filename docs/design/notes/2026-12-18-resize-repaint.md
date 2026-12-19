@@ -56,3 +56,4 @@ resize 后立即同步 pty 尺寸，不按时间合并。绘制时用上次实�
 - 2026-12-18：接入 shell 命令事件与 OSC 133/633 后端；补 `F/G`、`H/I`、`E/P` 属性、`VSCODE_NONCE` 和 `EnvSingle*` 环境上报。
 - 2026-12-18：plain bash 在 `DEBUG` 空闲时用 DEBUG trap 上报 `E/C/c` 并声明 rich；在无头 VSCodium 1.143 里验证 zsh/fish/pwsh/plain bash 的装饰、zsh 真实注入路径的 nonce/环境变量、右侧提示和多行命令；用户 `DEBUG` trap（初始化时可见）或 bash-preexec（`bash_preexec_imported`）存在时保留 `PS0` 回退。
 - 2026-12-18：直接以 p11k 作为 VSCodium 终端 profile 实测：VSCodium 仍下发 `VSCODE_NONCE` 与 `TERM_PROGRAM=vscode`，p11k 回显令牌后装饰、rich hover 和重跑命令都正常；`VSCODE_SHELL_ENV_REPORTING` 只在注入路径出现，直接 profile 不上报环境。
+- 2026-12-19：命令导航（Ctrl+Up/Down、Scroll to Previous/Next Command）没有专用 OSC，使用 `A/B/E/C/D` 形成的命令检测记录（筛选带 `D` 退出码的命令）及 `F/G`、`H/I`、`P;HasRichCommandDetection` 等；在直接 p11k profile 的 VSCodium 里实测上一条/下一条命令滚动和命令引导条正常，`SetMark` 不参与。

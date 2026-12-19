@@ -79,6 +79,16 @@ The markers are emitted where their information is known:
 | `EnvJson` | no | `EnvSingle*` carries the same environment snapshot |
 | `F/G` on fish and pwsh | no | VS Code's own fish and pwsh scripts do not emit them either |
 
+Command navigation (`Ctrl+Up`/`Ctrl+Down`, Scroll to Previous/Next Command, Select to
+Previous/Next Command) has no separate OSC. VS Code's mark tracker derives the navigable command
+positions from the command-detection records fed by `A/B/E/C/D`; it filters to commands that have
+a final exit code from `D` and maps their prompt-start/command markers. `E` supplies the command
+line, `P;HasRichCommandDetection` marks the detection as rich, `F/G` and `H/I` keep continuation
+and right-prompt regions out of the command, and `P;Cwd`/`P;Prompt`/`P;ContinuationPrompt` support
+the same detection. `633;SetMark` and `1337;SetMark` add explicit marks for VS Code's AI marks and
+for mark-based navigation when command detection is absent; p11k emits rich command detection and
+does not need `SetMark`.
+
 Shell hooks are zsh `preexec`/`precmd`, fish `fish_preexec`/`fish_postexec`, pwsh's
 `PSConsoleHostReadLine` wrapper and prompt function, and ble.sh's `PREEXEC`/`POSTEXEC` for bash.
 Plain bash uses a `DEBUG` trap for `E`/`C`/`c` when it owns `DEBUG`; otherwise it emits `C` from
@@ -373,7 +383,9 @@ command while the right prompt stayed outside the command. A direct `p11k` termi
 injected scripts) also reported rich shell integration and blue/red decorations: VSCodium passed
 `VSCODE_NONCE` and `TERM_PROGRAM=vscode` without `VSCODE_INJECTION`, `USER_ZDOTDIR` or
 `VSCODE_SHELL_ENV_REPORTING`; p11k consumed and echoed the nonce, rerun from the decoration menu
-ran without the untrusted confirmation, and environment reporting stayed inactive. VSCodium does
+ran without the untrusted confirmation, environment reporting stayed inactive, and the terminal's
+Scroll to Previous/Next Command actions moved the viewport to the previous command and back to
+the next one with the command guide visible. VSCodium does
 not expose the reported shell environment in a terminal UI; the extension-host consumer has no
 public API assertion here, so environment reporting is covered by the injected-variable check and
 the wire tests only.
