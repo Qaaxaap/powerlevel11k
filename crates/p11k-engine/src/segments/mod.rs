@@ -15,6 +15,9 @@ use crate::shell::Shell;
 pub mod dir;
 pub mod text;
 
+#[cfg(feature = "test-segments")]
+pub mod test_async;
+
 /// Everything a segment may read for one prompt. An owned snapshot so the same context can be
 /// moved to a background worker for an asynchronous segment.
 #[derive(Clone, Debug)]
@@ -296,6 +299,18 @@ pub fn registry() -> &'static BTreeMap<&'static str, &'static dyn Segment> {
     })
 }
 
+/// Names of the internal test segments. The registry contains them only with the
+/// `test-segments` feature; tests use this list as the expected set so adding a segment does not
+/// require repeating its name in every assertion. Keep it in sync with `segments::test_async`.
+#[cfg(test)]
+pub(crate) const TEST_SEGMENT_NAMES: &[&str] = &[
+    "__test_async",
+    "__test_async_fail",
+    "__test_async_late_fail",
+    "__test_async_recover",
+    "__test_async_ttl",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,6 +321,36 @@ mod tests {
         let registry = registry();
         assert!(registry.contains_key("dir"));
         assert!(registry.contains_key("text"));
+    }
+
+    #[cfg(feature = "test-segments")]
+    #[test]
+    fn test_segments_register_only_with_the_feature() {
+        let registered: std::collections::BTreeSet<&str> = registry()
+            .keys()
+            .copied()
+            .filter(|name| name.starts_with("__"))
+            .collect();
+        let expected: std::collections::BTreeSet<&str> =
+            TEST_SEGMENT_NAMES.iter().copied().collect();
+        assert_eq!(
+            registered, expected,
+            "the registered test segments must match TEST_SEGMENT_NAMES"
+        );
+    }
+
+    #[cfg(not(feature = "test-segments"))]
+    #[test]
+    fn test_segments_are_absent_without_the_feature() {
+        let test_names: Vec<&str> = registry()
+            .keys()
+            .copied()
+            .filter(|name| name.starts_with("__"))
+            .collect();
+        assert!(
+            test_names.is_empty(),
+            "test segments must not be registered without the feature: {test_names:?}"
+        );
     }
 
     #[test]

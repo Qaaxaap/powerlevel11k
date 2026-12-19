@@ -9,10 +9,12 @@ use clap::{Parser, Subcommand};
 
 mod commit_msg;
 mod dist;
+mod lint;
 mod msrv;
 mod release;
 mod schema;
 mod target;
+mod test;
 mod workspace;
 
 #[derive(Debug, Parser)]
@@ -30,12 +32,16 @@ enum Commands {
     Assemble(dist::AssembleArgs),
     /// Check Conventional Commit subjects
     CommitMsg(commit_msg::Args),
+    /// Lint the workspace with the test-only segments compiled in
+    Lint,
     /// Check the workspace with the MSRV the manifest declares
     Msrv,
     /// Check a release tag against the manifest and CHANGELOG.md
     ReleaseCheck(release::Args),
     /// Write or check the generated configuration schema
     Schema(schema::Args),
+    /// Run the workspace tests with the test-only segments compiled in
+    Test,
 }
 
 fn main() -> Result<()> {
@@ -43,8 +49,10 @@ fn main() -> Result<()> {
         Commands::Dist(args) => dist::run(args),
         Commands::Assemble(args) => dist::assemble(args),
         Commands::CommitMsg(args) => commit_msg::run(args),
+        Commands::Lint => lint::run(),
         Commands::Msrv => msrv::run(),
         Commands::ReleaseCheck(args) => release::run(args),
         Commands::Schema(args) => schema::run(args),
+        Commands::Test => test::run(),
     }
 }

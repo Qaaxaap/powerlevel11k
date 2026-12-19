@@ -18,8 +18,13 @@ pub fn run() -> Result<()> {
     cmd!(sh, "rustup toolchain install {msrv} --profile minimal")
         .run()
         .with_context(|| format!("cannot install Rust {msrv} with rustup"))?;
-    cmd!(sh, "cargo +{msrv} check --workspace --all-targets --locked")
-        .run()
-        .with_context(|| format!("cannot check with Rust {msrv}; is rustup on PATH?"))?;
+    // The test-segments feature is additive: the enabled check compiles every default target
+    // plus the test-only segments, so one pass covers both.
+    cmd!(
+        sh,
+        "cargo +{msrv} check --workspace --all-targets --locked --features p11k-engine/test-segments"
+    )
+    .run()
+    .with_context(|| format!("cannot check with Rust {msrv}; is rustup on PATH?"))?;
     Ok(())
 }

@@ -69,9 +69,9 @@ version in sync. Terminology follows docs/reference/glossary.md.
 - [ ] This PR is ready for review, or it is marked as a draft.
 - [ ] I read and followed the relevant guidance in `CONTRIBUTING.md`.
 - [ ] The change is one logical unit, with no unrelated work bundled in.
-- [ ] I ran `cargo fmt --all`, or this PR changes no Rust code.
-- [ ] I ran `cargo clippy --all-targets --locked -- -D warnings` and
-      `cargo test --all --locked`, or this PR changes no Rust code.
+- [ ] I ran `nix develop --command just verify` (format, lint, test with the
+      test-only segments, and dependency checks), or this PR changes no Rust
+      code.
 - [ ] I wrote the commands I ran and a summary of their output, or I said why a
       check did not run.
 - [ ] For a change to `docs/images/`, I did the human check in `CONTRIBUTING.md`

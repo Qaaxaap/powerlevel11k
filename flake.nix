@@ -237,6 +237,11 @@
           # The checks serve developers, not release artifacts: build them in the debug profile
           # so they skip the release optimization pass.
           buildType = "debug";
+          # Match `just test`: the test-only async segments are compiled in for the test build.
+          cargoTestFlags = [
+            "--features"
+            "p11k-engine/test-segments"
+          ];
           nativeBuildInputs = with pkgs; [
             pkg-config
             cmake

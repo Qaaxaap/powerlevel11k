@@ -30,15 +30,15 @@ workflows:
 
 # Lint without running the tests: formatting, clippy, spelling, workflows and schema freshness.
 lint: fmt-check nix-fmt-check spell workflows schema-check
-    cargo clippy --all-targets --locked -- -D warnings
+    cargo xtask lint
 
 # Check the Conventional Commit subjects in a range. Defaults to the last commit.
 commit-msg range="HEAD~1..HEAD":
     cargo xtask commit-msg --range {{range}}
 
-# Run every test.
+# Run every test, including the test-only async segments.
 test:
-    cargo test --all --locked
+    cargo xtask test
 
 # Run the differential tests against the original gitstatusd. The devShell sets GITSTATUSD_PATH.
 differential:

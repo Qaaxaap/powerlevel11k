@@ -28,6 +28,11 @@ fn specialize_segments(schema: &mut Value) {
 
     let mut properties = serde_json::Map::new();
     for (name, segment) in segments::registry() {
+        // Double-underscore names are internal test segments. They register only in test builds
+        // and must never become part of the public schema or configuration language.
+        if !is_public_segment(name) {
+            continue;
+        }
         let mut definition = presentation.clone();
         if let Some(behavior) = definition
             .get_mut("properties")
@@ -52,6 +57,10 @@ fn specialize_segments(schema: &mut Value) {
     segments_schema.insert("properties".to_owned(), Value::Object(properties));
     segments_schema.insert("additionalProperties".to_owned(), Value::Bool(false));
     schema["$defs"] = Value::Object(definitions);
+}
+
+fn is_public_segment(name: &str) -> bool {
+    !name.starts_with("__")
 }
 
 fn merge_definitions(
@@ -171,6 +180,44 @@ mod tests {
             assert!(
                 definitions.contains_key(name),
                 "missing definition {name} for {reference}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_segments_are_hidden_from_the_public_schema() {
+        let schema = config_schema();
+        let properties = schema["properties"]["segments"]["properties"]
+            .as_object()
+            .expect("segment properties");
+        assert!(
+            !properties.keys().any(|name| name.starts_with("__")),
+            "a test segment leaked into the public schema"
+        );
+        for name in crate::segments::TEST_SEGMENT_NAMES {
+            assert!(
+                !is_public_segment(name),
+                "{name} must stay out of the schema"
+            );
+        }
+        assert!(is_public_segment("dir"));
+    }
+
+    #[cfg(feature = "test-segments")]
+    #[test]
+    fn test_segments_are_registered_but_stay_out_of_the_schema() {
+        let schema = config_schema();
+        let properties = schema["properties"]["segments"]["properties"]
+            .as_object()
+            .expect("segment properties");
+        for name in crate::segments::TEST_SEGMENT_NAMES {
+            assert!(
+                segments::registry().contains_key(name),
+                "{name} is registered"
+            );
+            assert!(
+                properties.get(*name).is_none(),
+                "{name} must not appear in the public schema"
             );
         }
     }
