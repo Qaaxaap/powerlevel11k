@@ -255,3 +255,33 @@ pub(super) type SpawnWorker = fn(
     Arc<OwnedFd>,
     Duration,
 ) -> Result<WorkerHandle>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_exit_guard_marks_the_worker_exited_on_unwind() {
+        let shared = Arc::new((
+            Mutex::new(WorkerShared {
+                latest: None,
+                closed: false,
+                exited: false,
+            }),
+            Condvar::new(),
+        ));
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let _guard = ExitGuard {
+                shared: Arc::clone(&shared),
+            };
+            panic!("worker panicked outside compute");
+        }));
+        assert!(result.is_err());
+        let (lock, _) = &*shared;
+        assert!(
+            lock.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .exited
+        );
+    }
+}
