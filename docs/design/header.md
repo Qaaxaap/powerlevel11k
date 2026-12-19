@@ -17,7 +17,9 @@ The engine therefore draws the header for all four shells, and the shell only re
 
 The shell template prints a fixed number of blank rows followed by a zero-width signal, then the input line. The engine reads the signal, moves the cursor back over the blank rows, paints the header and restores the cursor. The input line is never touched.
 
-The engine forwards ordinary pty bytes without parsing them. The signal is the only output it interprets. A resize sends `SIGWINCH` to both sides: the engine repaints the header, the shell repaints its prompt. `vim`, `less` and other full-screen programs take the alternate screen, where the header is not visible; it returns with the next shell prompt.
+The engine forwards ordinary pty bytes without parsing them. The prompt-ready signal and the plain-bash fallback command-start signal are the only output it interprets; both are zero-width markers stripped before forwarding. A resize sends `SIGWINCH` to both sides: the engine repaints the header, the shell repaints its prompt. `vim`, `less` and other full-screen programs take the alternate screen, where the header is not visible; it returns with the next shell prompt.
+
+Asynchronous segments compute on a per-behavior worker thread and render from an engine-owned cache. When a result arrives at a visible prompt, the engine re-renders and repaints the header in place without a new ack, so the input row and its buffer are untouched. A TTL timer can trigger the same refresh while the prompt is idle; no timer computes while a command runs. The segment cache, cancellation and refresh rules are in [segments.md](segments.md#asynchronous-segments); the prompt-phase rules are in [protocol.md](protocol.md#refresh).
 
 The resize repaint decisions, implementation notes and known limits are recorded in the [resize repaint note](notes/2026-12-18-resize-repaint.md).
 

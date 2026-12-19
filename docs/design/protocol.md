@@ -182,11 +182,19 @@ Two lifecycle events share the FIFO:
   zsh, fish, pwsh, bash with ble.sh and plain bash while its `DEBUG` trap owns `DEBUG` send `1`;
   plain bash on the `PS0` fallback sends `0` and keeps the Enter fallback.
 - `c<TAB><generation>` says the shell really submitted a command for that prompt. The engine
-  records the prompt's working directory for `same-dir`. A stale generation is ignored.
+  records the prompt's working directory for `same-dir` and leaves the editable prompt phase. A
+  stale generation is ignored.
 
-Prompt requests, capability and command events are processed in FIFO order. The `c` event is
-written by the preexec/accept hook, so typeahead, Ctrl-O, custom accept widgets and multi-line
-continuations cannot create or lose it.
+Prompt requests, capability and command events are processed in FIFO order. For the event-reporting
+shells the `c` event is written by the preexec/accept hook, so typeahead, Ctrl-O, custom accept
+widgets and multi-line continuations cannot create or lose it. Plain bash on the PS0 fallback
+cannot write the announce event because prompt parameter expansion is disabled; its PS0 appends a
+zero-width `ESC ] 1337 ; p11k ; c ; <generation> BEL` command-start signal before the command
+runs; the generation is expanded when PS0 is assigned. The engine strips the signal, matches it
+by generation (a marker for a future request is remembered until that request, an older one is
+ignored) and treats it like `c` for the same prompt, so command acceptance without an Enter byte
+and typeahead also leave the editable phase before command output. The fallback marker also
+advances `same-dir` like the `c` event.
 
 If the ack does not arrive, the shell prints its fallback prompt without the prompt-ready signal.
 The engine then does not paint rows the shell did not reserve, even if a late ack arrives after the
@@ -200,10 +208,12 @@ prompt's working directory with the working directory of the last prompt followi
 submission, in the same way p10k records the directory at line finish. The engine records the
 current prompt's directory when it receives the prompt request and advances the previous
 directory when the shell's `c` event reports a real command submission. Plain bash has no preexec
-hook; it keeps the Enter fallback. Ctrl-C advances the previous directory from the input stream
-in every shell, which is why the shells that do not re-run their prompt after Ctrl-C keep the
-old ack's fold until the next prompt. The first prompt has no previous directory and stays whole.
-The fold flag and the transient string travel in the same ack as the prompt shape.
+hook; it uses the Enter fallback and its PS0 command-start signal, and an early command-start
+marker that overtakes the prompt request advances the previous directory to that prompt's
+directory. Ctrl-C advances the previous directory from the input stream in every shell, which is
+why the shells that do not re-run their prompt after Ctrl-C keep the old ack's fold until the next
+prompt. The first prompt has no previous directory and stays whole. The fold flag and the transient
+string travel in the same ack as the prompt shape.
 
 A prompt re-request before command submission, such as a pwsh F12/resize redraw or bash + ble.sh
 running PROMPT_COMMAND a second time while starting, leaves the previous directory unchanged and
@@ -254,25 +264,52 @@ visible and the user has typed. Terminal replies are not user input. A newline i
 paste is pasted text, not Enter. A header refresh is allowed only in `Prompt` or `Typing`,
 because moving up to the header rows during command output would corrupt the screen.
 
-A matching pending signal paints the new header and resets the phase to `Prompt`, even if the
-previous prompt was left in `Typing`. A signal matching the last header is only a refresh in
-`Prompt` or `Typing`; in `Running` it is ignored, so a stale redraw or an OSC sequence printed by
-a command that started after a prompt Enter cannot paint over its output. Other signals leave the
-phase unchanged.
+A matching pending signal paints the new header. It resets the phase to `Prompt` unless a command
+for that generation was already submitted by typeahead, a pre-signal `c` event or the fallback
+command-start signal; in that case it stays `Running`. A signal matching the last header is only a
+refresh in `Prompt` or `Typing`; in `Running` it is ignored, so a stale redraw or an OSC sequence
+printed by a command that started after a prompt Enter cannot paint over its output. Other signals
+leave the phase unchanged.
+
+Command submission leaves the editable phase for every accept path. A `c` event, the PS0 fallback
+command-start signal or an Enter byte sets `Running`, clears the painted-header snapshot and
+disables in-place refreshes. Enter consumed while a prompt request is still pending (typeahead)
+and a command-start event received before the prompt signal still paint the reserved header, but
+the phase stays `Running` afterwards. A prompt re-request therefore restores a visible prompt only
+for a shell that reports command submission and only when no command was submitted in between.
 
 A control byte aborts a partial CSI or OSC sequence. CR or LF after an `Esc` counts as Enter, so
 finding a vi-mode or fish submission leaves the prompt state. In an emacs keymap where `Esc`
 followed by Enter is a no-op, this can leave the phase in `Running` until the next prompt signal.
+Ctrl-C clears the painted-header geometry and blocks in-place refreshes until the next prompt is
+painted, because the shell prints a new line after the interrupt.
+
+Typeahead entered before the next prompt request cannot be attributed to that prompt from the
+Enter byte alone. Between the prompt signal and the command-start event (`c` or the PS0 marker),
+the new prompt is briefly in the editable phase; a ready asynchronous result or a due timer can
+repaint the header in that window. The command-start marker's generation limits the risk to that
+short interval; closing it fully would require holding refreshes until the pty input is drained.
 
 A refresh re-renders the current prompt's header at the current terminal size. When the header
 row count stays the same, the engine paints the new header in place and keeps the current
-generation; this path serves Ctrl-L, `zle reset-prompt` and resize, and is shared by future
-asynchronous results. A shrink can paint fewer rows than the shell reserved; the reserved count
+generation; this path serves Ctrl-L, `zle reset-prompt`, resize and asynchronous results. An
+asynchronous or timer refresh whose header rows, content and geometry match the header already on
+screen skips the terminal write; shell redraws paint unconditionally because the rows may have
+been cleared or reprinted. A
+shrink can paint fewer rows than the shell reserved; the reserved count
 stays with the current prompt, so growing back within it needs no new handshake. Growing past
 the reserved count reports that a new handshake is required and paints nothing.
 
-The initial implementation renders synchronously. Generation matching makes a late ack safe to
-discard. On a resize the engine keeps the current prompt snapshot, resizes the pty immediately,
+Synchronous segments render at prompt time. An asynchronous segment renders from the cache owned
+by the main thread and computes on its own worker; a result for the current prompt is another
+header refresh, and the input row remains the prompt-time snapshot. A result that arrives while
+the prompt signal or a command is in flight updates the cache without painting, and the prompt
+paint or the next prompt uses it. A timer refresh starts only while the prompt is idle and first
+re-plans the due behavior with the current context. A prompt re-request while the prompt is
+already visible (bash + ble.sh startup redraw, pwsh F12) keeps the prompt phase only when the new
+ack reserves no more rows than the painted header and no command was submitted; a taller
+re-request or a submitted command waits for the prompt signal. Generation matching makes a late
+ack safe to discard. On a resize the engine keeps the current prompt snapshot, resizes the pty immediately,
 and records the header snapshot last painted on screen. The previous header's physical rows are
 computed at paint time from that painted snapshot and the current width, not from an earlier
 resize; a resize back to the old width therefore does not remove by a larger intermediate count.

@@ -296,6 +296,166 @@ boundary and report a duration 1000 ms off (commit `aadf04d`).
   added later. The header can refresh at any time; the input row remains a
   prompt-time snapshot.
 
+## Asynchronous segments
+
+An asynchronous segment computes off the prompt path. The engine renders it from a cache owned by
+the main thread; each asynchronous behavior instance has one lazily started worker thread. The
+behavior supplies a key, a refresh decision, a compute function and a render function. The engine
+owns workers, the cache, deadlines, cancellation and repaint.
+
+The key describes the computation: every prompt input and behavior setting that affects the
+result, such as cwd, declared environment values, file mtimes and the command path. Equal keys
+reuse the cached result. A changed key invalidates the cached entry, cancels the in-flight
+computation and starts a new one. Terminal width and height are presentation inputs: they must not
+affect the key or the computation; formatting and truncation happen during rendering. Repeated
+layout instances that share a behavior share the worker and cache; an instance with a behavior
+override is a separate behavior and gets its own worker and cache.
+
+At a prompt, the engine asks each behavior for its key and refresh decision. `keep` keeps the
+cached result, `run` starts a computation, and `run-at` registers a deadline. A TTL segment
+returns `run-at` while its result is still fresh. The event loop wakes at the nearest deadline
+while the prompt is idle and re-plans the due behavior with the current context: the key is
+evaluated again, a changed key invalidates the cache and starts a new computation, and an unchanged
+key asks `refresh` again. The header repaints when the result arrives. A timer never starts a
+computation while a command runs; the next prompt re-evaluates the refresh decision. A segment
+whose data changes after every command, such as VCS state, returns `run` on every prompt instead.
+Only prompt requests trigger planning in the current implementation; input-changing shell events
+will evaluate the same plan when they feed the prompt context.
+
+There is no engine-wide refresh interval. The engine knows only the deadline a behavior returns as
+`RunAt`; a real segment chooses `Keep`, `Run` or `RunAt` in its own `refresh`, based on the data and
+cost of that segment. A segment that wants a user-tunable interval declares its own behavior key
+and computes the deadline from it. If several real segments need the same TTL policy, a shared
+helper can be added without giving the engine a global timer; the engine must not impose one
+interval on every segment.
+
+The worker runs at most one computation for a behavior and keeps only the newest pending request.
+A key change sets the current cancellation token and submits the new request; the computation
+checks the token between blocking steps. A computation that ignores the token delays only the next
+request for that behavior. External commands must be killed on cancellation and network calls must
+carry their own timeouts; the engine does not interrupt threads, so a computation that ignores
+cancellation delays shutdown until it returns. Results carry the behavior
+identity, key and job; the engine drops a result whose key or job is no longer current. One
+behavior's worker never blocks another behavior's worker. The engine's key, refresh and render
+callbacks run on the main thread and must be cheap; they may overlap the same behavior's compute
+on its worker, so shared mutable state must be synchronized. A panic in compute becomes a failed
+result; a panic in a main-thread callback is a bug and is not caught.
+
+Each asynchronous behavior creates its worker lazily and reuses it while active. A worker with no
+pending job exits after 30 seconds idle (`IDLE_WORKER_TIMEOUT`), wakes the engine, and is reaped
+and joined; the next job starts a fresh worker. Dropping the runtime closes the slots, cancels
+pending jobs and joins every worker, so no thread outlives the runtime. `compute` must be bounded:
+the engine does not interrupt threads, so a computation that ignores cancellation delays shutdown
+until it returns. Idle workers do not accumulate with configured segments; when many behaviors are
+active at once, the thread count equals the active behaviors, which is the cost of keeping one
+behavior's worker from blocking another's. A shared pool would need to preserve that isolation
+before it could replace per-behavior workers.
+
+A cache entry records `pending`, `ready` or `failed`, the last completed output and when the last
+computation finished. During a refresh, `pending` keeps the previous completed output. The header
+render view exposes `pending` and the last completed output, so a segment can show a loading state
+or keep showing the old result. The input-row view exposes only the last completed result: it is
+empty before the first result and never shows loading. On failure the engine logs the error, clears
+the completed value, hides the segment, and does not call the behavior's render hook; a later
+refresh may retry.
+
+An asynchronous result is another header event. While the prompt is visible, a changed result
+re-renders the current prompt and repaints the header in place through the existing refresh path;
+the input row is not touched. The in-place path compares the rendered header rows, content and
+geometry with the header already on screen and skips the terminal write when they are identical,
+as the previous async git result path did. Shell redraws such as Ctrl-L and `zle reset-prompt`
+still paint unconditionally because the terminal rows may have been cleared. A result that arrives before the prompt signal or while a command
+runs updates the cache without painting; the prompt paint or the next prompt uses it. The one
+exception is a visible prompt re-request (bash + ble.sh startup redraw, pwsh F12): that prompt is
+already on screen and no command was submitted, so a result may repaint before the re-request's
+prompt signal. A result that changes the header row count reports that a new handshake is needed
+and paints nothing; the next prompt carries the new rows. Input-row async refresh remains out of
+scope: the input row stays a prompt-time snapshot.
+
+A prompt re-request while the current prompt is already visible (bash + ble.sh startup redraw,
+pwsh F12) keeps the current prompt phase when the new ack reserves no more rows than the painted
+header and no command was submitted in between. This lets in-place header refreshes continue
+without a second prompt signal; a taller re-request or a submitted command waits for the prompt
+signal as usual. The fallback shell does not use this path.
+
+Test-only segments use the `__` prefix and the `test-segments` cargo feature. They are compiled
+into test builds only and excluded from the public configuration schema; the xtask `test`, `lint`
+and `msrv` tasks enable the feature.
+
+### Test-only segments
+
+The feature registers five segments with `InputRow::Snapshot`. All are hidden from the schema and
+rejected as unknown segments by a build without the feature. The behaviour tables use
+`deny_unknown_fields` and kebab-case keys. The keys in this table are test-only simulation
+controls (`delay-ms` fakes slow computation, `ttl-ms` exercises `RunAt`); they are not engine-wide
+settings or a preview of a shared real-segment TTL option.
+
+| Segment | Behaviour keys | Result |
+| --- | --- | --- |
+| `__test_async` | `delay-ms` (default 0), `text` (default `ASYNC`), `loading` (optional header text) | Succeeds after the delay with `text@<cwd>`. While the first result is pending, the header shows `loading` and the input row stays empty. Refreshes on every prompt. |
+| `__test_async_fail` | `delay-ms` (default 0) | Fails on every prompt; the engine hides it, clears any completed value and logs the failure. |
+| `__test_async_ttl` | `delay-ms` (default 0), `ttl-ms` (default 1000), `text` (default `ASYNC`) | Succeeds with `text#<attempt>@<cwd>`. The engine schedules the next computation `ttl-ms` after completion; a fresh cache returns `run-at` instead of computing on prompt. `ttl-ms = 0` recomputes on prompts without a timer. |
+| `__test_async_recover` | `delay-ms`, `fail-first` (default 1), `text` (default `RECOVER`) | Fails the first `fail-first` attempts, then succeeds with `text#<attempt>@<cwd>`. The failure is hidden; the next prompt retries. |
+| `__test_async_late_fail` | `delay-ms`, `succeed-first` (default 1), `text` (default `ONCE`) | Succeeds for the first `succeed-first` attempts, then fails; the failed refresh clears the completed result and hides the segment. |
+
+The attempt counters start at one and are shared by repeated instances of the same compiled
+behaviour, so a header and an input-row instance using the same segment share one worker, cache
+and counter.
+
+Manual check:
+
+```bash
+nix develop --command cargo build -p p11k-engine --features test-segments
+# A plain `cargo build` without the feature overwrites target/debug/p11k without these segments.
+target/debug/p11k --config /path/to/config.toml --shell zsh
+```
+
+A configuration that exercises loading, header repaint, input-row snapshot and the TTL timer:
+
+```toml
+version = 1
+
+[layout]
+left = [[{ text = "H>" }, { segment = "__test_async" }, { text = "|" }, { segment = "__test_async_ttl" }]]
+right = []
+prompt-add-newline = 0
+show-ruler = false
+
+[layout.input]
+left = [[{ text = "I>" }, { segment = "__test_async" }]]
+right = []
+
+[segments.__test_async.behavior]
+delay-ms = 1500
+text = "ASYNC"
+loading = "LOADING"
+
+[segments.__test_async_ttl.behavior]
+delay-ms = 200
+ttl-ms = 1500
+text = "TICK"
+```
+
+The header starts as `H> LOADING | TICK#1@<cwd>` while the first delayed result is pending.
+After the delay it becomes `H> ASYNC@<cwd> | TICK#n@<cwd>`; text typed into the input row stays in
+place through the repaint. The TTL segment keeps incrementing `TICK#n` while the prompt is idle,
+while the input row keeps the previous completed snapshot until the next prompt. Pressing Enter
+makes the next prompt's input row show `I> ASYNC@<cwd>`.
+
+To check the failure paths, replace the layout items and behaviour table with one of the following
+(keep one async segment in the header for the visible result):
+
+- `__test_async_fail` with `delay-ms = 100`: only `F>` appears; no error text is painted, the
+  prompt accepts commands, and the engine log (with `P11K_LOG=info`) records the failed segment.
+- `__test_async_recover` with `delay-ms = 200`, `fail-first = 1`, `text = "RECOVER"`: the first
+  prompt hides the failure; running a command makes the next prompt show `RECOVER#2@<cwd>`.
+- `__test_async_late_fail` with `delay-ms = 200`, `succeed-first = 1`, `text = "ONCE"`: the first
+  prompt shows `ONCE#1@<cwd>`; the next prompt's refresh fails and hides it, while the input row
+  keeps its old snapshot until the following prompt.
+
+The integration coverage is `crates/p11k-engine/tests/async_exec.rs`; the runtime unit tests are in
+`crates/p11k-engine/src/async_runtime/tests/`.
+
 ## Data sources and dependencies
 
 Prefer a maintained crate over hand-written platform code. `sysinfo` covers
@@ -327,7 +487,8 @@ maintained parsers, not hand-written string surgery.
 
 p10k uses asynchronous workers for the expensive segments. p11k needs the same
 separation: the header can repaint when a result arrives, while the input row
-keeps its prompt-time snapshot.
+keeps its prompt-time snapshot. The execution and cache model is described in
+[Asynchronous segments](#asynchronous-segments) below.
 
 ## Updating this table
 

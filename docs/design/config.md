@@ -390,7 +390,7 @@ left = [[
 
 ### Segment catalogue
 
-Segment names use the identifier grammar `[a-z][a-z0-9_]*`. The registry declares, for each segment name, its states, roles, variables, behavior schema and input-row support. The full target set, including p11k-specific segments and platform/refresh notes, is in [segments.md](segments.md). This table is the normative initial catalogue:
+Segment names use the identifier grammar `[a-z][a-z0-9_]*`; names starting with `__` are reserved for internal test segments, which register only with the `test-segments` cargo feature and never appear in the public schema or configuration language. The registry declares, for each segment name, its states, roles, variables, behavior schema and input-row support. The full target set, including p11k-specific segments and platform/refresh notes, is in [segments.md](segments.md). This table is the normative initial catalogue:
 
 | Segment | Status | States | Roles | Variables | Default content | Default icon | Input row |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -403,7 +403,7 @@ Segment names use the identifier grammar `[a-z][a-z0-9_]*`. The registry declare
 
 `env:*` means that `text` accepts `{env:VAR}` but declares no ordinary variable names. The `vcs` row is snapshot-only because its data can be expensive and the input row is not refreshed while typing. `implemented` here means the module is registered; the full target catalogue marks `dir` as `partial` because shortening, classes and writable rendering are still incomplete.
 
-The input-row capability is one of `yes`, `snapshot` or `no`. `yes` may be rendered on every prompt. `snapshot` is legal in `layout.input`; for a synchronous snapshot, its data is computed once per prompt and reused by repeated instances. For an asynchronous segment, the input row uses the last completed header result, empty until the first result, and never blocks. The snapshot is invalidated when the cwd or a declared input (environment value, file mtime) changes. The input row is not refreshed while typing in this target; per-shell live refresh may be added later. `no` makes a segment illegal in `layout.input`. A segment repeated in one input row is allowed unless its schema says otherwise.
+The input-row capability is one of `yes`, `snapshot` or `no`. `yes` may be rendered on every prompt. `snapshot` is legal in `layout.input`; for a synchronous snapshot, its data is computed once per prompt and reused by repeated instances. For an asynchronous segment, the input row uses the last completed header result, empty until the first result, and never blocks. The snapshot is invalidated when the cwd or a declared input (environment value, file mtime) changes. A pending or failed computation is never shown in the input row, and a failed segment is hidden in the header too. The input row is not refreshed while typing in this target; per-shell live refresh may be added later. `no` makes a segment illegal in `layout.input`. A segment repeated in one input row is allowed unless its schema says otherwise.
 
 `dir` also has built-in classes:
 
@@ -776,7 +776,7 @@ The ack also carries whether `layout.input` exists. When it is absent, the shell
 
 The wire format and the ack fields are defined in [the prompt protocol](protocol.md).
 
-The initial implementation renders synchronously. Slow segments delay the prompt; no loading placeholder or background repaint exists yet. The render context and segment boundary are designed so asynchronous header updates can be added later without changing the input row contract.
+Synchronous segments render at prompt time. Asynchronous segments compute on a per-behavior worker and render from an engine-owned cache; the header repaints in place when a result arrives or a TTL timer fires while the prompt is idle, and the input row keeps the prompt-time snapshot. A failed asynchronous segment is hidden. See [Asynchronous segments](segments.md#asynchronous-segments).
 
 ## Context
 
