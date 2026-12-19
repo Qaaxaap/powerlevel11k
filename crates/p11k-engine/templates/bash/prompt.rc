@@ -276,14 +276,29 @@ _p11k_debug() {
   fi
 }
 
-if (( _p11k_ble == 0 )) && [[ -z "${bash_preexec_imported:-}" ]] && [[ -z "$(trap -p DEBUG 2>/dev/null)" ]]; then
+# bash.rc/login.rc enabled functrace before sourcing this file, so a DEBUG trap installed by the
+# user rc is visible to this probe. If this file is sourced directly without functrace, an existing
+# trap cannot be detected; the documented entry points are bash.rc and login.rc.
+_p11k_outer_functrace=${_p11k_outer_functrace:-1}
+_p11k_has_debug=0
+if [[ -n "$(trap -p DEBUG 2>/dev/null)" ]]; then
+  _p11k_has_debug=1
+fi
+if (( _p11k_ble == 0 )) && [[ -z "${bash_preexec_imported:-}" ]] && (( _p11k_has_debug == 0 )); then
   if ! shopt -qo functrace; then
     set -T
+  fi
+  if (( _p11k_outer_functrace == 0 )); then
     _p11k_functrace_changed=1
   fi
   trap '_p11k_debug' DEBUG
   _p11k_debug_trap=1
+elif (( _p11k_outer_functrace == 0 )) && shopt -qo functrace; then
+  # The probe needed functrace; the user trap (or bash-preexec/ble) owns DEBUG, so restore the
+  # option the user actually had.
+  set +T
 fi
+unset _p11k_outer_functrace _p11k_has_debug
 
 # The engine's prompt string contains user text. `promptvars` would expand a dollar sign or run
 # a command substitution in it, so only `\[..\]` and `\\` remain meaningful.

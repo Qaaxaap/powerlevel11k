@@ -62,7 +62,10 @@ The markers are emitted where their information is known:
   `D` when only the child reported. Each prompt checks that `DEBUG` still contains `_p11k_debug`;
   if a user trap, bash-preexec or ble.sh took it over, plain bash falls back to `C` from `PS0`,
   emits `P;HasRichCommandDetection=False` so an already-rich terminal downgrades, and writes no
-  `E` or rich-detection property.
+  `E` or rich-detection property. `bash.rc` and `login.rc` turn on `functrace` before sourcing
+  `prompt.rc`, because bash hides a DEBUG trap from a sourced file unless functrace was already on
+  when the file was sourced; `prompt.rc` restores the user's original option when it does not
+  install its own trap.
 - `D;status` is written when the command finishes, before the next prompt. zsh, fish and bash
   report the shell's real exit status. pwsh reports `0` for success and `1` for failure, matching
   VS Code's prompt integration, so a stale `$LASTEXITCODE` from an earlier native command cannot
@@ -359,8 +362,9 @@ the extension (not run). A terminal without DL would fail differently; DL is par
 present in the tested terminals.
 
 Known limit: plain bash reports `E`/`C`/`c` through a `DEBUG` trap while it owns `DEBUG`. A user
-`DEBUG` trap visible at init, bash-preexec, ble.sh, or a `trap ... DEBUG` set at runtime takes over;
-the next prompt detects that and returns to the `PS0` fallback, which emits `C` and
+`DEBUG` trap visible at init (detected with `bash.rc`/`login.rc` enabling `functrace` before
+`prompt.rc`), bash-preexec, ble.sh, or a `trap ... DEBUG` set at runtime takes over; the next
+prompt detects that and returns to the `PS0` fallback, which emits `C` and
 `P;HasRichCommandDetection=False` after a complete line and writes no `E`. The command that ran
 while the trap was being replaced can report `D` without `E`/`C`. On the fallback, `D;status` comes
 from `PROMPT_COMMAND` by comparing the history count, so a command excluded from history can miss
@@ -412,8 +416,8 @@ command and during a multi-line command, for all four shells where applicable; t
 lifecycle per command, no prompt/right-prompt markers inside a running command and preserved
 input; continuation `F/G` stay paired and fish keeps a single next-prompt `A` while re-emitting
 `B`. Plain bash cases cover `(echo sub)`, subshell compounds such as `(echo a); echo b`, `&&`,
-`HISTIGNORE`, disabled history, `HISTTIMEFORMAT`, multi-line `for` and a runtime
-`trap ... DEBUG` override. In
+`HISTIGNORE`, disabled history, `HISTTIMEFORMAT`, multi-line `for`, a real user `trap ... DEBUG`
+in `P11K_USER_RC` and a runtime `trap ... DEBUG` override. In
 VSCodium 1.143 the resulting command decorations were also checked in a controlled headless
 VSCodium window: zsh, fish, pwsh and plain bash all showed a blue success dot for `true` and a red
 failure dot plus overview-ruler mark for `false`; hover reported rich shell integration for plain

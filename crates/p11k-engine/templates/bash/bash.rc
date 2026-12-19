@@ -5,4 +5,12 @@ elif [[ -r "$HOME/.bashrc" ]]; then
   source "$HOME/.bashrc"
 fi
 
+# Enable functrace before prompt.rc so a DEBUG trap set by the user rc is visible to prompt.rc's
+# probe; prompt.rc either keeps it for its own trap or restores the original option.
+if shopt -qo functrace; then
+  _p11k_outer_functrace=1
+else
+  _p11k_outer_functrace=0
+  set -T
+fi
 source "${BASH_SOURCE[0]%/*}/prompt.rc"

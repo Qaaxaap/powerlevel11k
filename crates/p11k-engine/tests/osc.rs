@@ -1301,3 +1301,47 @@ fn bash_history_time_format_stays_out_of_e() {
     session.send("exit");
     assert!(session.wait_for_exit(Duration::from_secs(10)));
 }
+
+#[test]
+fn bash_with_user_debug_trap_at_init_keeps_the_ps0_fallback() {
+    // A real trap in the user rc must be seen through the sourced prompt.rc; without functrace the
+    // probe's command substitution would not inherit it and p11k would overwrite the user trap.
+    let session =
+        Session::start_with_config_env_rc("bash", RIGHT_CONFIG, "P11K_OSC=633", "trap ':' DEBUG\n");
+    let raw_path = session.state_home.join("raw-bash-user-debug-init");
+    session.wait_until(Duration::from_secs(8), wait_for_prompt);
+    session.record_output(&raw_path);
+    std::thread::sleep(Duration::from_millis(100));
+    session.send("false");
+    let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
+        raw.matches("D;1").count() >= 1
+    });
+    session.send("echo AFTER-USER-DEBUG");
+    let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
+        raw.matches("D;0").count() >= 1
+    });
+    std::thread::sleep(Duration::from_millis(150));
+    let raw = std::fs::read_to_string(&raw_path).unwrap_or(raw);
+    let found = markers(&raw, "633");
+    assert!(
+        !found.iter().any(|m| m.starts_with("E;")),
+        "bash: a user DEBUG trap must keep the PS0 fallback without E: {found:?}"
+    );
+    assert!(
+        !found.iter().any(|m| m == "P;HasRichCommandDetection=True"),
+        "bash: a user DEBUG trap must not be reported as rich: {found:?}"
+    );
+    assert!(
+        found.iter().any(|m| m == "P;HasRichCommandDetection=False"),
+        "bash: the fallback must report HasRich=False: {found:?}"
+    );
+    assert_eq!(
+        found.iter().filter(|m| **m == "C").count(),
+        2,
+        "bash: PS0 must still report C for both commands: {found:?}"
+    );
+    assert!(found.iter().any(|m| m == "D;1"), "bash: {found:?}");
+    assert!(found.iter().any(|m| m == "D;0"), "bash: {found:?}");
+    session.send("exit");
+    assert!(session.wait_for_exit(Duration::from_secs(10)));
+}

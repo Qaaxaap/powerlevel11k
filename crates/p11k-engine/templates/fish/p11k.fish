@@ -231,7 +231,10 @@ function fish_prompt
         # command-start B for the input row. A continuation resize also reaches this branch while
         # the engine is Running (its signal is ignored), so B moves the command start/decoration
         # to the continuation line; prompt start and navigation stay at the first prompt line.
-        printf '\e]1337;p11k;p;%s\a%s%s' "$_p11k_gen" "$_old_left" "$_p11k_mark_b"
+        printf '\e]1337;p11k;p;%s\a%s' "$_p11k_gen" "$_old_left"
+        if test "$_p11k_markers" = 1
+            printf '%s' $_p11k_mark_b
+        end
         return
     end
     set -g _p11k_markers 0

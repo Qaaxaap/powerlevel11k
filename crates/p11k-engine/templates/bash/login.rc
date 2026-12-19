@@ -2,4 +2,11 @@
 #
 # A login bash does not read --rcfile; the user profile loads this file instead. The user's
 # .bash_profile already loads .bashrc, so this file only installs the prompt handshake.
+# A DEBUG trap installed by the user's profile is only visible inside prompt.rc with functrace.
+if shopt -qo functrace; then
+  _p11k_outer_functrace=1
+else
+  _p11k_outer_functrace=0
+  set -T
+fi
 source "${BASH_SOURCE[0]%/*}/prompt.rc"
