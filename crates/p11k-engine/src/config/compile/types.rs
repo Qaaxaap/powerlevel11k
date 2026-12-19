@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use super::super::Color;
 use super::super::raw::Role;
@@ -8,7 +7,7 @@ use super::super::raw::{
     TransientPrompt, VcsRemoteIcon,
 };
 use super::super::template::Template;
-use crate::segments::{InputRow, SegmentBehavior};
+use crate::segments::{Behavior, InputRow};
 
 pub struct CompiledPart {
     pub text: Template,
@@ -54,7 +53,7 @@ pub struct CompiledItem {
     pub segment: String,
     pub joined: bool,
     pub presentation: CompiledPresentation,
-    pub behavior: Arc<dyn SegmentBehavior>,
+    pub behavior: Behavior,
 }
 
 pub struct CompiledLayout {
@@ -75,7 +74,7 @@ pub struct CompiledInput {
 /// A segment definition after validation.
 pub struct CompiledSegment {
     pub presentation: CompiledPresentation,
-    pub behavior: Arc<dyn SegmentBehavior>,
+    pub behavior: Behavior,
     pub states: BTreeSet<String>,
     pub roles: BTreeSet<String>,
     pub variables: Vec<&'static str>,

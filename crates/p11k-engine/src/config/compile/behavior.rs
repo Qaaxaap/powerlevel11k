@@ -1,19 +1,16 @@
-use std::sync::Arc;
-
 use anyhow::{Context, Result};
 
 use super::behavior_error;
-use crate::segments::{Segment, SegmentBehavior};
+use crate::segments::{Behavior, Segment};
 
 pub(super) fn compile_behavior(
     segment: &dyn Segment,
     behavior: Option<&serde_json::Value>,
     path: &str,
-) -> Result<Arc<dyn SegmentBehavior>> {
+) -> Result<Behavior> {
     segment
         .parse_behavior(behavior)
         .map_err(|error| behavior_error(segment.name(), error))
-        .map(Arc::from)
         .with_context(|| format!("{path}.behavior"))
 }
 

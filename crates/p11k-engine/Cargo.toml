@@ -38,6 +38,11 @@ assets = [
 name = "p11k-musl"
 depends = "$auto"
 
+[features]
+# Test-only segments prefixed with `__`. They are compiled out of release builds and hidden from
+# the generated configuration schema.
+test-segments = []
+
 [dependencies]
 anyhow = "1"
 clap = { workspace = true }

@@ -7,7 +7,8 @@ use schemars::{JsonSchema, Schema};
 use serde::Deserialize;
 
 use super::{
-    InputRow, Registration, RenderContext, Segment, SegmentBehavior, SegmentOutput, SegmentSpan,
+    Behavior, InputRow, Registration, RenderContext, Segment, SegmentBehavior, SegmentOutput,
+    SegmentSpan,
 };
 use crate::i18n;
 
@@ -44,17 +45,14 @@ impl Segment for Dir {
         schemars::schema_for!(DirBehavior)
     }
 
-    fn parse_behavior(
-        &self,
-        value: Option<&serde_json::Value>,
-    ) -> Result<Box<dyn SegmentBehavior>> {
+    fn parse_behavior(&self, value: Option<&serde_json::Value>) -> Result<Behavior> {
         let behavior = match value {
             Some(value) => serde_json::from_value::<DirBehavior>(value.clone())
                 .map_err(|error| anyhow::anyhow!(error.to_string()))?,
             None => DirBehavior::default(),
         };
         behavior.validate()?;
-        Ok(Box::new(behavior))
+        Ok(Behavior::Sync(std::sync::Arc::new(behavior)))
     }
 }
 
@@ -232,9 +230,10 @@ mod tests {
 
     #[test]
     fn renders_the_cwd_as_one_plain_span() {
-        let output = Dir
-            .parse_behavior(None)
-            .expect("default behavior")
+        let behavior = Dir.parse_behavior(None).expect("default behavior");
+        let output = behavior
+            .as_sync()
+            .expect("dir is synchronous")
             .render(&RenderContext::new(
                 "/tmp/project",
                 crate::shell::Shell::Zsh,

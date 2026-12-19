@@ -2,6 +2,7 @@
 
 use anyhow::Result;
 
+use crate::async_runtime::{AsyncCache, AsyncTarget};
 use crate::config::Color;
 use crate::config::compile::CompiledTheme;
 use crate::config::raw::{BgColor, FrameFile, FrameRow, IconMode, NoneColor, Part, StyleFile};
@@ -110,11 +111,12 @@ pub(crate) fn marker_only_prompt(columns: u16, rows: u16) -> RenderedPrompt {
 pub(crate) fn render_prompt(
     theme: &CompiledTheme,
     context: &RenderContext,
+    cache: &AsyncCache,
 ) -> Result<RenderedPrompt> {
     let plan = HeaderPlan::new(theme, context.rows);
     let mode = icon_mode(theme);
-    let header = render_header(theme, &plan, context, mode, context.columns)?;
-    let input = render_input(theme, context, mode, context.shell)?;
+    let header = render_header(theme, &plan, context, cache, mode, context.columns)?;
+    let input = render_input(theme, context, cache, mode, context.shell)?;
     Ok(RenderedPrompt {
         header_rows: plan.rows(),
         right_indent: plan.right_indent,
@@ -129,6 +131,7 @@ fn render_header(
     theme: &CompiledTheme,
     plan: &HeaderPlan,
     context: &RenderContext,
+    cache: &AsyncCache,
     mode: IconMode,
     columns: u16,
 ) -> Result<Vec<StyledRow>> {
@@ -151,8 +154,24 @@ fn render_header(
                     .and_then(|index| theme.layout.right.get(index))
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
-                let left_blocks = render_items(theme, left_items, context, mode, false)?;
-                let right_blocks = render_items(theme, right_items, context, mode, true)?;
+                let left_blocks = render_items(
+                    theme,
+                    left_items,
+                    context,
+                    cache,
+                    AsyncTarget::Header,
+                    mode,
+                    false,
+                )?;
+                let right_blocks = render_items(
+                    theme,
+                    right_items,
+                    context,
+                    cache,
+                    AsyncTarget::Header,
+                    mode,
+                    true,
+                )?;
                 let mut left_spans = frame_spans(theme, kind, FrameSide::Prefix);
                 left_spans.extend(render_row(&left_blocks, Side::Left, &theme.separators).spans);
                 let mut right_spans =
@@ -169,6 +188,7 @@ fn render_header(
 fn render_input(
     theme: &CompiledTheme,
     context: &RenderContext,
+    cache: &AsyncCache,
     mode: IconMode,
     shell: Shell,
 ) -> Result<Option<RenderedInput>> {
@@ -176,7 +196,15 @@ fn render_input(
         return Ok(None);
     };
     let left_items = input.left.as_deref().unwrap_or(&[]);
-    let left_blocks = render_items(theme, left_items, context, mode, false)?;
+    let left_blocks = render_items(
+        theme,
+        left_items,
+        context,
+        cache,
+        AsyncTarget::Input,
+        mode,
+        false,
+    )?;
     let mut left_spans = frame_spans(theme, FrameKind::Last, FrameSide::Prefix);
     left_spans.extend(render_row(&left_blocks, Side::Left, &theme.separators).spans);
 
@@ -184,7 +212,15 @@ fn render_input(
     let mut right_spans = Vec::new();
     if right_supported {
         if let Some(right_items) = input.right.as_deref() {
-            let right_blocks = render_items(theme, right_items, context, mode, true)?;
+            let right_blocks = render_items(
+                theme,
+                right_items,
+                context,
+                cache,
+                AsyncTarget::Input,
+                mode,
+                true,
+            )?;
             right_spans = render_row(&right_blocks, Side::Right, &theme.separators).spans;
         }
         let suffix = frame_spans(theme, FrameKind::Last, FrameSide::Suffix);
@@ -214,12 +250,14 @@ fn render_items(
     theme: &CompiledTheme,
     items: &[crate::config::compile::CompiledItem],
     context: &RenderContext,
+    cache: &AsyncCache,
+    target: AsyncTarget,
     mode: IconMode,
     right_column: bool,
 ) -> Result<Vec<Block>> {
     items
         .iter()
-        .map(|item| render_item(theme, item, context, mode, right_column))
+        .map(|item| render_item(theme, item, context, cache, target, mode, right_column))
         .collect()
 }
 
@@ -450,8 +488,12 @@ mod tests {
     }
 
     fn render(shell: Shell, rows: u16) -> RenderedPrompt {
-        render_prompt(&theme(), &RenderContext::new("/tmp", shell, 12, rows))
-            .expect("prompt renders")
+        render_prompt(
+            &theme(),
+            &RenderContext::new("/tmp", shell, 12, rows),
+            &AsyncCache::default(),
+        )
+        .expect("prompt renders")
     }
 
     fn row_text(row: &StyledRow) -> String {
@@ -518,10 +560,14 @@ mod tests {
         .compile()
         .expect("theme compiles");
         let input = |shell| {
-            render_prompt(&theme, &RenderContext::new("/tmp", shell, 12, 24))
-                .expect("prompt renders")
-                .input
-                .expect("input row")
+            render_prompt(
+                &theme,
+                &RenderContext::new("/tmp", shell, 12, 24),
+                &AsyncCache::default(),
+            )
+            .expect("prompt renders")
+            .input
+            .expect("input row")
         };
 
         let zsh = input(Shell::Zsh);
@@ -570,8 +616,12 @@ mod tests {
         .expect("theme parses")
         .compile()
         .expect("theme compiles");
-        let prompt = render_prompt(&no_input, &RenderContext::new("/tmp", Shell::Zsh, 12, 24))
-            .expect("prompt renders");
+        let prompt = render_prompt(
+            &no_input,
+            &RenderContext::new("/tmp", Shell::Zsh, 12, 24),
+            &AsyncCache::default(),
+        )
+        .expect("prompt renders");
         assert!(prompt.input.is_none());
         assert_eq!(
             prompt.ack(10, false, "❯ "),

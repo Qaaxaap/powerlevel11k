@@ -7,13 +7,14 @@ use std::time::{Duration, Instant};
 
 use clap::Parser;
 use portable_pty::{Child, ExitStatus, PtySize, native_pty_system};
-use rustix::event::{PollFd, PollFlags, poll};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use rustix::pipe::{PipeFlags, pipe_with};
 use signal_hook::consts::{SIGTERM, SIGWINCH};
 use signal_hook::low_level::pipe as signal_pipe;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
+use crate::async_runtime::AsyncRuntime;
 use crate::cli::Cli;
 use crate::config;
 use crate::config::compile::CompiledTheme;
@@ -220,10 +221,17 @@ pub fn run() -> anyhow::Result<()> {
     let mut prompt_signal = PromptSignal::new();
     let mut announcements = Announcements::new();
     let mut prompt = PromptRefresh::new();
+    let mut async_runtime = AsyncRuntime::new().map_err(|error| {
+        anyhow::anyhow!(i18n::t_args(
+            "engine-async-wake-failed",
+            &[("error", &error.to_string())]
+        ))
+    })?;
+    let mut request_revision = 0u64;
     let osc = MarkerProtocol::detect();
     let mut terminated = false;
     loop {
-        let (stdin_ready, master_ready, resize_ready, terminate_ready, announce_ready) = {
+        let (stdin_ready, master_ready, resize_ready, terminate_ready, async_ready, announce_ready) = {
             let stdin_fd = stdin.as_fd();
             let announce_fd = announce.as_ref().map(session::Announce::fd);
             let mut fds = vec![
@@ -231,11 +239,18 @@ pub fn run() -> anyhow::Result<()> {
                 PollFd::new(&master_fd, PollFlags::IN),
                 PollFd::new(&resize_read, PollFlags::IN),
                 PollFd::new(&terminate_read, PollFlags::IN),
+                PollFd::new(async_runtime.wake_fd(), PollFlags::IN),
             ];
             if let Some(fd) = announce_fd.as_ref() {
                 fds.push(PollFd::new(fd, PollFlags::IN));
             }
-            match poll(&mut fds, None) {
+            let timeout = async_runtime
+                .next_timeout(prompt.at_prompt())
+                .map(|duration| Timespec {
+                    tv_sec: duration.as_secs() as i64,
+                    tv_nsec: duration.subsec_nanos() as i64,
+                });
+            match poll(&mut fds, timeout.as_ref()) {
                 Ok(_) => {}
                 Err(Errno::INTR) => continue,
                 Err(error) => return Err(error.into()),
@@ -245,7 +260,8 @@ pub fn run() -> anyhow::Result<()> {
                 fds[1].revents().intersects(PollFlags::IN | PollFlags::HUP),
                 fds[2].revents().intersects(PollFlags::IN),
                 fds[3].revents().intersects(PollFlags::IN),
-                fds.get(4)
+                fds[4].revents().intersects(PollFlags::IN),
+                fds.get(5)
                     .is_some_and(|fd| fd.revents().intersects(PollFlags::IN | PollFlags::HUP)),
             )
         };
@@ -324,8 +340,19 @@ pub fn run() -> anyhow::Result<()> {
                 // re-request before the shell's command event keeps this prompt's fold decision.
                 let fold = transient_mode.folds(prompt.last_prompt_cwd(), &cwd);
                 prompt.begin_request(generation, &cwd);
-                let rendered =
-                    render_current(&config, selected_shell, &cwd, terminal_cols, terminal_rows);
+                if let (Some(theme), Some(shell)) = (config.as_ref(), selected_shell) {
+                    let context = RenderContext::new(&cwd, shell, terminal_cols, terminal_rows);
+                    async_runtime.plan(theme, &context);
+                }
+                request_revision = async_runtime.cache().revision();
+                let rendered = render_current(
+                    &config,
+                    selected_shell,
+                    &cwd,
+                    terminal_cols,
+                    terminal_rows,
+                    async_runtime.cache(),
+                );
                 let transient_prompt = render::transient_prompt();
                 let ack = rendered.as_ref().map_or_else(
                     || PromptAck {
@@ -381,6 +408,9 @@ pub fn run() -> anyhow::Result<()> {
             for piece in prompt_signal.push(&buf[..n]) {
                 match piece {
                     PromptPiece::Bytes(bytes) => stdout.write_all(&bytes)?,
+                    PromptPiece::CommandStart(generation) => {
+                        prompt.record_command_started(generation)
+                    }
                     PromptPiece::Signal(generation) => match prompt.signal(generation) {
                         SignalAction::Paint(mut rendered) => {
                             if rendered.columns != terminal_cols || rendered.rows != terminal_rows {
@@ -391,6 +421,7 @@ pub fn run() -> anyhow::Result<()> {
                                         cwd,
                                         terminal_cols,
                                         terminal_rows,
+                                        async_runtime.cache(),
                                     )
                                 }) {
                                     RefreshOutcome::Painted(fresh) => {
@@ -405,7 +436,7 @@ pub fn run() -> anyhow::Result<()> {
                                         );
                                         continue;
                                     }
-                                    RefreshOutcome::Skipped => continue,
+                                    RefreshOutcome::Skipped | RefreshOutcome::Unchanged => continue,
                                 }
                             }
                             paint_prompt_header(
@@ -415,6 +446,18 @@ pub fn run() -> anyhow::Result<()> {
                                 terminal_cols,
                                 osc,
                             )?;
+                            if async_runtime.cache().revision() != request_revision {
+                                let refresh = HeaderRefresh {
+                                    config: &config,
+                                    shell: selected_shell,
+                                    columns: terminal_cols,
+                                    rows: terminal_rows,
+                                    osc,
+                                    cache: async_runtime.cache(),
+                                };
+                                paint_refreshed_header(&mut prompt, &mut stdout, &refresh)?;
+                                request_revision = async_runtime.cache().revision();
+                            }
                         }
                         SignalAction::Refresh => {
                             match prompt.refresh(|cwd| {
@@ -424,6 +467,7 @@ pub fn run() -> anyhow::Result<()> {
                                     cwd,
                                     terminal_cols,
                                     terminal_rows,
+                                    async_runtime.cache(),
                                 )
                             }) {
                                 RefreshOutcome::Painted(rendered) => {
@@ -443,7 +487,7 @@ pub fn run() -> anyhow::Result<()> {
                                         "header rows changed from {current_rows} to {rendered_rows}; waiting for a prompt ack"
                                     );
                                 }
-                                RefreshOutcome::Skipped => {}
+                                RefreshOutcome::Skipped | RefreshOutcome::Unchanged => {}
                             }
                         }
                         SignalAction::Ignore => {}
@@ -451,6 +495,43 @@ pub fn run() -> anyhow::Result<()> {
                 }
             }
             stdout.flush()?;
+        }
+
+        if async_ready {
+            async_runtime.drain_wake()?;
+            async_runtime.reap_exited_workers();
+            let changed = async_runtime.apply_completions();
+            if changed && prompt.at_prompt() {
+                let refresh = HeaderRefresh {
+                    config: &config,
+                    shell: selected_shell,
+                    columns: terminal_cols,
+                    rows: terminal_rows,
+                    osc,
+                    cache: async_runtime.cache(),
+                };
+                paint_refreshed_header(&mut prompt, &mut stdout, &refresh)?;
+                stdout.flush()?;
+            }
+        }
+
+        if prompt.at_prompt()
+            && let (Some(_), Some(shell), Some(cwd)) =
+                (config.as_ref(), selected_shell, prompt.current_prompt_cwd())
+        {
+            let context = RenderContext::new(cwd, shell, terminal_cols, terminal_rows);
+            if async_runtime.fire_due(&context) {
+                let refresh = HeaderRefresh {
+                    config: &config,
+                    shell: selected_shell,
+                    columns: terminal_cols,
+                    rows: terminal_rows,
+                    osc,
+                    cache: async_runtime.cache(),
+                };
+                paint_refreshed_header(&mut prompt, &mut stdout, &refresh)?;
+                stdout.flush()?;
+            }
         }
     }
 
@@ -531,12 +612,13 @@ fn render_current(
     cwd: &Path,
     columns: u16,
     rows: u16,
+    cache: &crate::async_runtime::AsyncCache,
 ) -> Option<render::RenderedPrompt> {
     let (Some(config), Some(shell)) = (config.as_ref(), shell) else {
         return None;
     };
     let context = RenderContext::new(cwd, shell, columns, rows);
-    match render::render_prompt(config, &context) {
+    match render::render_prompt(config, &context, cache) {
         Ok(rendered) => Some(rendered),
         Err(error) => {
             log::warn!("prompt render failed: {error:#}");
@@ -549,6 +631,51 @@ fn render_current(
 /// that the new header does not cover. Clearing before the paint keeps the result correct whether
 /// the terminal kept those rows above the prompt or already moved them into scrollback: the paint
 /// rewrites the complete header in either case.
+/// The inputs needed to re-render the current prompt's header in place.
+struct HeaderRefresh<'a> {
+    config: &'a Option<CompiledTheme>,
+    shell: Option<shell::Shell>,
+    columns: u16,
+    rows: u16,
+    osc: MarkerProtocol,
+    cache: &'a crate::async_runtime::AsyncCache,
+}
+
+/// Paint the header over the rows the shell reserved, after removing rows of the previous header
+/// that the new header does not cover. Clearing before the paint keeps the result correct whether
+/// the terminal kept those rows above the prompt or already moved them into scrollback: the paint
+/// rewrites the complete header in either case.
+fn paint_refreshed_header(
+    prompt: &mut PromptRefresh,
+    stdout: &mut impl Write,
+    refresh: &HeaderRefresh<'_>,
+) -> std::io::Result<()> {
+    match prompt.refresh_if_changed(|cwd| {
+        render_current(
+            refresh.config,
+            refresh.shell,
+            cwd,
+            refresh.columns,
+            refresh.rows,
+            refresh.cache,
+        )
+    }) {
+        RefreshOutcome::Painted(rendered) => {
+            paint_prompt_header(stdout, prompt, &rendered, refresh.columns, refresh.osc)?;
+        }
+        RefreshOutcome::NeedsHandshake {
+            current_rows,
+            rendered_rows,
+        } => {
+            log::debug!(
+                "async header needs {rendered_rows} rows, ack reserved {current_rows}; waiting for a prompt ack"
+            );
+        }
+        RefreshOutcome::Skipped | RefreshOutcome::Unchanged => {}
+    }
+    Ok(())
+}
+
 fn paint_prompt_header(
     stdout: &mut impl Write,
     prompt: &mut PromptRefresh,
@@ -708,8 +835,9 @@ mod tests {
             .expect("theme compiles");
         let old_context = RenderContext::new("/tmp", shell::Shell::Zsh, 100, 24);
         let new_context = RenderContext::new("/tmp", shell::Shell::Zsh, 60, 24);
-        let old = render::render_prompt(&theme, &old_context).expect("old prompt renders");
-        let new = render::render_prompt(&theme, &new_context).expect("new prompt renders");
+        let cache = crate::async_runtime::AsyncCache::default();
+        let old = render::render_prompt(&theme, &old_context, &cache).expect("old prompt renders");
+        let new = render::render_prompt(&theme, &new_context, &cache).expect("new prompt renders");
         let extra = old.reflow_extra_rows(60);
         assert!(
             extra > 0,

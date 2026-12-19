@@ -10,6 +10,16 @@ const PROMPT_SIGNAL_PREFIX: &[u8] = &[
 const PROMPT_SIGNAL_END: u8 = BEL;
 const MAX_GENERATION_DIGITS: usize = 20;
 
+/// `ESC ] 1337 ; p11k ; c ; <generation> BEL`. The plain-bash PS0 fallback prints this just before a
+/// command starts, because it has no preexec hook to write the `c` announce event and prompt
+/// parameter expansion is disabled for user text. The engine uses it to leave the editable
+/// prompt phase before command output; the marker is removed from the forwarded bytes.
+const COMMAND_SIGNAL_PREFIX: &[u8] = &[
+    ESC, b']', b'1', b'3', b'3', b'7', b';', b'p', b'1', b'1', b'k', b';', b'c', b';',
+];
+const SIGNAL_PREFIXES: [&[u8]; 2] = [PROMPT_SIGNAL_PREFIX, COMMAND_SIGNAL_PREFIX];
+const SIGNAL_PREFIX_LEN: usize = PROMPT_SIGNAL_PREFIX.len();
+
 /// The prompt shape returned to the shell after a render.
 ///
 /// The wire format is one value per line: header rows, fold flag, whether `layout.input` exists,
@@ -189,6 +199,8 @@ impl Default for Announcements {
 pub(crate) enum PromptPiece {
     Bytes(Vec<u8>),
     Signal(u64),
+    /// The plain-bash PS0 fallback reports that a command for this generation has started.
+    CommandStart(u64),
 }
 
 pub struct PromptSignal {
@@ -209,16 +221,18 @@ impl PromptSignal {
         let mut out = Vec::with_capacity(input.len());
         for &byte in input {
             if self.pending.is_empty() {
-                if byte == PROMPT_SIGNAL_PREFIX[0] {
+                if byte == ESC {
                     self.pending.push(byte);
                 } else {
                     out.push(byte);
                 }
                 continue;
             }
-            let valid = if self.pending.len() < PROMPT_SIGNAL_PREFIX.len() {
-                PROMPT_SIGNAL_PREFIX[self.pending.len()] == byte
-            } else if self.pending.len() == PROMPT_SIGNAL_PREFIX.len() {
+            let valid = if self.pending.len() < SIGNAL_PREFIX_LEN {
+                SIGNAL_PREFIXES
+                    .iter()
+                    .any(|prefix| prefix.get(self.pending.len()) == Some(&byte))
+            } else if self.pending.len() == SIGNAL_PREFIX_LEN {
                 byte.is_ascii_digit()
             } else {
                 byte.is_ascii_digit() || byte == PROMPT_SIGNAL_END
@@ -226,27 +240,32 @@ impl PromptSignal {
             if valid {
                 self.pending.push(byte);
                 if byte == PROMPT_SIGNAL_END {
-                    let digits = &self.pending[PROMPT_SIGNAL_PREFIX.len()..self.pending.len() - 1];
+                    let command = self.pending.starts_with(COMMAND_SIGNAL_PREFIX);
+                    let digits = &self.pending[SIGNAL_PREFIX_LEN..self.pending.len() - 1];
                     if let Ok(text) = std::str::from_utf8(digits)
                         && let Ok(generation) = text.parse::<u64>()
                     {
                         if !out.is_empty() {
                             pieces.push(PromptPiece::Bytes(std::mem::take(&mut out)));
                         }
-                        pieces.push(PromptPiece::Signal(generation));
+                        if command {
+                            pieces.push(PromptPiece::CommandStart(generation));
+                        } else {
+                            pieces.push(PromptPiece::Signal(generation));
+                        }
                         self.pending.clear();
                         continue;
                     }
                     out.extend_from_slice(&self.pending);
                     self.pending.clear();
-                } else if self.pending.len() > PROMPT_SIGNAL_PREFIX.len() + MAX_GENERATION_DIGITS {
+                } else if self.pending.len() > SIGNAL_PREFIX_LEN + MAX_GENERATION_DIGITS {
                     out.extend_from_slice(&self.pending);
                     self.pending.clear();
                 }
             } else {
                 out.extend_from_slice(&self.pending);
                 self.pending.clear();
-                if byte == PROMPT_SIGNAL_PREFIX[0] {
+                if byte == ESC {
                     self.pending.push(byte);
                 } else {
                     out.push(byte);
@@ -288,6 +307,29 @@ mod tests {
             vec![
                 PromptPiece::Bytes(b"a".to_vec()),
                 PromptPiece::Signal(7),
+                PromptPiece::Bytes(b"b".to_vec()),
+            ]
+        );
+    }
+
+    fn command_signal(generation: u64) -> Vec<u8> {
+        let mut out = COMMAND_SIGNAL_PREFIX.to_vec();
+        out.extend_from_slice(generation.to_string().as_bytes());
+        out.push(PROMPT_SIGNAL_END);
+        out
+    }
+
+    #[test]
+    fn a_command_start_signal_is_reported_and_removed() {
+        let mut scanner = PromptSignal::new();
+        let mut input = b"a".to_vec();
+        input.extend(command_signal(7));
+        input.push(b'b');
+        assert_eq!(
+            scanner.push(&input),
+            vec![
+                PromptPiece::Bytes(b"a".to_vec()),
+                PromptPiece::CommandStart(7),
                 PromptPiece::Bytes(b"b".to_vec()),
             ]
         );

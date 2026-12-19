@@ -311,6 +311,8 @@ mod tests {
         let item = &theme.layout.left[0][0];
         let mut output = item
             .behavior
+            .as_sync()
+            .expect("presentation test uses a synchronous segment")
             .render(&render_context(Path::new("/tmp")))
             .expect("segment renders")
             .unwrap_or_default();

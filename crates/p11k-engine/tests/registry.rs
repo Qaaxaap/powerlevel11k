@@ -1,8 +1,8 @@
 //! The registry must see a segment registered outside the library.
 
 use p11k_engine::segments::{
-    InputRow, Registration, RenderContext, Segment, SegmentBehavior, SegmentOutput, SegmentSpan,
-    registry,
+    Behavior, InputRow, Registration, RenderContext, Segment, SegmentBehavior, SegmentOutput,
+    SegmentSpan, registry,
 };
 
 struct TestSegment;
@@ -38,18 +38,15 @@ impl Segment for TestSegment {
         schemars::schema_for!(TestConfig)
     }
 
-    fn parse_behavior(
-        &self,
-        value: Option<&serde_json::Value>,
-    ) -> anyhow::Result<Box<dyn SegmentBehavior>> {
+    fn parse_behavior(&self, value: Option<&serde_json::Value>) -> anyhow::Result<Behavior> {
         let config = match value {
             Some(value) => serde_json::from_value::<TestConfig>(value.clone())?,
             None => TestConfig::default(),
         };
-        Ok(Box::new(TestBehavior {
+        Ok(Behavior::Sync(std::sync::Arc::new(TestBehavior {
             content: config.content,
             suffix: config.suffix,
-        }))
+        })))
     }
 }
 
@@ -117,6 +114,8 @@ fn behavior_overlays_the_segment_definition() {
     assert_eq!(
         plain
             .behavior
+            .as_sync()
+            .expect("sync behavior")
             .render(&context)
             .expect("render")
             .expect("output")
@@ -128,6 +127,8 @@ fn behavior_overlays_the_segment_definition() {
     assert_eq!(
         overridden
             .behavior
+            .as_sync()
+            .expect("sync behavior")
             .render(&context)
             .expect("render")
             .expect("output")
@@ -139,6 +140,8 @@ fn behavior_overlays_the_segment_definition() {
     assert_eq!(
         empty
             .behavior
+            .as_sync()
+            .expect("sync behavior")
             .render(&context)
             .expect("render")
             .expect("output")

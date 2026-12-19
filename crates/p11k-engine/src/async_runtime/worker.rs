@@ -1,0 +1,201 @@
+//! Per-behavior worker threads and their idle-exit and shutdown protocol.
+
+use std::os::fd::OwnedFd;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, anyhow};
+use rustix::io::Errno;
+
+use super::cache::BehaviorId;
+use crate::segments::{AsyncKey, AsyncSegmentBehavior, CancelToken, RenderContext, SegmentOutput};
+
+pub(super) struct Job {
+    pub(super) id: u64,
+    pub(super) key: AsyncKey,
+    pub(super) context: RenderContext,
+    pub(super) cancel: CancelToken,
+}
+
+/// How long a worker with no pending job stays alive. The next job starts a fresh worker.
+pub(super) const IDLE_WORKER_TIMEOUT: Duration = Duration::from_secs(30);
+
+struct WorkerShared {
+    latest: Option<Job>,
+    closed: bool,
+    exited: bool,
+}
+
+pub(super) struct WorkerHandle {
+    shared: Arc<(Mutex<WorkerShared>, Condvar)>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl WorkerHandle {
+    pub(super) fn spawn(
+        id: BehaviorId,
+        behavior: Arc<dyn AsyncSegmentBehavior>,
+        results: Sender<WorkerResult>,
+        wake: Arc<OwnedFd>,
+        idle_timeout: Duration,
+    ) -> Result<Self> {
+        debug_assert!(idle_timeout > Duration::ZERO);
+        let shared = Arc::new((
+            Mutex::new(WorkerShared {
+                latest: None,
+                closed: false,
+                exited: false,
+            }),
+            Condvar::new(),
+        ));
+        let worker_shared = Arc::clone(&shared);
+        let name = format!("p11k-async-{:x}", id.0);
+        let thread = thread::Builder::new()
+            .name(name)
+            .spawn(move || worker_loop(worker_shared, behavior, results, wake, idle_timeout))
+            .context("cannot start async segment worker")?;
+        Ok(Self {
+            shared,
+            thread: Some(thread),
+        })
+    }
+
+    /// Submit a job. Returns the job back when the worker has already exited; the caller reaps it
+    /// and starts a fresh worker.
+    pub(super) fn submit(&self, job: Job) -> std::result::Result<(), Job> {
+        let (lock, ready) = &*self.shared;
+        let mut state = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+        if state.closed || state.exited {
+            return Err(job);
+        }
+        if let Some(old) = state.latest.replace(job) {
+            old.cancel.cancel();
+        }
+        ready.notify_one();
+        Ok(())
+    }
+
+    pub(super) fn is_exited(&self) -> bool {
+        let (lock, _) = &*self.shared;
+        lock.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .exited
+    }
+
+    fn close(&self) {
+        let (lock, ready) = &*self.shared;
+        let mut state = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+        state.closed = true;
+        if let Some(job) = state.latest.take() {
+            job.cancel.cancel();
+        }
+        ready.notify_one();
+    }
+
+    /// Wait for the worker to finish and release its thread resources. A worker computes only
+    /// while it has a job; `close` must be called first for a running worker.
+    fn join(&mut self) {
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            log::warn!("async segment worker panicked outside compute");
+        }
+    }
+
+    /// Close the worker and wait until its thread has returned. Used for shutdown and for reaping
+    /// workers that already exited after the idle timeout.
+    pub(super) fn shutdown(mut self) {
+        self.close();
+        self.join();
+    }
+}
+
+impl Drop for WorkerHandle {
+    fn drop(&mut self) {
+        // Dropping a handle without `shutdown` must not block on an unbounded compute; the
+        // runtime always calls `shutdown` for a graceful join.
+        self.close();
+    }
+}
+
+fn wake_engine(wake: &OwnedFd) {
+    if let Err(error) = rustix::io::write(wake, &[1u8])
+        && error != Errno::AGAIN
+    {
+        log::warn!("cannot wake the engine for an async worker: {error}");
+    }
+}
+
+pub(super) struct WorkerResult {
+    pub(super) behavior: BehaviorId,
+    pub(super) job: u64,
+    pub(super) key: AsyncKey,
+    pub(super) result: Result<Option<SegmentOutput>>,
+}
+
+fn worker_loop(
+    shared: Arc<(Mutex<WorkerShared>, Condvar)>,
+    behavior: Arc<dyn AsyncSegmentBehavior>,
+    results: Sender<WorkerResult>,
+    wake: Arc<OwnedFd>,
+    idle_timeout: Duration,
+) {
+    let mut idle_deadline = Instant::now() + idle_timeout;
+    loop {
+        let job = {
+            let (lock, ready) = &*shared;
+            let mut state = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+            loop {
+                if let Some(job) = state.latest.take() {
+                    if job.cancel.is_cancelled() {
+                        continue;
+                    }
+                    break job;
+                }
+                if state.closed {
+                    return;
+                }
+                let now = Instant::now();
+                if now >= idle_deadline {
+                    state.exited = true;
+                    drop(state);
+                    // Wake the engine so it can reap and join this handle promptly.
+                    wake_engine(&wake);
+                    return;
+                }
+                let remaining = idle_deadline.saturating_duration_since(now);
+                let (next, _) = ready
+                    .wait_timeout(state, remaining)
+                    .unwrap_or_else(|poison| poison.into_inner());
+                state = next;
+            }
+        };
+        let behavior_id = BehaviorId(Arc::as_ptr(&behavior) as *const () as usize);
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            behavior.compute(&job.context, &job.cancel)
+        }))
+        .unwrap_or_else(|_| Err(anyhow!("async segment worker panicked")));
+        let completion = WorkerResult {
+            behavior: behavior_id,
+            job: job.id,
+            key: job.key,
+            result,
+        };
+        if results.send(completion).is_err() {
+            return;
+        }
+        wake_engine(&wake);
+        idle_deadline = Instant::now() + idle_timeout;
+    }
+}
+
+pub(super) type SpawnWorker = fn(
+    BehaviorId,
+    Arc<dyn AsyncSegmentBehavior>,
+    Sender<WorkerResult>,
+    Arc<OwnedFd>,
+    Duration,
+) -> Result<WorkerHandle>;

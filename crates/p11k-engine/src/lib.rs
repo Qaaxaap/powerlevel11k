@@ -1,6 +1,7 @@
 //! p11k engine.
 
 mod app;
+mod async_runtime;
 mod cli;
 pub mod config;
 mod escape;

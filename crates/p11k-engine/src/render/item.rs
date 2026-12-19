@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 
 use anyhow::{Result, anyhow};
 
+use crate::async_runtime::{AsyncCache, AsyncTarget, behavior_id};
 use crate::config::compile::{CompiledItem, CompiledSegment, CompiledTheme};
 use crate::config::raw::{Icon, IconBefore, IconMode, IconPadding, IconSpec};
 use crate::icons;
-use crate::segments::RenderContext;
+use crate::segments::{Behavior, RenderContext};
 
 use super::presentation::{self, ResolvedPart, ResolvedStyle};
 use super::template;
@@ -37,6 +38,8 @@ pub(crate) fn render_item(
     theme: &CompiledTheme,
     item: &CompiledItem,
     context: &RenderContext,
+    cache: &AsyncCache,
+    target: AsyncTarget,
     mode: IconMode,
     right_column: bool,
 ) -> Result<Block> {
@@ -44,7 +47,21 @@ pub(crate) fn render_item(
         .segments
         .get(&item.segment)
         .ok_or_else(|| anyhow!("compiled theme has no segment {:?}", item.segment))?;
-    let output = match item.behavior.render(context) {
+    let rendered = match &item.behavior {
+        Behavior::Sync(behavior) => behavior.render(context),
+        Behavior::Async(behavior) => {
+            let id = behavior_id(behavior);
+            if cache.failed(id) {
+                // A failed asynchronous computation is hidden by the engine; the behavior's
+                // render hook is not asked to invent an error state or extra text.
+                Ok(None)
+            } else {
+                let view = cache.view(id, target);
+                behavior.render(context, view)
+            }
+        }
+    };
+    let output = match rendered {
         Ok(output) => output.unwrap_or_default(),
         Err(error) => {
             log::warn!("segment {} failed: {error:#}", item.segment);
@@ -274,6 +291,8 @@ mod tests {
             theme,
             &theme.layout.left[0][0],
             &RenderContext::new("/tmp", crate::shell::Shell::Zsh, 100, 24),
+            &AsyncCache::default(),
+            AsyncTarget::Header,
             mode,
             right,
         )

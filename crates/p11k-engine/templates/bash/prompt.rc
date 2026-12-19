@@ -55,6 +55,10 @@ else
   _p11k_mark_c=$'\e]133;C\a'
   _p11k_mark_d=$'\e]133;D;'
 fi
+# Command-start signal for the PS0 fallback: static bytes, because prompt parameter expansion is
+# disabled for user prompt text. The engine strips it and leaves the editable prompt phase before
+# command output; it also covers accept paths without an Enter byte.
+_p11k_mark_cmd=$'\e]1337;p11k;c;'
 _p11k_user_ps0=${PS0-}
 _p11k_ps2_original=${PS2-}
 _p11k_wrapped_ps2=''
@@ -167,7 +171,11 @@ _p11k_update_ps0() {
       PS0=$_p11k_user_ps0
     fi
   elif (( _p11k_markers )) && (( ! _p11k_debug_trap )); then
-    PS0="${_p11k_user_ps0}${_p11k_mark_c}"
+    # The PS0 fallback has no preexec hook. PS0 is expanded after the line is accepted and before
+    # it runs, so the C marker and the engine's command-start signal are emitted from the same
+    # point. The engine leaves the editable prompt phase before any command output, covering
+    # accept paths that do not send an Enter byte (Ctrl-O, typeahead).
+    PS0="${_p11k_user_ps0}${_p11k_mark_c}${_p11k_mark_cmd}${_p11k_gen}"$'\a'
   else
     PS0=$_p11k_user_ps0
   fi

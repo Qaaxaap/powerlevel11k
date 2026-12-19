@@ -2,6 +2,7 @@ engine-not-a-terminal = stdout is not a terminal: p11k must run inside one
 engine-terminal-degraded = terminal type "{ $term }" has no usable terminfo entry: the prompt may not redraw correctly
 engine-current-dir-failed = cannot read the current directory: { $error }
 engine-failed = stopped: { $error }
+engine-async-wake-failed = cannot create the async wake pipe: { $error }
 engine-pty-open-failed = cannot open the pty: { $error }
 engine-pty-stream-failed = cannot connect to the pty: { $error }
 engine-raw-mode-failed = cannot put the terminal into raw mode: { $error }

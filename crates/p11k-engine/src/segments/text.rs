@@ -3,7 +3,9 @@
 use anyhow::{Result, bail};
 use schemars::Schema;
 
-use super::{InputRow, Registration, RenderContext, Segment, SegmentBehavior, SegmentOutput};
+use super::{
+    Behavior, InputRow, Registration, RenderContext, Segment, SegmentBehavior, SegmentOutput,
+};
 use crate::i18n;
 
 pub struct Text;
@@ -43,10 +45,7 @@ impl Segment for Text {
         })
     }
 
-    fn parse_behavior(
-        &self,
-        value: Option<&serde_json::Value>,
-    ) -> Result<Box<dyn SegmentBehavior>> {
+    fn parse_behavior(&self, value: Option<&serde_json::Value>) -> Result<Behavior> {
         if let Some(value) = value {
             let Some(object) = value.as_object() else {
                 bail!("{}", i18n::t("config-text-behavior-invalid"));
@@ -55,7 +54,7 @@ impl Segment for Text {
                 bail!("{}", i18n::t("config-text-behavior-invalid"));
             }
         }
-        Ok(Box::new(TextBehavior))
+        Ok(Behavior::Sync(std::sync::Arc::new(TextBehavior)))
     }
 }
 

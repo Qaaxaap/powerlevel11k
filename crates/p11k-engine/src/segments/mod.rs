@@ -3,7 +3,9 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 use anyhow::Result;
 use schemars::Schema;
@@ -78,13 +80,198 @@ pub trait Segment: Sync {
     fn behavior_schema(&self) -> Schema;
 
     /// Parse the `[segments.<name>.behavior]` table.
-    fn parse_behavior(&self, value: Option<&serde_json::Value>)
-    -> Result<Box<dyn SegmentBehavior>>;
+    fn parse_behavior(&self, value: Option<&serde_json::Value>) -> Result<Behavior>;
 }
 
-/// The compiled, per-prompt part of a segment.
+/// The compiled, per-prompt part of a synchronous segment.
 pub trait SegmentBehavior: Send + Sync {
+    /// Render the segment from the prompt context. The engine calls this while painting a prompt
+    /// and on in-place header refreshes; it must be cheap and non-blocking.
     fn render(&self, context: &RenderContext) -> Result<Option<SegmentOutput>>;
+}
+
+/// A compiled behavior. Synchronous segments compute during rendering; asynchronous segments
+/// compute on a worker and render from the engine-owned cache.
+#[derive(Clone)]
+pub enum Behavior {
+    /// A synchronous behavior that renders during the prompt paint.
+    Sync(Arc<dyn SegmentBehavior>),
+    /// An asynchronous behavior that computes on a worker and renders from the engine cache.
+    Async(Arc<dyn AsyncSegmentBehavior>),
+}
+
+impl Behavior {
+    /// The synchronous behavior, if this is a synchronous segment.
+    pub fn as_sync(&self) -> Option<&Arc<dyn SegmentBehavior>> {
+        match self {
+            Self::Sync(behavior) => Some(behavior),
+            Self::Async(_) => None,
+        }
+    }
+
+    /// The asynchronous behavior, if this is an asynchronous segment.
+    pub fn as_async(&self) -> Option<&Arc<dyn AsyncSegmentBehavior>> {
+        match self {
+            Self::Async(behavior) => Some(behavior),
+            Self::Sync(_) => None,
+        }
+    }
+}
+
+/// Identifies one computation for an asynchronous behavior. The behavior builds it from the
+/// prompt context and its configuration; equal keys mean the cached result still applies.
+///
+/// The key is currently an opaque string owned by the behavior. The behavior must make equal
+/// computations produce equal strings (for example by separating fields unambiguously) and may
+/// include any input that changes the result. A structured key helper can be added if several
+/// segments need the same composition.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AsyncKey(String);
+
+impl AsyncKey {
+    /// Build a key from a string. The behavior is responsible for the encoding.
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// Borrow the key string.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for AsyncKey {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl From<&str> for AsyncKey {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+/// Cancellation flag passed to an asynchronous computation. The engine sets it when the key is
+/// superseded or the engine shuts down; computations check it between blocking steps. Rust threads
+/// cannot be interrupted safely, so a computation that ignores the flag delays the next request
+/// for that behavior and delays shutdown until it returns; computations must be bounded, must kill
+/// external child processes when cancelled, and network calls need their own timeouts.
+#[derive(Clone, Debug, Default)]
+pub struct CancelToken {
+    flag: Arc<AtomicBool>,
+}
+
+impl CancelToken {
+    /// Create a fresh token that is not cancelled.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Mark the current computation as cancelled. The token is shared with the worker; a compute
+    /// that is already running observes this through [`CancelToken::is_cancelled`].
+    pub fn cancel(&self) {
+        self.flag.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether this computation has been cancelled. Check it between blocking steps and kill any
+    /// external child process when it becomes true.
+    pub fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AsyncState {
+    /// A computation for the current key is in flight.
+    Pending,
+    /// The current key has a completed result.
+    Ready,
+    /// The last computation for the current key failed. The engine hides the segment and does not
+    /// call `render`; a later refresh may retry.
+    Failed,
+}
+
+#[derive(Clone, Debug)]
+pub struct AsyncEntry {
+    pub state: AsyncState,
+    /// Last completed result for the current key; retained while a refresh is pending.
+    pub completed: Option<SegmentOutput>,
+    /// When the last computation for this entry finished, including a failure. TTL policies use
+    /// this time; it is also retained while a refresh is pending.
+    pub completed_at: Option<Instant>,
+}
+
+/// What an asynchronous segment's `render` sees.
+///
+/// The header view exposes `Pending` and the last completed output, so a segment can draw a
+/// loading state or keep showing the previous result while a refresh is pending. The input-row
+/// view exposes only the last completed result: it is empty before the first result and never
+/// shows loading. A failed entry is hidden by the engine and `render` is not called at all.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AsyncView<'a> {
+    /// Current entry state, or `None` when there is no entry for the key yet or the view is the
+    /// input-row view (which carries only the last completed result).
+    pub state: Option<AsyncState>,
+    /// Last completed output. It is retained while a refresh is pending and cleared on failure.
+    pub completed: Option<&'a SegmentOutput>,
+}
+
+/// What the engine should do for an asynchronous behavior.
+///
+/// The engine calls `refresh` when planning a prompt and again after a computation finishes, to
+/// decide whether another result should be scheduled. `Keep` leaves the cached result alone.
+/// `Run` starts a computation when planning; after a result, `Run` schedules no timer and the next
+/// prompt re-evaluates it. `RunAt` registers a deadline; when it arrives while the prompt is idle,
+/// the engine re-plans the behavior (key and `refresh` are evaluated again) and either starts the
+/// computation or registers another deadline. A deadline in the past is treated as `Run`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refresh {
+    /// No computation is due; keep the cached result and schedule no timer.
+    Keep,
+    /// Start a computation when planning; after a result, wait for the next prompt.
+    Run,
+    /// Re-plan this behavior at the deadline while the prompt is idle.
+    RunAt(Instant),
+}
+
+/// The compiled, per-prompt part of an asynchronous segment. The engine owns the result cache and
+/// worker threads; the behavior supplies the key, refresh policy, computation and rendering.
+///
+/// `key`, `refresh` and `render` run on the engine's main thread and must be cheap and
+/// non-blocking. `compute` runs on the behavior's worker and may overlap them; shared mutable
+/// state must be synchronized. A panic in `compute` is caught and becomes a failed result; a panic
+/// in a main-thread callback is a bug and is not caught.
+///
+/// The key must include every input that can change between prompts (cwd, declared environment
+/// values, file mtimes and similar). Terminal width and height are presentation inputs and must
+/// not affect the key, `refresh` or `compute`; formatting and truncation belong to rendering.
+pub trait AsyncSegmentBehavior: Send + Sync {
+    /// Key of the computation for this prompt. Include every input that affects the result and the
+    /// behavior configuration. Key changes invalidate the cached result and cancel old work.
+    fn key(&self, context: &RenderContext) -> AsyncKey;
+
+    /// Decide whether this prompt needs a new computation. `cached` is the entry for the same key
+    /// when one exists; a changed key has no entry and the engine always runs it. Also called
+    /// after a computation finishes to schedule the next check; it receives the context from the
+    /// last plan (including a timer re-plan), and must not depend on terminal dimensions.
+    fn refresh(&self, context: &RenderContext, cached: Option<&AsyncEntry>) -> Refresh;
+
+    /// Compute the result on the behavior's worker. Must be cancellable and bounded; see
+    /// [`CancelToken`]. Shutdown joins the worker, so a computation that ignores cancellation
+    /// delays engine shutdown until it returns. A panic is caught and treated as a failed
+    /// computation.
+    fn compute(
+        &self,
+        context: &RenderContext,
+        cancel: &CancelToken,
+    ) -> Result<Option<SegmentOutput>>;
+
+    /// Render from the cache view. The header view may expose `Pending` with the previous
+    /// completed output for a loading state; the input-row view carries only the last completed
+    /// result. Failed entries are hidden by the engine before this is called.
+    fn render(&self, context: &RenderContext, view: AsyncView<'_>)
+    -> Result<Option<SegmentOutput>>;
 }
 
 pub struct Registration {
@@ -155,9 +342,9 @@ mod tests {
         let behavior = crate::segments::text::Text
             .parse_behavior(None)
             .expect("default behavior");
+        let sync = behavior.as_sync().expect("text is synchronous");
         assert!(
-            behavior
-                .render(&RenderContext::new("/", crate::shell::Shell::Bash, 80, 24))
+            sync.render(&RenderContext::new("/", crate::shell::Shell::Bash, 80, 24))
                 .expect("text renders")
                 .is_none()
         );
