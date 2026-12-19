@@ -1233,6 +1233,7 @@ dependencies = [
  "insta",
  "inventory",
  "jiff",
+ "libc",
  "log",
  "log4rs",
  "p11k-gitstatus",

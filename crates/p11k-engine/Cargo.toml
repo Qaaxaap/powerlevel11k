@@ -51,6 +51,7 @@ fluent-templates = { workspace = true }
 fluent-bundle = { workspace = true }
 fluent-langneg = "0.13"
 log = "0.4"
+libc = { workspace = true }
 log4rs = { version = "1", default-features = false, features = [
   "compound_policy",
   "fixed_window_roller",

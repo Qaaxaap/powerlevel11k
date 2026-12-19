@@ -16,6 +16,8 @@ use log4rs::append::rolling_file::policy::compound::roll::fixed_window::FixedWin
 use log4rs::append::rolling_file::policy::compound::trigger::size::SizeTrigger;
 use log4rs::config::{Appender, Config, Root};
 use log4rs::encode::pattern::PatternEncoder;
+use rustix::io::Errno;
+use rustix::process::{Pid, test_kill_process};
 
 /// Rotate the log once it grows past this size. One generation is kept.
 const MAX_LOG_BYTES: u64 = 1 << 20;
@@ -114,9 +116,9 @@ fn cleanup_old_logs(dir: &Path) {
     let mut dead: Vec<(SystemTime, Vec<PathBuf>)> = sessions
         .into_iter()
         .filter(|(key, _)| {
-            key.strip_prefix("p11k-engine-")
+            !key.strip_prefix("p11k-engine-")
                 .and_then(|pid| pid.parse::<u32>().ok())
-                .is_some_and(|pid| !Path::new("/proc").join(pid.to_string()).exists())
+                .is_some_and(session_alive)
         })
         .map(|(_, (modified, paths))| (modified, paths))
         .collect();
@@ -131,10 +133,33 @@ fn cleanup_old_logs(dir: &Path) {
     }
 }
 
+/// Whether a session pid still exists. `kill(pid, 0)` checks existence without sending a signal
+/// and works on Linux and macOS; `/proc` does not exist on macOS. A permission error means the
+/// process exists, and an unexpected error is treated as alive so a log is never deleted on doubt.
+fn session_alive(pid: u32) -> bool {
+    let Ok(raw) = i32::try_from(pid) else {
+        return false;
+    };
+    let Some(pid) = Pid::from_raw(raw) else {
+        return false;
+    };
+    match test_kill_process(pid) {
+        Ok(()) => true,
+        Err(Errno::SRCH) => false,
+        Err(_) => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn a_session_lives_only_while_its_pid_exists() {
+        assert!(session_alive(std::process::id()));
+        assert!(!session_alive(999_999_999));
+    }
 
     #[test]
     fn keeps_the_newest_dead_sessions_and_their_archives() {

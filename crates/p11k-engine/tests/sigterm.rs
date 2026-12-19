@@ -1,23 +1,25 @@
 //! A SIGTERM must be caught after raw mode is entered.
 //!
-//! The engine installs its handler before `RawMode::enter`. To prove the ordering, stop the
-//! engine right after `RawMode::enter` returns, send SIGTERM while it is stopped, then continue.
-//! A handler installed before raw mode catches the signal, restores the pty and exits with 143.
-//! The old ordering (raw mode first) is killed by the default action and never reaches the
-//! assertion.
+//! The engine installs its handler before `RawMode::enter`. To prove the ordering, the test
+//! starts the engine with the test-only `P11K_TEST_RAW_READY` hook, which runs immediately after
+//! raw mode is entered and stops the process. The test sends SIGTERM while the process is
+//! stopped, resumes it, and checks that the handler restores the pty and exits with 143. A
+//! handler installed after raw mode would die from the default signal action and never restore
+//! the terminal.
 //!
-//! The termios baseline is captured at the breakpoint, before `RawMode::enter` reads it. Reading
-//! it before gdb starts is unreliable: gdb or the pty owner may change `IUTF8` while setting up
-//! the inferior tty.
+//! The hook lives behind the `test-segments` feature and is absent from release builds. It
+//! replaces the former gdb script, so the same ordering is exercised on Linux and macOS.
 
-#![cfg(target_os = "linux")]
+#![cfg(feature = "test-segments")]
 
 mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use common::{assert_on_path, socket_name, tmux};
+use rustix::process::{Pid, Signal, kill_process};
 
 struct Cleanup {
     socket: String,
@@ -36,19 +38,52 @@ fn write(path: &Path, content: &str) {
         .unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
 }
 
+fn stty_device_flag() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "-f"
+    } else {
+        "-F"
+    }
+}
+
+fn termios_state(tty: &str) -> String {
+    let output = Command::new("stty")
+        .args([stty_device_flag(), tty, "-g"])
+        // A controlled environment; stty does not need the developer's variables.
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").expect("PATH is set"))
+        .output()
+        .expect("run stty");
+    assert!(
+        output.status.success(),
+        "stty failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn wait_until(deadline: Instant, what: &str, mut ready: impl FnMut() -> bool) {
+    while Instant::now() < deadline {
+        if ready() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("timed out waiting for {what}");
+}
+
 #[test]
 fn a_sigterm_after_raw_mode_is_caught() {
-    assert_on_path("gdb");
     assert_on_path("tmux");
     assert_on_path("zsh");
-    assert_on_path("timeout");
     assert_on_path("stty");
+    assert_on_path("sleep");
 
     let socket = socket_name();
     let root = std::env::temp_dir().join(format!("p11k-sigterm-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("test directory");
-    let cleanup = Cleanup {
+    let _cleanup = Cleanup {
         socket: socket.clone(),
         root: root.clone(),
     };
@@ -58,8 +93,40 @@ fn a_sigterm_after_raw_mode_is_caught() {
     std::fs::create_dir_all(&home).expect("home");
     std::fs::create_dir_all(&state).expect("state");
     write(&home.join(".zshrc"), "");
-    write(&root.join("empty.rc"), "");
+    let user_rc = root.join("empty.rc");
+    write(&user_rc, "");
 
+    let ready = root.join("ready");
+    let exit_file = root.join("exit");
+    let go = root.join("go");
+    let runner = root.join("run.sh");
+    write(
+        &runner,
+        &format!(
+            "#!/bin/sh\n\
+             export HOME='{}' XDG_STATE_HOME='{}' P11K_USER_RC='{}'\n\
+             export P11K_LOG=info P11K_LANG=en TERM=screen\n\
+             export P11K_TEST_RAW_READY='{}'\n\
+             while [ ! -f \"$3\" ]; do sleep 0.05; done\n\
+             \"$1\" --shell zsh\n\
+             status=$?\n\
+             printf '%s\\n' \"$status\" > \"$2\"\n\
+             exec sleep 30\n",
+            home.display(),
+            state.display(),
+            user_rc.display(),
+            ready.display(),
+        ),
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    // Start the wrapper in a fresh pane and wait for its go file before letting it start the
+    // engine. The test captures the pty's clean termios first; the wrapper writes the exit status
+    // and stays alive after the engine exits so the restored termios can be inspected again.
     let pane = tmux(
         &socket,
         &[
@@ -74,8 +141,10 @@ fn a_sigterm_after_raw_mode_is_caught() {
             "80",
             "-y",
             "24",
-            "sleep",
-            "30",
+            runner.to_str().expect("runner path"),
+            env!("CARGO_BIN_EXE_p11k"),
+            exit_file.to_str().expect("exit path"),
+            go.to_str().expect("go path"),
         ],
     );
     assert!(
@@ -84,105 +153,46 @@ fn a_sigterm_after_raw_mode_is_caught() {
         String::from_utf8_lossy(&pane.stderr)
     );
     let tty = String::from_utf8_lossy(&pane.stdout).trim().to_string();
-    assert!(tty.starts_with("/dev/pts/"), "unexpected pane tty: {tty}");
-
-    let script = root.join("gdb.cmd");
-    write(
-        &script,
-        &format!(
-            "\
-set pagination off
-set confirm off
-set inferior-tty {tty}
-handle SIGTERM nostop noprint pass
-break p11k_engine::pty::RawMode::enter
-run --shell zsh
-python
-import subprocess
-print(\"P11K_TTY_BEFORE\", subprocess.check_output([\"stty\", \"-F\", \"{tty}\", \"-g\"]).decode().strip())
-end
-finish
-python
-import subprocess
-print(\"P11K_TTY_RAW\", subprocess.check_output([\"stty\", \"-F\", \"{tty}\", \"-g\"]).decode().strip())
-end
-python
-import os, signal
-os.kill(gdb.selected_inferior().pid, signal.SIGTERM)
-end
-continue
-python
-import subprocess
-print(\"P11K_TTY_AFTER\", subprocess.check_output([\"stty\", \"-F\", \"{tty}\", \"-g\"]).decode().strip())
-try:
-    print(\"P11K_EXIT\", int(gdb.parse_and_eval(\"$_exitcode\")))
-except Exception as error:
-    print(\"P11K_EXIT_ERROR\", error)
-end
-quit
-"
-        ),
-    );
-
-    let output = Command::new("timeout")
-        .args([
-            "20s",
-            "gdb",
-            "-batch",
-            "-x",
-            script.to_str().expect("script path"),
-            "--args",
-            env!("CARGO_BIN_EXE_p11k"),
-        ])
-        // A controlled environment: no P11K_* or VS Code variables from the developer's shell,
-        // and no gdb init files from their HOME.
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").expect("PATH is set"))
-        .env("HOME", &home)
-        .env("XDG_STATE_HOME", &state)
-        .env("P11K_USER_RC", root.join("empty.rc"))
-        .env("P11K_LOG", "info")
-        .env("P11K_LANG", "en")
-        .env("TERM", "screen")
-        .output()
-        .expect("run gdb");
-
-    drop(cleanup);
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let combined = format!("{stdout}\n{stderr}");
-    assert!(
-        output.status.success(),
-        "gdb failed or timed out: {combined}"
-    );
-    assert!(
-        combined.contains("P11K_EXIT 143"),
-        "SIGTERM was not caught after raw mode: {combined}"
-    );
-    assert!(
-        !combined.contains("P11K_EXIT_ERROR"),
-        "the engine did not exit cleanly: {combined}"
-    );
-    let before = printed_state(&combined, "P11K_TTY_BEFORE ");
-    let raw = printed_state(&combined, "P11K_TTY_RAW ");
-    let after = printed_state(&combined, "P11K_TTY_AFTER ");
+    assert!(tty.starts_with("/dev/"), "unexpected pane tty: {tty}");
+    wait_until(Instant::now() + Duration::from_secs(10), "the pty", || {
+        Path::new(&tty).exists()
+    });
+    let before = termios_state(&tty);
     assert!(!before.is_empty(), "the termios baseline is empty");
+    write(&go, "go\n");
+
+    wait_until(
+        Instant::now() + Duration::from_secs(10),
+        "the raw-mode hook",
+        || ready.is_file(),
+    );
+    let pid: i32 = std::fs::read_to_string(&ready)
+        .expect("read the engine pid")
+        .trim()
+        .parse()
+        .expect("engine pid");
+    let pid = Pid::from_raw(pid).expect("valid engine pid");
+    let raw = termios_state(&tty);
     assert_ne!(
         raw, before,
         "the engine did not enter raw mode: before={before:?} raw={raw:?}"
     );
+
+    // The engine is stopped at the hook. SIGTERM stays pending until SIGCONT; the handler
+    // installed before raw mode then runs, restores the terminal and exits with 143.
+    kill_process(pid, Signal::TERM).expect("send SIGTERM");
+    kill_process(pid, Signal::CONT).expect("send SIGCONT");
+
+    wait_until(
+        Instant::now() + Duration::from_secs(10),
+        "the engine exit",
+        || exit_file.is_file(),
+    );
+    let status = std::fs::read_to_string(&exit_file).expect("read the exit status");
+    assert_eq!(status.trim(), "143", "unexpected engine exit status");
+    let after = termios_state(&tty);
     assert_eq!(
         before, after,
         "the pty termios changed across the SIGTERM: before={before:?} after={after:?}"
     );
-}
-
-fn printed_state(output: &str, label: &str) -> String {
-    output
-        .lines()
-        .find_map(|line| line.strip_prefix(label))
-        .map(str::trim)
-        .unwrap_or_else(|| panic!("missing {label:?} in gdb output:\n{output}"))
-        .to_owned()
 }

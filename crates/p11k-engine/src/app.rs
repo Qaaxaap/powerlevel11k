@@ -1,15 +1,15 @@
 //! Engine process: startup, pty wiring and the event loop.
 
 use std::io::{Read, Write};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use clap::Parser;
 use portable_pty::{Child, ExitStatus, PtySize, native_pty_system};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::fs::{OFlags, fcntl_setfl};
 use rustix::io::Errno;
-use rustix::pipe::{PipeFlags, pipe_with};
 use signal_hook::consts::{SIGTERM, SIGWINCH};
 use signal_hook::low_level::pipe as signal_pipe;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -35,6 +35,15 @@ use crate::terminal::warn_on_degraded_terminal;
 /// the prompt function and redraws the current input without submitting it. The engine writes
 /// the standard xterm F12 sequence when a resize happens at the prompt.
 const PWSH_REDRAW_KEY: &[u8] = &[ESC, b'[', b'2', b'4', b'~'];
+
+/// A non-blocking pipe for signal wakeups. `pipe2`/`pipe_with` is unavailable on macOS, so
+/// set `O_NONBLOCK` on both ends after creating the pipe; this works on both platforms.
+fn nonblocking_pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
+    let (read, write) = rustix::pipe::pipe()?;
+    fcntl_setfl(&read, OFlags::NONBLOCK)?;
+    fcntl_setfl(&write, OFlags::NONBLOCK)?;
+    Ok((read, write))
+}
 
 pub fn run() -> anyhow::Result<()> {
     i18n::init();
@@ -183,14 +192,14 @@ pub fn run() -> anyhow::Result<()> {
 
     // SIGWINCH wakes the loop through a non-blocking pipe. signal-hook writes one byte from the
     // handler; the read end is one more poll descriptor.
-    let (resize_read, resize_write) = pipe_with(PipeFlags::NONBLOCK).map_err(signal_setup)?;
+    let (resize_read, resize_write) = nonblocking_pipe().map_err(signal_setup)?;
     signal_pipe::register(SIGWINCH, resize_write.as_raw_fd()).map_err(signal_setup)?;
     let _resize_write = resize_write;
     // SIGTERM restores the terminal before the engine exits. A handler cannot call tcsetattr
     // directly, so it wakes the loop through a second pipe and the normal cleanup runs. Install
     // the handlers before raw mode: a SIGTERM in the gap would kill the engine with the terminal
     // still raw.
-    let (terminate_read, terminate_write) = pipe_with(PipeFlags::NONBLOCK).map_err(signal_setup)?;
+    let (terminate_read, terminate_write) = nonblocking_pipe().map_err(signal_setup)?;
     signal_pipe::register(SIGTERM, terminate_write.as_raw_fd()).map_err(signal_setup)?;
     let _terminate_write = terminate_write;
 
@@ -200,6 +209,16 @@ pub fn run() -> anyhow::Result<()> {
             &[("error", &error.to_string())]
         ))
     })?;
+
+    // Test-only stop at the raw-mode boundary. The SIGTERM ordering test needs the process
+    // stopped after the handler is installed and raw mode is entered; stopping it here works
+    // without a debugger on Linux and macOS. Release builds have no test-segments feature.
+    #[cfg(feature = "test-segments")]
+    if let Some(ready) = std::env::var_os("P11K_TEST_RAW_READY") {
+        let _ = std::fs::write(&ready, format!("{}\n", std::process::id()));
+        let _ =
+            rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::STOP);
+    }
 
     let mut stdin = std::io::stdin();
     let master_fd = master
