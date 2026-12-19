@@ -42,9 +42,13 @@ pub(crate) fn tmux_command(socket: &str) -> Command {
     command
         .env_clear()
         .env("PATH", std::env::var_os("PATH").expect("PATH is set"))
-        .env("HOME", std::env::temp_dir())
-        .arg("-L")
-        .arg(socket);
+        .env("HOME", std::env::temp_dir());
+    // The Nix check sets TERMINFO_DIRS for the sandbox; the session inside tmux needs the same
+    // terminfo to find `screen` so p11k does not fall back to a degraded terminal.
+    if let Some(terminfo) = std::env::var_os("TERMINFO_DIRS") {
+        command.env("TERMINFO_DIRS", terminfo);
+    }
+    command.arg("-L").arg(socket);
     command
 }
 

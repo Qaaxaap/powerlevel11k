@@ -253,6 +253,11 @@
             fish
             powershell
             tmux
+            # ble.sh checks for `ps` in PATH while loading; the test would otherwise fall back
+            # to a plain prompt and the transient-prompt case would fail in the Nix sandbox.
+            procps
+            # The recursion fallback test starts a clean `SHELL=dash` shell explicitly.
+            dash
             # The transient-prompt hook has to coexist with plugins that hook the same zle
             # widgets; issue #29 needed zsh-autocomplete plus zsh-syntax-highlighting to
             # reproduce, so the regression case loads the real ones instead of a mock.
