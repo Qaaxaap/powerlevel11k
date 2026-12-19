@@ -162,3 +162,62 @@ fn shutdown_cancels_and_joins_a_running_worker() {
         "runtime shutdown returned before joining the worker"
     );
 }
+
+struct StuckBehavior {
+    started: Arc<AtomicBool>,
+    release: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
+}
+
+impl AsyncSegmentBehavior for StuckBehavior {
+    fn key(&self, context: &RenderContext) -> AsyncKey {
+        AsyncKey::new(context.cwd.display().to_string())
+    }
+
+    fn refresh(&self, _: &RenderContext, _: Option<&AsyncEntry>) -> Refresh {
+        Refresh::Run
+    }
+
+    fn compute(&self, _: &RenderContext, _: &CancelToken) -> Result<Option<SegmentOutput>> {
+        self.started.store(true, Ordering::SeqCst);
+        while !self.release.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(2));
+        }
+        self.finished.store(true, Ordering::SeqCst);
+        anyhow::bail!("released")
+    }
+
+    fn render(&self, _: &RenderContext, view: AsyncView<'_>) -> Result<Option<SegmentOutput>> {
+        Ok(view.completed.cloned())
+    }
+}
+
+#[test]
+fn bounded_shutdown_detaches_a_worker_inside_compute() {
+    let started = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(AtomicBool::new(false));
+    let finished = Arc::new(AtomicBool::new(false));
+    let behavior: Arc<dyn AsyncSegmentBehavior> = Arc::new(StuckBehavior {
+        started: Arc::clone(&started),
+        release: Arc::clone(&release),
+        finished: Arc::clone(&finished),
+    });
+    let id = behavior_id(&behavior);
+    let context = RenderContext::new("/work", crate::shell::Shell::Zsh, 80, 24);
+    let mut runtime = AsyncRuntime::new().expect("runtime");
+    runtime.plan_behaviors(vec![(id, behavior.clone())], &context);
+    wait_until(|| started.load(Ordering::SeqCst), Duration::from_secs(2));
+    let before = Instant::now();
+    runtime.shutdown_with_grace(Duration::from_millis(40));
+    assert!(
+        before.elapsed() < Duration::from_secs(1),
+        "bounded shutdown waited too long for a stuck worker"
+    );
+    assert!(
+        !finished.load(Ordering::SeqCst),
+        "the stuck worker should still be in compute"
+    );
+    release.store(true, Ordering::SeqCst);
+    wait_until(|| finished.load(Ordering::SeqCst), Duration::from_secs(2));
+    drop(runtime);
+}

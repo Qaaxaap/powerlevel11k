@@ -255,7 +255,10 @@ pub enum Refresh {
 /// blocked that way keeps its behavior pending and the newest queued job waiting; the cancel token
 /// is observed only after the call returns. The behavior owns this boundary: bound the work, run
 /// external commands in killable child processes with timeouts, use network clients with their
-/// own timeouts, and avoid calls that can block indefinitely on a hung mount.
+/// own timeouts, and avoid calls that can block indefinitely on a hung mount. Kill external child
+/// processes on cancellation and make sure they do not outlive the engine; normal shutdown waits a
+/// bounded grace for the worker to do that, and abrupt process death still needs platform
+/// child-death handling where available.
 pub trait AsyncSegmentBehavior: Send + Sync {
     /// Key of the computation for this prompt. Include every input that affects the result and the
     /// behavior configuration. Key changes invalidate the cached result and cancel old work.
@@ -270,9 +273,10 @@ pub trait AsyncSegmentBehavior: Send + Sync {
     /// Compute the result on the behavior's worker. Must be cancellable and bounded; see
     /// [`CancelToken`]. The engine has no hard timeout and cannot interrupt a thread stuck in a
     /// blocking or uninterruptible system call (SSHFS metadata, a stalled network mount, D-state
-    /// waits); that call keeps this behavior pending until it returns. Shutdown joins the worker,
-    /// so a computation that ignores cancellation delays shutdown paths that join until it returns;
-    /// normal process exit does not wait. A panic is caught and treated as a failed computation.
+    /// waits); that call keeps this behavior pending until it returns. Shutdown waits a bounded
+    /// grace for cooperative cancellation before detaching the worker; kill external children on
+    /// cancellation so they do not outlive the engine. A panic is caught and treated as a failed
+    /// computation.
     fn compute(
         &self,
         context: &RenderContext,

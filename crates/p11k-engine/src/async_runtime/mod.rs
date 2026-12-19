@@ -7,8 +7,9 @@
 //!
 //! Workers are created lazily and reused while a behavior is active. A worker with no pending job
 //! exits after [`worker::IDLE_WORKER_TIMEOUT`], wakes the engine, and is reaped and joined; the
-//! next job starts a fresh worker. Dropping the runtime closes the slots, cancels pending jobs and
-//! joins every worker, so no thread outlives the runtime.
+//! next job starts a fresh worker. Shutdown cancels pending jobs, closes workers and waits a
+//! bounded grace for them to return; a worker still blocked after the grace is detached with a
+//! warning. Normal exit and SIGTERM call shutdown before `process::exit`; error paths use `Drop`.
 //!
 //! Cancellation is cooperative: changing the key cancels the previous computation and submits the
 //! new one. A computation that ignores cancellation delays the next request for that behavior and
@@ -19,9 +20,11 @@
 //! call (SSHFS metadata, a stalled network mount, D-state waits) stays pending and keeps the newest
 //! queued job waiting; it cannot observe cancellation, and its idle reclamation never starts. Other
 //! behaviors and the prompt remain usable because each behavior has its own worker. Segments own
-//! the safety boundary: bound the work and isolate calls that can hang in killable subprocesses or
-//! clients with timeouts. Normal process exit does not join workers; dropping the runtime on an
-//! error path does, so a stuck compute can delay that path.
+//! the safety boundary: bound the work, isolate calls that can hang in killable subprocesses or
+//! clients with timeouts, and kill external children on cancellation. A child must not outlive the
+//! engine on normal shutdown; abrupt process death needs platform child-death handling. Normal
+//! exit and error-path drops both use the bounded shutdown, so a stuck compute delays exit by at
+//! most the grace before the worker is detached.
 
 use std::collections::BTreeMap;
 use std::os::fd::OwnedFd;
@@ -45,6 +48,9 @@ mod worker;
 
 pub(crate) use cache::{AsyncCache, AsyncTarget, BehaviorId, async_behaviors, behavior_id};
 use worker::{IDLE_WORKER_TIMEOUT, Job, SpawnWorker, WorkerHandle, WorkerResult};
+
+/// Time granted to cooperative workers to finish during shutdown before they are detached.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 struct Slot {
     behavior: Arc<dyn AsyncSegmentBehavior>,
@@ -464,19 +470,38 @@ impl AsyncRuntime {
         }
         true
     }
-}
 
-impl Drop for AsyncRuntime {
-    fn drop(&mut self) {
+    /// Cancel pending jobs and close every worker, waiting up to [`SHUTDOWN_GRACE`] for them to
+    /// leave their loop. Called before the process exits and from `Drop`; a worker still inside a
+    /// blocking compute after the grace is detached with a warning.
+    pub(crate) fn shutdown(&mut self) {
+        self.shutdown_with_grace(SHUTDOWN_GRACE);
+    }
+
+    pub(crate) fn shutdown_with_grace(&mut self, grace: Duration) {
         for slot in self.slots.values_mut() {
             if let Some(cancel) = slot.cancel.take() {
                 cancel.cancel();
             }
-            if let Some(worker) = slot.worker.take() {
-                // `compute` must be bounded; shutdown joins cooperative workers so no thread
-                // outlives the runtime.
-                worker.shutdown();
+            if let Some(worker) = &slot.worker {
+                worker.close();
             }
         }
+        let deadline = Instant::now() + grace;
+        for slot in self.slots.values_mut() {
+            if let Some(worker) = slot.worker.take()
+                && !worker.finish_until(deadline)
+            {
+                log::warn!("async segment worker did not exit within {grace:?}; detaching it");
+            }
+        }
+    }
+}
+
+impl Drop for AsyncRuntime {
+    fn drop(&mut self) {
+        // Test and error paths drop the runtime without calling `shutdown` first. Normal exit
+        // calls `shutdown` explicitly before `process::exit`.
+        self.shutdown_with_grace(SHUTDOWN_GRACE);
     }
 }

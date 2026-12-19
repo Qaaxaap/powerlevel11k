@@ -85,14 +85,45 @@ impl WorkerHandle {
             .exited
     }
 
-    fn close(&self) {
+    pub(super) fn close(&self) {
         let (lock, ready) = &*self.shared;
         let mut state = lock.lock().unwrap_or_else(|poison| poison.into_inner());
         state.closed = true;
         if let Some(job) = state.latest.take() {
             job.cancel.cancel();
         }
-        ready.notify_one();
+        ready.notify_all();
+    }
+
+    /// Wait until the worker has left its loop or the deadline passes. `close` must be called
+    /// first; a worker stuck in `compute` ignores the close until the call returns.
+    fn wait_exited_until(&self, deadline: Instant) -> bool {
+        let (lock, ready) = &*self.shared;
+        let mut state = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+        loop {
+            if state.exited {
+                return true;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (next, _) = ready
+                .wait_timeout(state, deadline.saturating_duration_since(now))
+                .unwrap_or_else(|poison| poison.into_inner());
+            state = next;
+        }
+    }
+
+    /// Join a worker that was already closed once it leaves its loop. Returns false when the
+    /// deadline passes first; the handle is then dropped and the thread is detached.
+    pub(super) fn finish_until(mut self, deadline: Instant) -> bool {
+        if self.wait_exited_until(deadline) {
+            self.join();
+            true
+        } else {
+            false
+        }
     }
 
     /// Wait for the worker to finish and release its thread resources. A worker computes only
@@ -122,10 +153,15 @@ impl Drop for WorkerHandle {
 }
 
 fn wake_engine(wake: &OwnedFd) {
-    if let Err(error) = rustix::io::write(wake, &[1u8])
-        && error != Errno::AGAIN
-    {
-        log::warn!("cannot wake the engine for an async worker: {error}");
+    loop {
+        match rustix::io::write(wake, &[1u8]) {
+            Ok(_) | Err(Errno::AGAIN) => return,
+            Err(Errno::INTR) => continue,
+            Err(error) => {
+                log::warn!("cannot wake the engine for an async worker: {error}");
+                return;
+            }
+        }
     }
 }
 
@@ -156,11 +192,14 @@ fn worker_loop(
                     break job;
                 }
                 if state.closed {
+                    state.exited = true;
+                    ready.notify_all();
                     return;
                 }
                 let now = Instant::now();
                 if now >= idle_deadline {
                     state.exited = true;
+                    ready.notify_all();
                     drop(state);
                     // Wake the engine so it can reap and join this handle promptly.
                     wake_engine(&wake);
@@ -185,6 +224,10 @@ fn worker_loop(
             result,
         };
         if results.send(completion).is_err() {
+            let (lock, ready) = &*shared;
+            let mut state = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+            state.exited = true;
+            ready.notify_all();
             return;
         }
         wake_engine(&wake);

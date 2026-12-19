@@ -535,6 +535,10 @@ pub fn run() -> anyhow::Result<()> {
         }
     }
 
+    // Cancel pending segment work and give cooperative workers a bounded chance to kill their
+    // children before the process exits; `process::exit` below skips destructors.
+    async_runtime.shutdown();
+
     drop(reader);
     drop(master);
     drop(raw);

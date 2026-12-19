@@ -329,6 +329,12 @@ and computes the deadline from it. If several real segments need the same TTL po
 helper can be added without giving the engine a global timer; the engine must not impose one
 interval on every segment.
 
+The key, refresh and render callbacks run on the main thread for every asynchronous segment on
+every prompt; keep their work small and measure the cost when the first real VCS segment lands.
+`BehaviorId` is the behavior's allocation address and slots are kept for the process, so the
+runtime assumes one compiled theme; adding config or theme reload requires pruning old slots and
+cache entries (or assigning stable ids) before old behaviors drop.
+
 The worker runs at most one computation for a behavior and keeps only the newest pending request.
 A key change sets the current cancellation token and submits the new request; the computation
 checks the token between blocking steps. A computation that ignores the token delays only the next
@@ -343,13 +349,15 @@ result; a panic in a main-thread callback is a bug and is not caught.
 
 Each asynchronous behavior creates its worker lazily and reuses it while active. A worker with no
 pending job exits after 30 seconds idle (`IDLE_WORKER_TIMEOUT`), wakes the engine, and is reaped
-and joined; the next job starts a fresh worker. Dropping the runtime closes the slots, cancels
-pending jobs and joins every worker, so no thread outlives the runtime. `compute` must be bounded:
-the engine does not interrupt threads, so a computation that ignores cancellation delays shutdown
-until it returns. Idle workers do not accumulate with configured segments; when many behaviors are
-active at once, the thread count equals the active behaviors, which is the cost of keeping one
-behavior's worker from blocking another's. A shared pool would need to preserve that isolation
-before it could replace per-behavior workers.
+and joined; the next job starts a fresh worker. Shutdown cancels pending jobs, closes the workers
+and waits a bounded grace (2 seconds) for them to return; a worker still blocked after the grace is
+detached with a warning. Normal exit and SIGTERM call shutdown before `process::exit`; error paths
+run the same bounded shutdown from `Drop`. `compute` must be bounded, kill its external children on
+cancellation and not leave them behind; the engine does not interrupt threads. Idle workers do not
+accumulate with configured segments; when many behaviors are active at once, the thread count
+equals the active behaviors, which is the cost of keeping one behavior's worker from blocking
+another's. A shared pool would need to preserve that isolation before it could replace per-behavior
+workers.
 
 The engine has no hard timeout for `compute` and cannot interrupt a thread stuck in a blocking or
 uninterruptible system call, such as SSHFS metadata or a stalled network mount, including D-state
@@ -360,8 +368,10 @@ because each behavior has its own worker, and the synchronous main-thread callba
 perform blocking filesystem or network I/O for the same reason. The segment owns this safety
 boundary: keep `compute` bounded, run external commands in killable child processes with
 timeouts, use network clients with their own timeouts, and avoid calls that can block indefinitely
-on a hung mount. On normal process exit the engine exits without joining workers; dropping the
-runtime on an error path joins them, so a stuck compute can delay that path.
+on a hung mount. Normal exit and error-path teardown both call the bounded shutdown: a worker that
+returns within the grace is joined, and one still blocked is detached and logged; process exit then
+ends the process, and external children are the segment's responsibility to kill on cancellation.
+Workers that outlive an abrupt process death need platform child-death handling where available.
 
 A cache entry records `pending`, `ready` or `failed`, the last completed output and when the last
 computation finished. During a refresh, `pending` keeps the previous completed output. The header

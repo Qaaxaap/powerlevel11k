@@ -10,6 +10,11 @@ use crate::segments::{AsyncEntry, AsyncSegmentBehavior, AsyncState, AsyncView, B
 /// Identity of one compiled asynchronous behavior instance. Repeated layout items share the
 /// `Arc`, and therefore the id, cache and worker; an instance with a behavior override is a
 /// separate allocation and gets its own id.
+///
+/// The id is the allocation address, so the runtime assumes one compiled theme per process and
+/// keeps slots for that theme. Adding theme reload or config recompilation requires pruning old
+/// slots and cache entries before old behaviors drop (or assigning stable ids); otherwise a freed
+/// address can be reused and alias old cache or worker state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct BehaviorId(pub(super) usize);
 
