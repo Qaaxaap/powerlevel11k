@@ -12,6 +12,10 @@ _p11k_prompt_status=''
 _p11k_cmd_started=0
 _p11k_ble_hooked=0
 _p11k_debug_trap=0
+_p11k_functrace_changed=0
+_p11k_hist_seen=0
+_p11k_hist_num=0
+_p11k_hist_line=''
 _p11k_in_command=0
 _p11k_in_prompt=0
 _p11k_osc=${P11K_OSC:-133}
@@ -194,10 +198,34 @@ _p11k_hook_ble() {
 }
 _p11k_hook_ble
 
+# Read the last history entry without losing embedded newlines. `history 1` prints the entry
+# number followed by the full command (multi-line entries keep their newlines); keeping the
+# number lets the DEBUG trap tell whether the entry belongs to the command that is starting.
+_p11k_read_history() {
+  _p11k_hist_num=0
+  _p11k_hist_line=''
+  local _p11k_raw
+  _p11k_raw=$(builtin history 1 2>/dev/null) || return 0
+  [[ -n $_p11k_raw ]] || return 0
+  _p11k_raw=${_p11k_raw#"${_p11k_raw%%[![:space:]]*}"}
+  _p11k_hist_num=${_p11k_raw%%[[:space:]]*}
+  if [[ ! $_p11k_hist_num =~ ^[0-9]+$ ]]; then
+    _p11k_hist_num=0
+    return 0
+  fi
+  _p11k_hist_line=${_p11k_raw#"$_p11k_hist_num"}
+  _p11k_hist_line=${_p11k_hist_line#"${_p11k_hist_line%%[![:space:]]*}"}
+}
+
 # Plain bash has no preexec hook. When no user DEBUG trap or bash-preexec owns it, a DEBUG trap
 # reports the command line and command-start markers before the command runs, which lets VS Code
 # treat plain bash as rich command detection. The trap skips prompt commands and nested hits.
+# `set -T` lets the trap inherit into subshells, so `(echo x)` still reports its command start;
+# the parent still emits D from the history count because its own flag never changed.
 _p11k_debug() {
+  if (( _p11k_ble )); then
+    return 0
+  fi
   if [[ ${_p11k_in_prompt:-0} == 1 || ${_p11k_in_command:-0} == 1 ]]; then
     return 0
   fi
@@ -206,14 +234,18 @@ _p11k_debug() {
   esac
   _p11k_in_command=1
   _p11k_cmd_started=1
-  # BASH_COMMAND carries the whole parsed command including multi-line continuations. History
-  # would give the unexpanded aliases on single-line commands, but in a DEBUG trap it can still
-  # hold only the first line of a continuation; prefer the live command text.
+  # BASH_COMMAND is the parsed command, but only the first simple command of a `;`/`&&` list.
+  # History has the whole line when bash added the current entry; use it only when its number is
+  # newer than the last prompt's entry, so HISTIGNORE and disabled history cannot reuse a stale
+  # line. A multi-line history entry keeps its newlines and contains the parsed text.
+  _p11k_read_history
   local _p11k_cmd=${BASH_COMMAND:-}
-  if [[ -z $_p11k_cmd ]]; then
-    _p11k_cmd=$(builtin history 1 2>/dev/null)
-    if [[ -n $_p11k_cmd ]]; then
-      read -r _ _p11k_cmd <<< "$_p11k_cmd"
+  if (( _p11k_hist_num > _p11k_hist_seen )) && [[ -n $_p11k_hist_line ]]; then
+    if [[ $_p11k_hist_line == *"$_p11k_cmd"* ]]; then
+      _p11k_cmd=$_p11k_hist_line
+    elif [[ $_p11k_cmd != *"$_p11k_hist_line"* ]]; then
+      # The history entry is current but does not contain BASH_COMMAND (unexpanded alias).
+      _p11k_cmd=$_p11k_hist_line
     fi
   fi
   printf 'c\t%s\n' "$_p11k_gen" >> "$P11K_ANNOUNCE"
@@ -228,6 +260,10 @@ _p11k_debug() {
 }
 
 if (( _p11k_ble == 0 )) && [[ -z "${bash_preexec_imported:-}" ]] && [[ -z "$(trap -p DEBUG 2>/dev/null)" ]]; then
+  if ! shopt -qo functrace; then
+    set -T
+    _p11k_functrace_changed=1
+  fi
   trap '_p11k_debug' DEBUG
   _p11k_debug_trap=1
 fi
@@ -243,6 +279,18 @@ _p11k_prompt() {
   _p11k_in_command=0
   _p11k_detect_ble
   _p11k_hook_ble
+  if (( _p11k_debug_trap )); then
+    if (( _p11k_ble )) || [[ $(trap -p DEBUG 2>/dev/null) != *"_p11k_debug"* ]]; then
+      _p11k_debug_trap=0
+      _p11k_in_command=0
+      if (( _p11k_functrace_changed && ! _p11k_ble )); then
+        set +T
+        _p11k_functrace_changed=0
+      fi
+    fi
+  fi
+  _p11k_read_history
+  _p11k_hist_seen=$_p11k_hist_num
 
   _p11k_update_ps0
   local _p11k_ran=${_p11k_cmd_started:-0}

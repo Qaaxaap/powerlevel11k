@@ -10,14 +10,15 @@ set -g _p11k_input 0
 set -g _p11k_left '❯ '
 set -g _p11k_right ''
 set -g _p11k_indent 1
-set -g _p11k_last_cols $COLUMNS
-set -g _p11k_last_rows $LINES
+set -g _p11k_last_cols 0
+set -g _p11k_last_rows 0
 set -g _p11k_prompted 0
 set -g _p11k_fold 0
 set -g _p11k_transient ''
 set -g _p11k_prompt_text ''
 set -g _p11k_markers 0
 set -g _p11k_cmd_started 0
+set -g _p11k_after_command 0
 set -g fish_transient_prompt 0
 set -g _p11k_osc $P11K_OSC
 if set -q P11K_OSC; set -e P11K_OSC; end
@@ -135,8 +136,7 @@ end
 # then only mean a resize while the prompt was visible, where the prompt is redrawn in place.
 function _p11k_postexec --on-event fish_postexec
     set -l _status $status
-    set -g _p11k_last_cols $COLUMNS
-    set -g _p11k_last_rows $LINES
+    set -g _p11k_after_command 1
     if test "$_p11k_cmd_started" = 1
         set -g _p11k_cmd_started 0
         if test "$_p11k_markers" = 1
@@ -186,14 +186,32 @@ function fish_prompt
         return
     end
     set -e P11K_ENGINE
+    # fish 4.9 passes terminal width and height to the prompt functions as argv. Prefer the
+    # arguments so a resize is detected even when the command ran under a different size; fall
+    # back to the terminal size for versions that do not pass them.
+    set -l _cols
+    set -l _rows
+    if test (count $argv) -ge 2; and string match -qr '^[0-9]+$' -- $argv[1] $argv[2]
+        set _cols $argv[1]
+        set _rows $argv[2]
+    else
+        set -l _size (stty size | string split ' ')
+        if test (count $_size) -ge 2; and string match -qr '^[0-9]+$' -- $_size[1] $_size[2]
+            set _rows $_size[1]
+            set _cols $_size[2]
+        end
+    end
     set -l _resized 0
-    if test $COLUMNS != $_p11k_last_cols; or test $LINES != $_p11k_last_rows
+    if test "$_cols" != "$_p11k_last_cols"; or test "$_rows" != "$_p11k_last_rows"
         set _resized 1
     end
-    set -g _p11k_last_cols $COLUMNS
-    set -g _p11k_last_rows $LINES
+    set -g _p11k_last_cols $_cols
+    set -g _p11k_last_rows $_rows
     set -l _redraw 0
-    if test $_resized -eq 1; and test $_p11k_prompted -eq 1
+    # After a command the prompt must go through a fresh ack even if the terminal was resized
+    # while the command ran: the prompt-visible redraw path reprints the old ack and would skip
+    # the header repaint and properties at the new size.
+    if test $_resized -eq 1; and test $_p11k_prompted -eq 1; and test "$_p11k_after_command" != 1
         set _redraw 1
     end
     set -g _p11k_prompted 1
@@ -209,14 +227,12 @@ function fish_prompt
         if test "$_p11k_rows" -gt 0
             printf '\n%.0s' (seq 1 $_p11k_rows)
         end
-        printf '\e]1337;p11k;p;%s\a%s' "$_p11k_gen" "$_old_left"
-        if test "$_p11k_markers" = 1
-            printf '%s' $_p11k_mark_b
-        end
+        printf '\e]1337;p11k;p;%s\a%s%s%s' "$_p11k_gen" "$_old_left" "$_p11k_mark_a" "$_p11k_mark_b"
         return
     end
     set -g _p11k_markers 0
     set -g _p11k_prompt_text ''
+    set -g _p11k_after_command 0
     set -g _p11k_gen (math $_p11k_gen + 1)
     rm -f "$P11K_ACK"
     printf 'h\t%s\n' "$_p11k_gen" >> "$P11K_ANNOUNCE"

@@ -694,3 +694,500 @@ fn no_theme_still_pairs_the_prompt_markers() {
         "A/B/C/D out of order: {found:?}"
     );
 }
+
+fn between(found: &[String], start: usize, end: usize, wanted: &[&str]) -> Vec<String> {
+    found[start + 1..end]
+        .iter()
+        .filter(|marker| wanted.contains(&marker.as_str()))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn violent_resize_after_commands_keeps_one_marker_set() {
+    for shell in ["zsh", "fish", "pwsh", "bash"] {
+        let session = Session::start_with_config_and_env(shell, RIGHT_CONFIG, "P11K_OSC=633");
+        let raw_path = session.state_home.join(format!("raw-violent-idle-{shell}"));
+        session.wait_until(Duration::from_secs(8), wait_for_prompt);
+        session.record_output(&raw_path);
+        std::thread::sleep(Duration::from_millis(100));
+        session.send("false");
+        let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
+            raw.matches("D;1").count() >= 1
+        });
+        session.send("echo 'FIRST-OK'");
+        let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
+            raw.matches("D;0").count() >= 1
+        });
+        session.wait_until(Duration::from_secs(8), |screen| screen.contains("FIRST-OK"));
+        session.send_text("echo 'BURST-OK'");
+        session.wait_until(Duration::from_secs(5), |screen| {
+            screen.contains("echo 'BURST-OK'")
+        });
+        session.resize_burst(&[(40, 24), (100, 24), (55, 24), (90, 24), (60, 24), (100, 24)]);
+        let screen = session.wait_until(Duration::from_secs(10), |screen| {
+            screen.contains("echo 'BURST-OK'") && screen.contains("IN>")
+        });
+        assert!(
+            screen.contains("echo 'BURST-OK'"),
+            "{shell}: rapid resize lost the typed buffer: {screen:?}"
+        );
+        session.send_key("Enter");
+        let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(10), |raw| {
+            raw.matches("D;0").count() >= 2
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let raw = std::fs::read_to_string(&raw_path).unwrap_or(raw);
+        let found = markers(&raw, "633");
+        assert_eq!(
+            found.iter().filter(|m| **m == "E;false;").count(),
+            1,
+            "{shell}: first command line: {found:?}"
+        );
+        assert_eq!(
+            found.iter().filter(|m| **m == "C").count(),
+            3,
+            "{shell}: one C per command: {found:?}"
+        );
+        assert_eq!(
+            found.iter().filter(|m| **m == "D;1").count(),
+            1,
+            "{shell}: one failed status: {found:?}"
+        );
+        assert_eq!(
+            found.iter().filter(|m| **m == "D;0").count(),
+            2,
+            "{shell}: one success status per success: {found:?}"
+        );
+        assert_eq!(
+            found.iter().filter(|m| m.starts_with("E;")).count(),
+            3,
+            "{shell}: one E per command: {found:?}"
+        );
+        assert!(
+            found
+                .iter()
+                .any(|m| m.starts_with("E;") && m.contains("BURST-OK")),
+            "{shell}: the command after the resize was not reported: {found:?}"
+        );
+        let a_count = found.iter().filter(|m| **m == "A").count();
+        let b_count = found.iter().filter(|m| **m == "B").count();
+        if shell == "fish" {
+            // fish re-runs fish_prompt on resize and prints its own A before B; the engine also
+            // paints A when its refresh is accepted, so a prompt redraw has one more A than B.
+            assert!(
+                a_count >= b_count && b_count >= 2,
+                "{shell}: missing prompt markers: {found:?}"
+            );
+        } else {
+            assert_eq!(a_count, b_count, "{shell}: unpaired A/B: {found:?}");
+            assert!(a_count >= 2, "{shell}: missing prompt markers: {found:?}");
+        }
+        if matches!(shell, "zsh" | "fish") {
+            assert_eq!(
+                found.iter().filter(|m| **m == "H").count(),
+                found.iter().filter(|m| **m == "I").count(),
+                "{shell}: unpaired H/I: {found:?}"
+            );
+        } else {
+            assert!(
+                !found.iter().any(|m| m == "H" || m == "I"),
+                "{shell}: unexpected right-prompt markers: {found:?}"
+            );
+        }
+        // Every command has exactly one C and one D; no prompt or right-prompt marker appears
+        // inside a running command.
+        let c_positions: Vec<usize> = found
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| *m == "C")
+            .map(|(i, _)| i)
+            .collect();
+        let d_positions: Vec<usize> = found
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.starts_with("D;"))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(c_positions.len(), 3, "{shell}: {found:?}");
+        assert_eq!(d_positions.len(), 3, "{shell}: {found:?}");
+        for (c, d) in c_positions.iter().zip(&d_positions) {
+            assert!(c < d, "{shell}: C after D: {found:?}");
+            let inside = between(&found, *c, *d, &["A", "B", "H", "I", "F", "G"]);
+            assert!(
+                inside.is_empty(),
+                "{shell}: prompt markers inside a command: {found:?}"
+            );
+        }
+        assert!(found.iter().any(|m| m == "D;1"), "{shell}: {found:?}");
+        assert!(
+            found.iter().filter(|m| **m == "D;0").count() == 2,
+            "{shell}: {found:?}"
+        );
+        session.send("exit");
+        assert!(
+            session.wait_for_exit(Duration::from_secs(10)),
+            "{shell}: engine did not exit"
+        );
+    }
+}
+
+#[test]
+fn violent_resize_during_a_command_keeps_one_lifecycle() {
+    for shell in ["zsh", "fish", "pwsh", "bash"] {
+        let session = Session::start_with_config_and_env(shell, RIGHT_CONFIG, "P11K_OSC=633");
+        let raw_path = session
+            .state_home
+            .join(format!("raw-violent-running-{shell}"));
+        session.wait_until(Duration::from_secs(8), wait_for_prompt);
+        session.record_output(&raw_path);
+        std::thread::sleep(Duration::from_millis(100));
+        session.send("printf 'ONE\\n'; sleep 1; printf 'TWO\\n'");
+        std::thread::sleep(Duration::from_millis(250));
+        session.resize_burst(&[(40, 24), (100, 24), (55, 24), (90, 24), (60, 24), (100, 24)]);
+        let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(12), |raw| {
+            raw.matches("D;0").count() >= 1
+        });
+        std::thread::sleep(Duration::from_millis(250));
+        let raw = std::fs::read_to_string(&raw_path).unwrap_or(raw);
+        let found = markers(&raw, "633");
+        assert_eq!(
+            found.iter().filter(|m| m.starts_with("E;")).count(),
+            1,
+            "{shell}: one command line: {found:?}"
+        );
+        assert_eq!(
+            found.iter().filter(|m| **m == "C").count(),
+            1,
+            "{shell}: {found:?}"
+        );
+        assert_eq!(
+            found.iter().filter(|m| **m == "D;0").count(),
+            1,
+            "{shell}: {found:?}"
+        );
+        assert!(
+            found
+                .iter()
+                .any(|m| m.starts_with("E;") && m.contains("sleep 1") && m.contains("TWO")),
+            "{shell}: the full command line must be reported: {found:?}"
+        );
+        let c = position(&found, "C").expect("C");
+        let d = position(&found, "D;0").expect("D;0");
+        assert!(c < d, "{shell}: C after D: {found:?}");
+        let inside = between(&found, c, d, &["A", "B", "H", "I", "F", "G"]);
+        assert!(
+            inside.is_empty(),
+            "{shell}: prompt/right-prompt markers emitted while the command ran: {found:?}"
+        );
+        let after_d: Vec<usize> = found
+            .iter()
+            .enumerate()
+            .filter(|(i, m)| *i > d && (**m == "A" || **m == "B"))
+            .map(|(i, _)| i)
+            .collect();
+        assert!(
+            after_d.len() >= 2,
+            "{shell}: the next prompt markers must follow D: {found:?}"
+        );
+        let a_positions: Vec<usize> = found
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| **m == "A")
+            .map(|(i, _)| i)
+            .collect();
+        let b_positions: Vec<usize> = found
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| **m == "B")
+            .map(|(i, _)| i)
+            .collect();
+        assert!(
+            a_positions.iter().all(|a| *a > d) && b_positions.iter().all(|b| *b > d),
+            "{shell}: A/B before the command finished: {found:?}"
+        );
+        session.send("exit");
+        assert!(
+            session.wait_for_exit(Duration::from_secs(10)),
+            "{shell}: engine did not exit"
+        );
+    }
+}
+
+#[test]
+fn violent_resize_during_a_multiline_command_keeps_continuation_markers() {
+    for shell in ["zsh", "bash"] {
+        let session = Session::start_with_config_and_env(shell, RIGHT_CONFIG, "P11K_OSC=633");
+        let raw_path = session
+            .state_home
+            .join(format!("raw-violent-multiline-{shell}"));
+        session.wait_until(Duration::from_secs(8), wait_for_prompt);
+        session.record_output(&raw_path);
+        std::thread::sleep(Duration::from_millis(100));
+        session.send_text("echo 'a");
+        session.send_key("Enter");
+        std::thread::sleep(Duration::from_millis(350));
+        session.resize_burst(&[(40, 24), (100, 24), (55, 24), (90, 24), (60, 24), (100, 24)]);
+        std::thread::sleep(Duration::from_millis(500));
+        session.send_text("b'");
+        session.send_key("Enter");
+        let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(10), |raw| {
+            raw.matches("D;0").count() >= 1
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let raw = std::fs::read_to_string(&raw_path).unwrap_or(raw);
+        let found = markers(&raw, "633");
+        assert_eq!(
+            found.iter().filter(|m| m.starts_with("E;")).count(),
+            1,
+            "{shell}: one command line: {found:?}"
+        );
+        assert!(
+            found
+                .iter()
+                .any(|m| m.starts_with("E;") && m.contains("a\\x0ab")),
+            "{shell}: multiline command line must be escaped as one E: {found:?}"
+        );
+        assert_eq!(
+            found.iter().filter(|m| **m == "C").count(),
+            1,
+            "{shell}: {found:?}"
+        );
+        assert_eq!(
+            found.iter().filter(|m| **m == "D;0").count(),
+            1,
+            "{shell}: {found:?}"
+        );
+        let f_count = found.iter().filter(|m| **m == "F").count();
+        let g_count = found.iter().filter(|m| **m == "G").count();
+        assert_eq!(f_count, g_count, "{shell}: unpaired F/G: {found:?}");
+        assert!(
+            f_count >= 2,
+            "{shell}: continuation markers missing: {found:?}"
+        );
+        let d = position(&found, "D;0").expect("D;0");
+        assert!(
+            found
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| **m == "A" || **m == "B")
+                .all(|(i, _)| i > d),
+            "{shell}: A/B before the multiline command finished: {found:?}"
+        );
+        session.send("exit");
+        assert!(
+            session.wait_for_exit(Duration::from_secs(10)),
+            "{shell}: engine did not exit"
+        );
+    }
+}
+
+#[test]
+fn bash_compound_subshell_history_and_multiline_commands_report_full_lines() {
+    let session = Session::start_with_config_and_env("bash", RIGHT_CONFIG, "P11K_OSC=633");
+    let raw_path = session.state_home.join("raw-bash-compound");
+    session.wait_until(Duration::from_secs(8), wait_for_prompt);
+    session.record_output(&raw_path);
+    std::thread::sleep(Duration::from_millis(100));
+    let mut done = 0usize;
+    let commands = [
+        "(echo SUB)",
+        "echo a && echo b",
+        "HISTIGNORE='echo *'",
+        "echo hidden",
+        "set +o history",
+        "echo nohist",
+        "set -o history",
+        "echo visible",
+    ];
+    for command in commands {
+        session.send(command);
+        done += 1;
+        let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
+            raw.matches("D;0").count() >= done
+        });
+        assert!(
+            raw.matches("D;0").count() >= done,
+            "bash: command did not finish: {command:?}"
+        );
+    }
+    session.send_text("for i in 1 2");
+    session.send_key("Enter");
+    std::thread::sleep(Duration::from_millis(250));
+    session.send_text("do");
+    session.send_key("Enter");
+    std::thread::sleep(Duration::from_millis(150));
+    session.send_text("echo $i");
+    session.send_key("Enter");
+    std::thread::sleep(Duration::from_millis(150));
+    session.send_text("done");
+    session.send_key("Enter");
+    done += 1;
+    let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
+        raw.matches("D;0").count() >= done
+    });
+    std::thread::sleep(Duration::from_millis(150));
+    let raw = std::fs::read_to_string(&raw_path).unwrap_or(raw);
+    let found = markers(&raw, "633");
+    let e: Vec<&String> = found.iter().filter(|m| m.starts_with("E;")).collect();
+    assert_eq!(e.len(), 9, "bash: one E per command: {found:?}");
+    assert!(
+        e[0].starts_with("E;(echo SUB)"),
+        "bash: subshell: {found:?}"
+    );
+    assert!(
+        e[1].starts_with("E;echo a && echo b"),
+        "bash: && list: {found:?}"
+    );
+    assert!(e[2].starts_with("E;HISTIGNORE='echo *'"), "bash: {found:?}");
+    assert!(
+        e[3].starts_with("E;echo hidden"),
+        "bash: a HISTIGNORE command must not reuse the previous history line: {found:?}"
+    );
+    assert!(e[4].starts_with("E;set +o history"), "bash: {found:?}");
+    assert!(
+        e[5].starts_with("E;echo nohist"),
+        "bash: history-off command: {found:?}"
+    );
+    assert!(e[6].starts_with("E;set -o history"), "bash: {found:?}");
+    assert!(e[7].starts_with("E;echo visible"), "bash: {found:?}");
+    assert!(
+        e[8].starts_with("E;for i in 1 2") && e[8].contains("do echo $i") && e[8].contains("done"),
+        "bash: multiline for must keep its full line: {found:?}"
+    );
+    assert_eq!(
+        found.iter().filter(|m| **m == "C").count(),
+        9,
+        "bash: one C per command: {found:?}"
+    );
+    assert_eq!(
+        found.iter().filter(|m| **m == "D;0").count(),
+        9,
+        "bash: one status per command: {found:?}"
+    );
+    assert!(
+        found.iter().any(|m| m == "P;HasRichCommandDetection=True"),
+        "bash: rich detection must stay advertised: {found:?}"
+    );
+    session.send("exit");
+    assert!(session.wait_for_exit(Duration::from_secs(10)));
+}
+
+#[test]
+fn bash_runtime_debug_override_falls_back_without_rich() {
+    let session = Session::start_with_config_and_env("bash", RIGHT_CONFIG, "P11K_OSC=633");
+    let raw_path = session.state_home.join("raw-bash-override");
+    session.wait_until(Duration::from_secs(8), wait_for_prompt);
+    session.record_output(&raw_path);
+    std::thread::sleep(Duration::from_millis(100));
+    session.send("true");
+    let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
+        raw.matches("D;0").count() >= 1
+    });
+    session.send("trap ':' DEBUG");
+    let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
+        raw.matches("D;0").count() >= 2
+    });
+    session.send("false");
+    let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
+        raw.matches("D;1").count() >= 1
+    });
+    session.send("echo AFTER-LOST");
+    let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
+        raw.matches("D;0").count() >= 3
+    });
+    std::thread::sleep(Duration::from_millis(150));
+    let raw = std::fs::read_to_string(&raw_path).unwrap_or(raw);
+    let found = markers(&raw, "633");
+    let e: Vec<&String> = found.iter().filter(|m| m.starts_with("E;")).collect();
+    assert_eq!(
+        e.len(),
+        2,
+        "bash: only true and the trap override should report E: {found:?}"
+    );
+    assert!(e[0].starts_with("E;true"), "bash: {found:?}");
+    assert!(e[1].starts_with("E;trap ':' DEBUG"), "bash: {found:?}");
+    assert_eq!(
+        found.iter().filter(|m| **m == "C").count(),
+        4,
+        "bash: fallback commands must still report C from PS0: {found:?}"
+    );
+    assert_eq!(
+        found.iter().filter(|m| **m == "D;1").count(),
+        1,
+        "bash: {found:?}"
+    );
+    assert_eq!(
+        found.iter().filter(|m| **m == "D;0").count(),
+        3,
+        "bash: {found:?}"
+    );
+    assert_eq!(
+        found
+            .iter()
+            .filter(|m| **m == "P;HasRichCommandDetection=True")
+            .count(),
+        1,
+        "bash: rich detection must be withdrawn after losing DEBUG: {found:?}"
+    );
+    session.send("exit");
+    assert!(session.wait_for_exit(Duration::from_secs(10)));
+}
+
+#[test]
+fn fish_multiline_resize_keeps_prompt_markers_paired() {
+    let session = Session::start_with_config_and_env("fish", RIGHT_CONFIG, "P11K_OSC=633");
+    let raw_path = session.state_home.join("raw-fish-multiline-resize");
+    session.wait_until(Duration::from_secs(8), wait_for_prompt);
+    session.record_output(&raw_path);
+    std::thread::sleep(Duration::from_millis(100));
+    session.send_text("echo 'a");
+    session.send_key("Enter");
+    std::thread::sleep(Duration::from_millis(350));
+    session.resize_burst(&[(40, 24), (100, 24), (60, 24), (100, 24)]);
+    std::thread::sleep(Duration::from_millis(500));
+    session.send_text("b'");
+    session.send_key("Enter");
+    let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(10), |raw| {
+        raw.matches("D;0").count() >= 1
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let raw = std::fs::read_to_string(&raw_path).unwrap_or(raw);
+    let found = markers(&raw, "633");
+    assert_eq!(
+        found.iter().filter(|m| m.starts_with("E;")).count(),
+        1,
+        "fish: one E for the multiline command: {found:?}"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|m| m.starts_with("E;") && m.contains("a\\x0ab")),
+        "fish: multiline command line: {found:?}"
+    );
+    assert_eq!(
+        found.iter().filter(|m| **m == "C").count(),
+        1,
+        "fish: {found:?}"
+    );
+    assert_eq!(
+        found.iter().filter(|m| **m == "D;0").count(),
+        1,
+        "fish: {found:?}"
+    );
+    assert!(
+        !found.iter().any(|m| m == "F" || m == "G"),
+        "fish has no continuation markers: {found:?}"
+    );
+    let a = found.iter().filter(|m| **m == "A").count();
+    let b = found.iter().filter(|m| **m == "B").count();
+    assert!(b >= 2, "fish: the prompt redraw must pair A/B: {found:?}");
+    assert!(a >= b, "fish: A without B or unpaired markers: {found:?}");
+    assert_eq!(
+        found.iter().filter(|m| **m == "H").count(),
+        found.iter().filter(|m| **m == "I").count(),
+        "fish: unpaired H/I: {found:?}"
+    );
+    session.send("exit");
+    assert!(session.wait_for_exit(Duration::from_secs(10)));
+}

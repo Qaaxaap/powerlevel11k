@@ -49,11 +49,15 @@ The markers are emitted where their information is known:
 - `C` and (on 633) `E` are written by the shell's preexec/accept hook before the command runs. `E`
   carries the command line, escaped as `\\`, `\x3b` and `\xHH` for backslash, semicolon and
   control bytes. The engine no longer writes `C` on Enter. Plain bash has no native preexec hook:
-  when no user `DEBUG` trap visible at template init or bash-preexec (`bash_preexec_imported`)
-  owns `DEBUG`, the template installs a `DEBUG` trap that reports the parsed `BASH_COMMAND` (and
-  the command-submitted event) before the command runs. If a user `DEBUG` trap or bash-preexec is
-  present, plain bash falls back to `C` from `PS0` after a complete line and writes no `E` or
-  rich-detection property.
+  when no user `DEBUG` trap visible at template init and bash-preexec (`bash_preexec_imported`) is
+  absent, the template installs a `DEBUG` trap, turns on `functrace` (`set -T`) so subshells such
+  as `(echo x)` run it too, and reports `E`/`C`/the command-submitted event before the command
+  runs. The trap reads `history 1` with its entry number and uses the history text only when the
+  entry is newer than the one seen at the previous prompt; otherwise it uses `BASH_COMMAND`. This
+  keeps `;`/`&&` lists and multi-line `for`/`if` commands whole, while `HISTIGNORE` and disabled
+  history cannot reuse a stale line. Each prompt checks that `DEBUG` still contains
+  `_p11k_debug`; if a user trap, bash-preexec or ble.sh took it over, plain bash falls back to `C`
+  from `PS0` after a complete line and writes no `E` or rich-detection property.
 - `D;status` is written when the command finishes, before the next prompt. zsh, fish and bash
   report the shell's real exit status. pwsh reports `0` for success and `1` for failure, matching
   VS Code's prompt integration, so a stale `$LASTEXITCODE` from an earlier native command cannot
@@ -167,7 +171,8 @@ newer shell can add messages without breaking an older engine.
 Two lifecycle events share the FIFO:
 
 - `e<TAB><0|1>` says whether this shell reports command submission from a preexec/accept hook.
-  zsh, fish, pwsh and bash with ble.sh send `1`; plain bash sends `0` and keeps the Enter fallback.
+  zsh, fish, pwsh, bash with ble.sh and plain bash while its `DEBUG` trap owns `DEBUG` send `1`;
+  plain bash on the `PS0` fallback sends `0` and keeps the Enter fallback.
 - `c<TAB><generation>` says the shell really submitted a command for that prompt. The engine
   records the prompt's working directory for `same-dir`. A stale generation is ignored.
 
@@ -275,9 +280,13 @@ the screen both end with the new header complete.
 
 bash and zsh reprint their old prompt and signal, which reaches the refresh path above. readline
 clears its visible prompt lines and, for a multi-line prompt, redraws only the last line, so the
-signal sits on that line. zsh resets and redraws the prompt when the window size changes. fish
-does the same on a visible-prompt resize: it reprints the rows and generation from the previous
-ack and emits that signal, and requests a new ack only for a new command prompt. pwsh has no
+signal sits on that line. zsh resets and redraws the prompt when the window size changes. fish 4.9 passes terminal width
+and height as prompt arguments; its prompt function compares those arguments and, on a
+visible-prompt resize, reprints the rows and generation from the previous ack, emits the signal
+plus `A`/`B`, and returns without a new ack. A resize while a command runs is detected at the next
+prompt, because fish may not have seen the new size in `fish_postexec`; that prompt always requests
+a fresh ack and re-emits properties, so the header, `P;Cwd` and `E` reflect the final width. pwsh
+has no
 resize event, so its template binds F12 to PSReadLine's `InvokePrompt`; the engine writes the
 standard F12 sequence while the prompt is active. The handler marks that prompt invocation as a
 redraw, so the prompt function keeps the rows already on screen and prints only the rows a taller
@@ -353,8 +362,18 @@ Enter read for marker emission. A typeahead command can still print a matching p
 sequence while the phase says `Prompt`; a resize in that window can send the pwsh redraw key
 before the queued command starts.
 
+Known limit: a resize during a continuation makes zsh and bash reprint their static `PS2`, so
+`F/G` are emitted again for the same continuation line. VS Code overwrites the current
+continuation start marker and appends another continuation entry; command boundaries, `E/C/D`
+and navigation stay single, and VS Code's own zsh and bash scripts wrap `PS2` the same way.
+fish has no `F/G`; on a continuation resize it re-runs the prompt and reprints `A`/`B`, and each
+right-prompt render emits another `H`/`I` pair. Those repeats update the same prompt and
+right-prompt positions and do not add commands. The resize tests assert one `E`/`C`/`D` per
+command and paired `F/G`, `A/B` and `H/I` across a resize burst.
+
 Known limit: the 633 coverage is intentionally bounded by what each shell can report. Plain bash
-has no `E`/`P;HasRichCommandDetection` when a user `DEBUG` trap or bash-preexec owns `DEBUG`; pwsh
+has no `E`/`P;HasRichCommandDetection` while it is on the `PS0` fallback (user `DEBUG` trap or
+bash-preexec owns `DEBUG`, or the trap was replaced at runtime); pwsh
 reports `D;0`/`D;1` instead of the native exit code to
 avoid a stale `$LASTEXITCODE`; `F/G` are emitted by zsh and bash only (VS Code's fish and pwsh
 scripts do not emit them); `H/I` cover zsh's right prompt and the fish right prompt, while bash
@@ -372,7 +391,12 @@ markers are forwarded to the terminal. The engine still uses the input stream fo
 Ctrl-C handling and for plain bash fallback; it does not consume exit status or command lines
 from the shell yet.
 
-The 633 wire sequences are covered by `tests/osc.rs`, which records the raw pty output. In
+The 633 wire sequences are covered by `tests/osc.rs`, which records the raw pty output. The
+resize cases include a burst of width changes after commands with a typed buffer, during a running
+command and during a multi-line command, for all four shells where applicable; they assert one
+lifecycle per command, no prompt/right-prompt markers inside a running command, preserved input
+and paired continuation/prompt markers. Plain bash cases cover `(echo sub)`, `&&`, `HISTIGNORE`,
+disabled history, multi-line `for` and a runtime `trap ... DEBUG` override. In
 VSCodium 1.143 the resulting command decorations were also checked in a controlled headless
 VSCodium window: zsh, fish, pwsh and plain bash all showed a blue success dot for `true` and a red
 failure dot plus overview-ruler mark for `false`; hover reported rich shell integration for plain
@@ -385,7 +409,11 @@ injected scripts) also reported rich shell integration and blue/red decorations:
 `VSCODE_SHELL_ENV_REPORTING`; p11k consumed and echoed the nonce, rerun from the decoration menu
 ran without the untrusted confirmation, environment reporting stayed inactive, and the terminal's
 Scroll to Previous/Next Command actions moved the viewport to the previous command and back to
-the next one with the command guide visible. VSCodium does
+the next one with the command guide visible. After several typed commands, a burst of window
+width changes kept the header, right prompt, command decorations and the three red failure dots,
+and Scroll to Previous Command still moved to the previous command. The fish profile opened in
+the same headless window with its user prompt; `true`/`false` showed the success and failure marks.
+VSCodium does
 not expose the reported shell environment in a terminal UI; the extension-host consumer has no
 public API assertion here, so environment reporting is covered by the injected-variable check and
 the wire tests only.
