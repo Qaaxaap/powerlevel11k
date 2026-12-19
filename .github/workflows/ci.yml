@@ -132,6 +132,10 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         if: needs.changes.outputs.code == 'true'
         with:
+          # Nix 2.36 no longer ships an x86_64-darwin installer. Pin both macOS architectures to
+          # the last release that does; Linux keeps the action default.
+          install_url: ${{ matrix.os == 'darwin' && 'https://releases.nixos.org/nix/nix-2.35.0/install' || '' }}
+          install_sha256: ${{ matrix.os == 'darwin' && '78142338c3a78fe1b58f56ebcadbe7bbd22f9a304b954daff53c5d14608771f0' || '' }}
           extra_nix_config: |
             keep-env-derivations = true
             keep-outputs = true
@@ -153,14 +157,24 @@ jobs:
           key: cargo-${{ runner.arch }}-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
             cargo-${{ runner.arch }}-${{ runner.os }}-
+      # `nix develop` resolves `nixpkgs#bashInteractive` for the host before starting the shell.
+      # The default nixpkgs registry points at unstable, which has no x86_64-darwin, so on Intel
+      # macOS it falls back to macOS bash 3.2 and fails to parse the nixpkgs stdenv setup script.
+      # Point the registry at the same branch the flake uses for Darwin.
       - name: Test
         if: needs.changes.outputs.code == 'true'
-        run: nix develop --command just test
+        run: |
+          if [ "${{ matrix.os }}" = "darwin" ]; then
+            nix registry add nixpkgs github:NixOS/nixpkgs/nixpkgs-26.05-darwin
+          fi
+          nix develop --command just test
       # Build the Nix package on macOS as well: the Linux `nix` job covers the Linux package,
       # while the macOS package uses the pinned Darwin nixpkgs input and the native toolchain.
       - name: Package
         if: needs.changes.outputs.code == 'true' && matrix.os == 'darwin'
-        run: nix develop --command just nix-verify
+        run: |
+          nix registry add nixpkgs github:NixOS/nixpkgs/nixpkgs-26.05-darwin
+          nix develop --command just nix-verify
 
   # The devShell pins the toolchain, but a flake mistake could hide that. This job uses the
   # rustup toolchain the manifest names, so it fails on the real compiler and not on a nix
