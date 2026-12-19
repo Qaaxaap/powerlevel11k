@@ -258,6 +258,10 @@
             procps
             # The recursion fallback test starts a clean `SHELL=dash` shell explicitly.
             dash
+            # The SIGTERM ordering test stops the engine under gdb and restores the pty with
+            # stty; neither is part of the stdenv, so the check must provide them itself.
+            gdb
+            util-linux
             # The transient-prompt hook has to coexist with plugins that hook the same zle
             # widgets; issue #29 needed zsh-autocomplete plus zsh-syntax-highlighting to
             # reproduce, so the regression case loads the real ones instead of a mock.
@@ -268,6 +272,11 @@
           preCheck = ''
             export LANG=C.UTF-8
             export LOCALE_ARCHIVE=${localesOf pkgs}/lib/locale/locale-archive
+            # p11k reads TERMINFO_DIRS, but .NET's console (PowerShell and PSReadLine) looks
+            # terminfo up through TERMINFO and the system directories. The Nix sandbox has no
+            # system terminfo, so without TERMINFO pwsh loses cursor positioning and the resize
+            # repaint leaves stale rows.
+            export TERMINFO=${pkgs.ncurses.out}/share/terminfo
             export TERMINFO_DIRS=${pkgs.ncurses.out}/share/terminfo
             export P11K_TEST_ZSH_AUTOCOMPLETE=${pkgs.zsh-autocomplete}/share/zsh-autocomplete/zsh-autocomplete.plugin.zsh
             export P11K_TEST_ZSH_SYNTAX_HIGHLIGHTING=${pkgs.zsh-syntax-highlighting}/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh

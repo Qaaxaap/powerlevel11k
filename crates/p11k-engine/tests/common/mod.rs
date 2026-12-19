@@ -43,10 +43,14 @@ pub(crate) fn tmux_command(socket: &str) -> Command {
         .env_clear()
         .env("PATH", std::env::var_os("PATH").expect("PATH is set"))
         .env("HOME", std::env::temp_dir());
-    // The Nix check sets TERMINFO_DIRS for the sandbox; the session inside tmux needs the same
-    // terminfo to find `screen` so p11k does not fall back to a degraded terminal.
-    if let Some(terminfo) = std::env::var_os("TERMINFO_DIRS") {
-        command.env("TERMINFO_DIRS", terminfo);
+    // The Nix check sets TERMINFO and TERMINFO_DIRS for the sandbox; the session inside tmux
+    // needs both. The engine reads the directory list, while PowerShell's .NET console reads
+    // TERMINFO and otherwise falls back to the sandbox's missing system terminfo, losing cursor
+    // positioning in PSReadLine and corrupting repaints.
+    for name in ["TERMINFO", "TERMINFO_DIRS"] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
     }
     command.arg("-L").arg(socket);
     command
