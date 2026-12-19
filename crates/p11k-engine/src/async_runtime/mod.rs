@@ -14,6 +14,14 @@
 //! new one. A computation that ignores cancellation delays the next request for that behavior and
 //! delays shutdown until it returns; computations must be bounded, must kill external processes on
 //! cancellation, and network calls must carry their own timeouts.
+//!
+//! The runtime has no hard compute timeout. A worker stuck in a blocking or uninterruptible system
+//! call (SSHFS metadata, a stalled network mount, D-state waits) stays pending and keeps the newest
+//! queued job waiting; it cannot observe cancellation, and its idle reclamation never starts. Other
+//! behaviors and the prompt remain usable because each behavior has its own worker. Segments own
+//! the safety boundary: bound the work and isolate calls that can hang in killable subprocesses or
+//! clients with timeouts. Normal process exit does not join workers; dropping the runtime on an
+//! error path does, so a stuck compute can delay that path.
 
 use std::collections::BTreeMap;
 use std::os::fd::OwnedFd;

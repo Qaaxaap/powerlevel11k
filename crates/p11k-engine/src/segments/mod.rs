@@ -157,9 +157,9 @@ impl From<&str> for AsyncKey {
 
 /// Cancellation flag passed to an asynchronous computation. The engine sets it when the key is
 /// superseded or the engine shuts down; computations check it between blocking steps. Rust threads
-/// cannot be interrupted safely, so a computation that ignores the flag delays the next request
-/// for that behavior and delays shutdown until it returns; computations must be bounded, must kill
-/// external child processes when cancelled, and network calls need their own timeouts.
+/// cannot be interrupted safely, and a thread blocked in a system call cannot observe the flag at
+/// all; computations must be bounded, must kill external child processes when cancelled, and
+/// network calls need their own timeouts.
 #[derive(Clone, Debug, Default)]
 pub struct CancelToken {
     flag: Arc<AtomicBool>,
@@ -249,6 +249,13 @@ pub enum Refresh {
 /// The key must include every input that can change between prompts (cwd, declared environment
 /// values, file mtimes and similar). Terminal width and height are presentation inputs and must
 /// not affect the key, `refresh` or `compute`; formatting and truncation belong to rendering.
+///
+/// The engine puts no hard timeout on `compute` and cannot interrupt a worker stuck in a blocking
+/// or uninterruptible system call, such as SSHFS metadata or a stalled network mount. A worker
+/// blocked that way keeps its behavior pending and the newest queued job waiting; the cancel token
+/// is observed only after the call returns. The behavior owns this boundary: bound the work, run
+/// external commands in killable child processes with timeouts, use network clients with their
+/// own timeouts, and avoid calls that can block indefinitely on a hung mount.
 pub trait AsyncSegmentBehavior: Send + Sync {
     /// Key of the computation for this prompt. Include every input that affects the result and the
     /// behavior configuration. Key changes invalidate the cached result and cancel old work.
@@ -261,9 +268,11 @@ pub trait AsyncSegmentBehavior: Send + Sync {
     fn refresh(&self, context: &RenderContext, cached: Option<&AsyncEntry>) -> Refresh;
 
     /// Compute the result on the behavior's worker. Must be cancellable and bounded; see
-    /// [`CancelToken`]. Shutdown joins the worker, so a computation that ignores cancellation
-    /// delays engine shutdown until it returns. A panic is caught and treated as a failed
-    /// computation.
+    /// [`CancelToken`]. The engine has no hard timeout and cannot interrupt a thread stuck in a
+    /// blocking or uninterruptible system call (SSHFS metadata, a stalled network mount, D-state
+    /// waits); that call keeps this behavior pending until it returns. Shutdown joins the worker,
+    /// so a computation that ignores cancellation delays shutdown paths that join until it returns;
+    /// normal process exit does not wait. A panic is caught and treated as a failed computation.
     fn compute(
         &self,
         context: &RenderContext,

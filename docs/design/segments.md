@@ -351,6 +351,18 @@ active at once, the thread count equals the active behaviors, which is the cost 
 behavior's worker from blocking another's. A shared pool would need to preserve that isolation
 before it could replace per-behavior workers.
 
+The engine has no hard timeout for `compute` and cannot interrupt a thread stuck in a blocking or
+uninterruptible system call, such as SSHFS metadata or a stalled network mount, including D-state
+waits. A worker blocked that way keeps its behavior pending and the newest queued job waiting:
+the cancel token is observed only after the call returns, the idle timeout never starts, and a key
+change only queues the new job behind the old call. Other behaviors and the prompt stay usable
+because each behavior has its own worker, and the synchronous main-thread callbacks must not
+perform blocking filesystem or network I/O for the same reason. The segment owns this safety
+boundary: keep `compute` bounded, run external commands in killable child processes with
+timeouts, use network clients with their own timeouts, and avoid calls that can block indefinitely
+on a hung mount. On normal process exit the engine exits without joining workers; dropping the
+runtime on an error path joins them, so a stuck compute can delay that path.
+
 A cache entry records `pending`, `ready` or `failed`, the last completed output and when the last
 computation finished. During a refresh, `pending` keeps the previous completed output. The header
 render view exposes `pending` and the last completed output, so a segment can show a loading state
