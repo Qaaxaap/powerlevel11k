@@ -598,8 +598,20 @@ fn continuation_and_right_prompt_are_marked() {
         std::thread::sleep(Duration::from_millis(200));
         session.send_text("b'");
         session.send_key("Enter");
-        let raw = session
-            .wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| raw.contains("D;0"));
+        // `D;0` is written by the prompt hook before the prompt and its right prompt print.
+        // Wait for the markers that follow it so a loaded machine cannot cut the capture short
+        // between the status marker and the right-prompt bounds.
+        let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
+            let Some(last) = raw.rfind("D;0") else {
+                return false;
+            };
+            let tail = &raw[last..];
+            if shell == "zsh" {
+                tail.contains("]633;H") && tail.contains("]633;I")
+            } else {
+                tail.contains("]633;B") || tail.contains("]633;A")
+            }
+        });
         let found = markers(&raw, "633");
         assert!(
             found.iter().any(|m| m == "E;echo 'a\\x0ab';"),
