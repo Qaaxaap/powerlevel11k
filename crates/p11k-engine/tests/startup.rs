@@ -15,8 +15,11 @@ fn an_invalid_explicit_config_is_reported_through_fluent() {
     let output = Command::new(env!("CARGO_BIN_EXE_p11k"))
         .arg("--config")
         .arg(&missing)
-        // A nested p11k session would take the recursion fallback before reading the config.
-        .env_remove("P11K_ENGINE")
+        // Run with a controlled environment; a nested p11k session or terminal integration
+        // variable from the developer's shell must not change the startup path.
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").expect("PATH is set"))
+        .env("HOME", std::env::temp_dir())
         .env("P11K_LANG", "en")
         .output()
         .expect("run p11k");

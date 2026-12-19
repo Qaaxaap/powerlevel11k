@@ -8,17 +8,15 @@
 //! every such entry counts. `p11k-d` parsed the flag but never read it, so both settings returned
 //! the fast count.
 
+mod common;
+
 use p11k_gitstatus::options::Options;
 use p11k_gitstatus::protocol::field;
 use p11k_gitstatus::repo::RepoCache;
 use std::os::unix::ffi::OsStrExt;
 
 fn run_git(dir: &std::path::Path, args: &[&str]) {
-    let out = std::process::Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
+    let out = common::git(dir, args);
     assert!(
         out.status.success(),
         "git {args:?}: {}",
@@ -166,11 +164,7 @@ fn recurse_mode_skips_ignored_files_below_the_directory() {
 /// Number of untracked entries git itself reports (`git status --porcelain -uall`), used as the
 /// reference for the nested-repository case.
 fn git_untracked_count(dir: &std::path::Path) -> usize {
-    let out = std::process::Command::new("git")
-        .args(["status", "--porcelain", "-uall"])
-        .current_dir(dir)
-        .output()
-        .unwrap();
+    let out = common::git(dir, &["status", "--porcelain", "-uall"]);
     assert!(
         out.status.success(),
         "git status: {}",

@@ -71,12 +71,16 @@ fn zsh_ignores_an_ack_from_another_generation() {
             "p11k-generation-test",
         ])
         .arg(&template)
+        // The template test starts with only the variables it sets; an outer p11k or terminal
+        // session must not affect the generation handshake.
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").expect("PATH is set"))
         .env("HOME", &home)
         .env("P11K_ZDOTDIR", &home)
         .env("P11K_USER_RC", "/dev/null")
         .env("P11K_ACK", &ack)
         .env("P11K_ANNOUNCE", &announce)
-        .env_remove("P11K_ENGINE")
+        .env("TERM", "screen")
         .output()
         .expect("run zsh");
     writer.join().expect("ack writer");

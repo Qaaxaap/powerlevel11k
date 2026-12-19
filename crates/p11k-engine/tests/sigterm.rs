@@ -134,12 +134,16 @@ quit
             "--args",
             env!("CARGO_BIN_EXE_p11k"),
         ])
+        // A controlled environment: no P11K_* or VS Code variables from the developer's shell,
+        // and no gdb init files from their HOME.
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").expect("PATH is set"))
         .env("HOME", &home)
         .env("XDG_STATE_HOME", &state)
         .env("P11K_USER_RC", root.join("empty.rc"))
         .env("P11K_LOG", "info")
+        .env("P11K_LANG", "en")
         .env("TERM", "screen")
-        .env_remove("P11K_ENGINE")
         .output()
         .expect("run gdb");
 

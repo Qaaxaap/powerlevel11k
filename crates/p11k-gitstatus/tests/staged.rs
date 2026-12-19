@@ -6,17 +6,15 @@
 //! it would return a stale 0 (the original gitstatusd detects the new_index in
 //! `git_index_read_ex` and clears `head_` as soon as the index changes).
 
+mod common;
+
 use p11k_gitstatus::options::Options;
 use p11k_gitstatus::protocol::field;
 use p11k_gitstatus::repo::RepoCache;
 use std::os::unix::ffi::OsStrExt;
 
 fn run_git(dir: &std::path::Path, args: &[&str]) {
-    let out = std::process::Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
+    let out = common::git(dir, args);
     assert!(
         out.status.success(),
         "git {args:?}: {}",
@@ -78,11 +76,7 @@ fn staged_refreshes_after_git_add_with_same_head() {
 }
 
 fn run_git_out(dir: &std::path::Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
+    let out = common::git(dir, args);
     assert!(out.status.success());
     String::from_utf8_lossy(&out.stdout).into_owned()
 }

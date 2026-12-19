@@ -539,6 +539,11 @@ fn fish_escape_encodes_control_bytes() {
     );
     let output = std::process::Command::new("fish")
         .args(["--no-config", "-c", &script])
+        // Do not let the developer's fish configuration or environment decide how the escape
+        // helper behaves.
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").expect("PATH is set"))
+        .env("HOME", std::env::temp_dir())
         .output()
         .expect("fish runs");
     assert!(output.status.success(), "fish failed: {:?}", output.stderr);

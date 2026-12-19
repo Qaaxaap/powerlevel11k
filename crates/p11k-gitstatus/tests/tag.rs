@@ -4,17 +4,15 @@
 //! points straight at the commit; an annotated tag points at a tag object, which the status code
 //! has to peel before comparing with HEAD.
 
+mod common;
+
 use p11k_gitstatus::options::Options;
 use p11k_gitstatus::protocol::field;
 use p11k_gitstatus::repo::RepoCache;
 use std::os::unix::ffi::OsStrExt;
 
 fn run_git(dir: &std::path::Path, args: &[&str]) {
-    let out = std::process::Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
+    let out = common::git(dir, args);
     assert!(
         out.status.success(),
         "git {args:?}: {}",

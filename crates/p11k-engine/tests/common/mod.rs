@@ -34,10 +34,22 @@ pub(crate) fn assert_on_path(program: &str) {
     );
 }
 
-pub(crate) fn tmux(socket: &str, args: &[&str]) -> Output {
-    Command::new("tmux")
+pub(crate) fn tmux_command(socket: &str) -> Command {
+    // Start from an empty environment so a tmux server created by the first command does not
+    // inherit P11K_*, VSCODE_*, ZDOTDIR, locale or shell settings from the developer's session.
+    // Sessions add only what spawn_with_size or the test explicitly passes.
+    let mut command = Command::new("tmux");
+    command
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").expect("PATH is set"))
+        .env("HOME", std::env::temp_dir())
         .arg("-L")
-        .arg(socket)
+        .arg(socket);
+    command
+}
+
+pub(crate) fn tmux(socket: &str, args: &[&str]) -> Output {
+    tmux_command(socket)
         .args(args)
         .output()
         .unwrap_or_else(|error| panic!("tmux cannot run (the devShell provides it): {error}"))
@@ -270,15 +282,15 @@ impl Session {
             std::fs::write(path, content).unwrap();
         }
         let login_arg = if login { " --login" } else { "" };
-        let term_env = term
-            .filter(|term| !term.is_empty())
-            .map(|term| format!("TERM='{term}' "))
-            .unwrap_or_default();
+        let term = term.filter(|term| !term.is_empty()).unwrap_or("screen");
+        // The tmux server was started with an empty environment; these assignments are the
+        // complete environment of the engine and its shells besides PATH.
         let command = format!(
-            "cd '{}' && unset ZDOTDIR XDG_CONFIG_HOME P11K_ENGINE && HOME='{}' XDG_STATE_HOME='{}' P11K_LOG=info P11K_LANG=en {term_env}{env} exec '{}'{}{}",
+            "cd '{}' && HOME='{}' XDG_STATE_HOME='{}' P11K_LOG=info P11K_LANG=en TERM='{}' {env} exec '{}'{}{}",
             cwd.display(),
             home.display(),
             state_home.display(),
+            term,
             env!("CARGO_BIN_EXE_p11k"),
             shell_arg,
             login_arg
@@ -355,9 +367,7 @@ impl Session {
             args.push("-y".into());
             args.push(rows.to_string());
         }
-        let out = Command::new("tmux")
-            .arg("-L")
-            .arg(&self.socket)
+        let out = tmux_command(&self.socket)
             .args(&args)
             .output()
             .expect("tmux cannot run");
