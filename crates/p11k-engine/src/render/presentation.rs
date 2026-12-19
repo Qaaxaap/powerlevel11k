@@ -303,8 +303,8 @@ mod tests {
         theme.compile().expect("theme compiles")
     }
 
-    fn render_context(cwd: &Path) -> RenderContext<'_> {
-        RenderContext { cwd }
+    fn render_context(cwd: &Path) -> RenderContext {
+        RenderContext::new(cwd, crate::shell::Shell::Zsh, 100, 24)
     }
 
     fn output(theme: &CompiledTheme, states: &[&'static str]) -> SegmentOutput {
@@ -312,6 +312,7 @@ mod tests {
         let mut output = item
             .behavior
             .render(&render_context(Path::new("/tmp")))
+            .expect("segment renders")
             .unwrap_or_default();
         output.states = states.iter().map(|state| Cow::Borrowed(*state)).collect();
         output

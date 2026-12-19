@@ -36,7 +36,7 @@ impl Block {
 pub(crate) fn render_item(
     theme: &CompiledTheme,
     item: &CompiledItem,
-    context: &RenderContext<'_>,
+    context: &RenderContext,
     mode: IconMode,
     right_column: bool,
 ) -> Result<Block> {
@@ -44,7 +44,13 @@ pub(crate) fn render_item(
         .segments
         .get(&item.segment)
         .ok_or_else(|| anyhow!("compiled theme has no segment {:?}", item.segment))?;
-    let output = item.behavior.render(context).unwrap_or_default();
+    let output = match item.behavior.render(context) {
+        Ok(output) => output.unwrap_or_default(),
+        Err(error) => {
+            log::warn!("segment {} failed: {error:#}", item.segment);
+            crate::segments::SegmentOutput::default()
+        }
+    };
     let resolved = presentation::resolve(item, segment, &output, &theme.defaults);
     let base = resolved.style.clone();
 
@@ -255,7 +261,6 @@ mod tests {
     use super::*;
     use crate::config::Color;
     use crate::config::raw::ThemeFile;
-    use std::path::Path;
 
     fn compile(source: &str) -> CompiledTheme {
         toml::from_str::<ThemeFile>(source)
@@ -268,9 +273,7 @@ mod tests {
         render_item(
             theme,
             &theme.layout.left[0][0],
-            &RenderContext {
-                cwd: Path::new("/tmp"),
-            },
+            &RenderContext::new("/tmp", crate::shell::Shell::Zsh, 100, 24),
             mode,
             right,
         )

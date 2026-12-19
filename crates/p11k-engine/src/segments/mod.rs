@@ -2,18 +2,36 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use anyhow::Result;
 use schemars::Schema;
 
+use crate::shell::Shell;
+
 pub mod dir;
 pub mod text;
 
-/// Everything a segment may read for one prompt.
-pub struct RenderContext<'a> {
-    pub cwd: &'a Path,
+/// Everything a segment may read for one prompt. An owned snapshot so the same context can be
+/// moved to a background worker for an asynchronous segment.
+#[derive(Clone, Debug)]
+pub struct RenderContext {
+    pub cwd: PathBuf,
+    pub shell: Shell,
+    pub columns: u16,
+    pub rows: u16,
+}
+
+impl RenderContext {
+    pub fn new(cwd: impl Into<PathBuf>, shell: Shell, columns: u16, rows: u16) -> Self {
+        Self {
+            cwd: cwd.into(),
+            shell,
+            columns,
+            rows,
+        }
+    }
 }
 
 /// One run of text with an optional role declared by the segment.
@@ -66,7 +84,7 @@ pub trait Segment: Sync {
 
 /// The compiled, per-prompt part of a segment.
 pub trait SegmentBehavior: Send + Sync {
-    fn render(&self, context: &RenderContext) -> Option<SegmentOutput>;
+    fn render(&self, context: &RenderContext) -> Result<Option<SegmentOutput>>;
 }
 
 pub struct Registration {
@@ -95,7 +113,6 @@ pub fn registry() -> &'static BTreeMap<&'static str, &'static dyn Segment> {
 mod tests {
     use super::*;
     use std::borrow::Cow;
-    use std::path::Path;
 
     #[test]
     fn registered_names_are_unique() {
@@ -140,9 +157,8 @@ mod tests {
             .expect("default behavior");
         assert!(
             behavior
-                .render(&RenderContext {
-                    cwd: Path::new("/"),
-                })
+                .render(&RenderContext::new("/", crate::shell::Shell::Bash, 80, 24))
+                .expect("text renders")
                 .is_none()
         );
     }

@@ -67,8 +67,8 @@ struct TestBehavior {
 }
 
 impl SegmentBehavior for TestBehavior {
-    fn render(&self, _: &RenderContext) -> Option<SegmentOutput> {
-        Some(SegmentOutput {
+    fn render(&self, _: &RenderContext) -> anyhow::Result<Option<SegmentOutput>> {
+        Ok(Some(SegmentOutput {
             spans: vec![SegmentSpan {
                 text: format!("{}{}", self.content, self.suffix),
                 role: None,
@@ -76,7 +76,7 @@ impl SegmentBehavior for TestBehavior {
             states: Vec::new(),
             variables: std::collections::BTreeMap::new(),
             icon: None,
-        })
+        }))
     }
 }
 
@@ -87,8 +87,6 @@ fn a_third_registered_segment_is_visible() {
 
 #[test]
 fn behavior_overlays_the_segment_definition() {
-    use std::path::Path;
-
     use p11k_engine::config::raw::ThemeFile;
     use p11k_engine::segments::RenderContext;
 
@@ -112,26 +110,39 @@ fn behavior_overlays_the_segment_definition() {
     .expect("theme parses");
 
     let compiled = theme.compile().expect("theme compiles");
-    let context = RenderContext {
-        cwd: Path::new("/"),
-    };
+    let context = RenderContext::new("/", p11k_engine::shell::Shell::Bash, 80, 24);
     let plain = &compiled.layout.left[0][0];
     let overridden = &compiled.layout.left[0][1];
     let empty = &compiled.layout.left[0][2];
     assert_eq!(
-        plain.behavior.render(&context).expect("render").spans[0]
+        plain
+            .behavior
+            .render(&context)
+            .expect("render")
+            .expect("output")
+            .spans[0]
             .text
             .clone(),
         "definition!"
     );
     assert_eq!(
-        overridden.behavior.render(&context).expect("render").spans[0]
+        overridden
+            .behavior
+            .render(&context)
+            .expect("render")
+            .expect("output")
+            .spans[0]
             .text
             .clone(),
         "instance!"
     );
     assert_eq!(
-        empty.behavior.render(&context).expect("render").spans[0]
+        empty
+            .behavior
+            .render(&context)
+            .expect("render")
+            .expect("output")
+            .spans[0]
             .text
             .clone(),
         "definition!"

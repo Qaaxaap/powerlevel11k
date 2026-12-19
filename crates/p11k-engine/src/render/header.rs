@@ -109,29 +109,26 @@ pub(crate) fn marker_only_prompt(columns: u16, rows: u16) -> RenderedPrompt {
 
 pub(crate) fn render_prompt(
     theme: &CompiledTheme,
-    context: &RenderContext<'_>,
-    shell: Shell,
-    columns: u16,
-    terminal_rows: u16,
+    context: &RenderContext,
 ) -> Result<RenderedPrompt> {
-    let plan = HeaderPlan::new(theme, terminal_rows);
+    let plan = HeaderPlan::new(theme, context.rows);
     let mode = icon_mode(theme);
-    let header = render_header(theme, &plan, context, mode, columns)?;
-    let input = render_input(theme, context, mode, shell)?;
+    let header = render_header(theme, &plan, context, mode, context.columns)?;
+    let input = render_input(theme, context, mode, context.shell)?;
     Ok(RenderedPrompt {
         header_rows: plan.rows(),
         right_indent: plan.right_indent,
         header,
         input,
-        columns,
-        rows: terminal_rows,
+        columns: context.columns,
+        rows: context.rows,
     })
 }
 
 fn render_header(
     theme: &CompiledTheme,
     plan: &HeaderPlan,
-    context: &RenderContext<'_>,
+    context: &RenderContext,
     mode: IconMode,
     columns: u16,
 ) -> Result<Vec<StyledRow>> {
@@ -171,7 +168,7 @@ fn render_header(
 
 fn render_input(
     theme: &CompiledTheme,
-    context: &RenderContext<'_>,
+    context: &RenderContext,
     mode: IconMode,
     shell: Shell,
 ) -> Result<Option<RenderedInput>> {
@@ -216,7 +213,7 @@ fn render_input(
 fn render_items(
     theme: &CompiledTheme,
     items: &[crate::config::compile::CompiledItem],
-    context: &RenderContext<'_>,
+    context: &RenderContext,
     mode: IconMode,
     right_column: bool,
 ) -> Result<Vec<Block>> {
@@ -409,7 +406,6 @@ mod tests {
     use super::*;
     use crate::config::raw::ThemeFile;
     use crate::protocol::PromptAck;
-    use std::path::Path;
 
     const THEME: &str = r#"
         version = 1
@@ -454,16 +450,8 @@ mod tests {
     }
 
     fn render(shell: Shell, rows: u16) -> RenderedPrompt {
-        render_prompt(
-            &theme(),
-            &RenderContext {
-                cwd: Path::new("/tmp"),
-            },
-            shell,
-            12,
-            rows,
-        )
-        .expect("prompt renders")
+        render_prompt(&theme(), &RenderContext::new("/tmp", shell, 12, rows))
+            .expect("prompt renders")
     }
 
     fn row_text(row: &StyledRow) -> String {
@@ -530,18 +518,10 @@ mod tests {
         .compile()
         .expect("theme compiles");
         let input = |shell| {
-            render_prompt(
-                &theme,
-                &RenderContext {
-                    cwd: Path::new("/tmp"),
-                },
-                shell,
-                12,
-                24,
-            )
-            .expect("prompt renders")
-            .input
-            .expect("input row")
+            render_prompt(&theme, &RenderContext::new("/tmp", shell, 12, 24))
+                .expect("prompt renders")
+                .input
+                .expect("input row")
         };
 
         let zsh = input(Shell::Zsh);
@@ -590,16 +570,8 @@ mod tests {
         .expect("theme parses")
         .compile()
         .expect("theme compiles");
-        let prompt = render_prompt(
-            &no_input,
-            &RenderContext {
-                cwd: Path::new("/tmp"),
-            },
-            Shell::Zsh,
-            12,
-            24,
-        )
-        .expect("prompt renders");
+        let prompt = render_prompt(&no_input, &RenderContext::new("/tmp", Shell::Zsh, 12, 24))
+            .expect("prompt renders");
         assert!(prompt.input.is_none());
         assert_eq!(
             prompt.ack(10, false, "❯ "),

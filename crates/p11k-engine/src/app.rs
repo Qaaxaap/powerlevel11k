@@ -535,7 +535,8 @@ fn render_current(
     let (Some(config), Some(shell)) = (config.as_ref(), shell) else {
         return None;
     };
-    match render::render_prompt(config, &RenderContext { cwd }, shell, columns, rows) {
+    let context = RenderContext::new(cwd, shell, columns, rows);
+    match render::render_prompt(config, &context) {
         Ok(rendered) => Some(rendered),
         Err(error) => {
             log::warn!("prompt render failed: {error:#}");
@@ -705,13 +706,10 @@ mod tests {
             .expect("theme parses")
             .compile()
             .expect("theme compiles");
-        let context = RenderContext {
-            cwd: Path::new("/tmp"),
-        };
-        let old = render::render_prompt(&theme, &context, shell::Shell::Zsh, 100, 24)
-            .expect("old prompt renders");
-        let new = render::render_prompt(&theme, &context, shell::Shell::Zsh, 60, 24)
-            .expect("new prompt renders");
+        let old_context = RenderContext::new("/tmp", shell::Shell::Zsh, 100, 24);
+        let new_context = RenderContext::new("/tmp", shell::Shell::Zsh, 60, 24);
+        let old = render::render_prompt(&theme, &old_context).expect("old prompt renders");
+        let new = render::render_prompt(&theme, &new_context).expect("new prompt renders");
         let extra = old.reflow_extra_rows(60);
         assert!(
             extra > 0,

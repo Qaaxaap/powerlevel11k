@@ -62,8 +62,8 @@ impl Segment for Text {
 struct TextBehavior;
 
 impl SegmentBehavior for TextBehavior {
-    fn render(&self, _: &RenderContext) -> Option<SegmentOutput> {
-        None
+    fn render(&self, _: &RenderContext) -> Result<Option<SegmentOutput>> {
+        Ok(None)
     }
 }
 

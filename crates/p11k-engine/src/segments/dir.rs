@@ -94,8 +94,8 @@ impl DirBehavior {
 }
 
 impl SegmentBehavior for DirBehavior {
-    fn render(&self, context: &RenderContext) -> Option<SegmentOutput> {
-        Some(SegmentOutput {
+    fn render(&self, context: &RenderContext) -> Result<Option<SegmentOutput>> {
+        Ok(Some(SegmentOutput {
             spans: vec![SegmentSpan {
                 text: context.cwd.display().to_string(),
                 role: None,
@@ -104,7 +104,7 @@ impl SegmentBehavior for DirBehavior {
             states: Vec::new(),
             variables: BTreeMap::from([("cwd", context.cwd.display().to_string())]),
             icon: Some("folder"),
-        })
+        }))
     }
 }
 
@@ -235,10 +235,14 @@ mod tests {
         let output = Dir
             .parse_behavior(None)
             .expect("default behavior")
-            .render(&RenderContext {
-                cwd: std::path::Path::new("/tmp/project"),
-            })
-            .expect("dir renders");
+            .render(&RenderContext::new(
+                "/tmp/project",
+                crate::shell::Shell::Zsh,
+                100,
+                24,
+            ))
+            .expect("dir renders")
+            .expect("dir output");
         assert_eq!(output.spans.len(), 1);
         assert_eq!(output.spans[0].text, "/tmp/project");
         assert_eq!(output.spans[0].role, None);
