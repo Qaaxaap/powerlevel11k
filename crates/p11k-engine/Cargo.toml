@@ -25,7 +25,7 @@ depends = "libc6 (>= 2.17)"
 extended-description = "p11k owns the terminal as a pty host and draws the prompt header while the shell keeps drawing the input line and announces when a prompt is ready."
 assets = [
   ["target/release/p11k", "usr/bin/", "755"],
-  ["../../README.md", "usr/share/doc/p11k/README.md", "644"],
+  ["../../README.zh.md", "usr/share/doc/p11k/README.zh.md", "644"],
   ["../../COPYING", "usr/share/doc/p11k/COPYING", "644"],
   ["../../COPYING.LESSER", "usr/share/doc/p11k/COPYING.LESSER", "644"],
 ]

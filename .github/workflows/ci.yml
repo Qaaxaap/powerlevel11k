@@ -102,7 +102,7 @@ jobs:
         run: nix develop --command just deny
 
   test:
-    name: test (${{ matrix.arch }})
+    name: test (${{ matrix.arch }}-${{ matrix.os }})
     needs: changes
     strategy:
       fail-fast: false
@@ -110,10 +110,20 @@ jobs:
         include:
           - runner: ubuntu-24.04
             arch: x86_64
+            os: linux
           - runner: ubuntu-24.04-arm
             arch: aarch64
+            os: linux
+          # macos-15-intel is GitHub's Intel macOS runner; macos-15 is Apple Silicon. Both run
+          # natively so the shell integration tests exercise the real binaries and PTYs.
+          - runner: macos-15-intel
+            arch: x86_64
+            os: darwin
+          - runner: macos-15
+            arch: aarch64
+            os: darwin
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: needs.changes.outputs.code == 'true'
@@ -131,6 +141,7 @@ jobs:
           primary-key: nix-${{ matrix.arch }}-${{ hashFiles('**/*.nix', '**/flake.lock', 'rust-toolchain.toml') }}
           restore-prefixes-first-match: nix-${{ matrix.arch }}-
           gc-max-store-size-linux: 3G
+          gc-max-store-size-macos: 3G
       - name: Cache cargo
         if: needs.changes.outputs.code == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -145,11 +156,11 @@ jobs:
       - name: Test
         if: needs.changes.outputs.code == 'true'
         run: nix develop --command just test
-      # The diff against the original daemon is the compatibility promise; it needs the real
-      # binary, which the devShell provides through GITSTATUSD_PATH.
-      - name: Differential tests
-        if: needs.changes.outputs.code == 'true'
-        run: nix develop --command just differential
+      # Build the Nix package on macOS as well: the Linux `nix` job covers the Linux package,
+      # while the macOS package uses the pinned Darwin nixpkgs input and the native toolchain.
+      - name: Package
+        if: needs.changes.outputs.code == 'true' && matrix.os == 'darwin'
+        run: nix develop --command just nix-verify
 
   # The devShell pins the toolchain, but a flake mistake could hide that. This job uses the
   # rustup toolchain the manifest names, so it fails on the real compiler and not on a nix

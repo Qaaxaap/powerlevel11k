@@ -11,7 +11,7 @@ The Fixed form column gives the form to use, and the forms to avoid. The Chinese
 | powerlevel11k | powerlevel11k | Full project name | Write the full name at first mention, then p11k |
 | p11k | p11k | Project and command name | Do not translate |
 | powerlevel10k / p10k | powerlevel10k / p10k | Predecessor project | Do not translate |
-| gitstatus | gitstatus | p10k's git status daemon. This project ships a compatible implementation | Do not translate |
+| gitstatus | gitstatus | p10k's git status daemon. p11k's `vcs` data source is an in-process scanner; the gitstatusd-compatible daemon was removed in the rewrite | Do not translate |
 
 ## Architecture and protocol
 

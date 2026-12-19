@@ -40,10 +40,6 @@ commit-msg range="HEAD~1..HEAD":
 test:
     cargo xtask test
 
-# Run the differential tests against the original gitstatusd. The devShell sets GITSTATUSD_PATH.
-differential:
-    cargo test -p p11k-d --test compat -- --ignored
-
 # Check the workspace with the MSRV Cargo.toml declares.
 #
 # This recipe needs rustup and therefore runs outside the devShell, whose toolchain is a plain
@@ -66,7 +62,7 @@ schema-check:
 # The fast local gate.
 check: lint test
 
-# Everything a pull request must pass. `differential` returns when `p11k-d` is rebuilt.
+# Everything a pull request must pass.
 verify: check deny
 
 # Build the binaries.
@@ -74,7 +70,7 @@ build:
     cargo build --release --locked
 
 # Build one target's release artifacts into target/dist/<triple>. The target is a triple such as
-# x86_64-unknown-linux-gnu; see `target.rs` for the accepted set.
+# x86_64-unknown-linux-gnu or aarch64-apple-darwin; see `target.rs` for the accepted set.
 dist target:
     cargo xtask dist --target {{target}}
 
@@ -86,14 +82,12 @@ assemble:
 release-check tag:
     cargo xtask release-check {{tag}}
 
-# Build through nix and check that the package holds both binaries.
+# Build through nix and check that the package holds the binary.
 nix-verify:
     #!/usr/bin/env bash
     set -euo pipefail
     out=$(nix build --no-link --print-out-paths)
-    for bin in p11k p11k-d; do
-        test -x "$out/bin/$bin"
-    done
+    test -x "$out/bin/p11k"
     "$out/bin/p11k" --version
 
 # Build through nix, the way a release does.
@@ -110,7 +104,7 @@ bench:
     cargo bench -p p11k-gitstatus --bench build_fields_criterion
 
 # Run the instruction-count benchmark. Callgrind counts do not move with the machine, so this is
-# what judges a change. The devShell provides valgrind and the iai-callgrind runner.
+# what judges a change. The devShell provides valgrind and the iai-callgrind runner. Linux only.
 bench-iai:
     cargo bench -p p11k-gitstatus --bench build_fields_iai
 
@@ -128,7 +122,7 @@ demo:
 # Capture the reference prompt in a real terminal and compare the pixels with the committed
 # reference frame. The build uses the default devShell so cargo caches apply; the capture and the
 # comparison run in the visual devShell with --ignore-environment, so nothing comes from the
-# caller. See tools/visual/README.md.
+# caller. Linux only. See tools/visual/README.md.
 render-check *args:
     cargo build -p p11k-engine --bin p11k
     nix develop .#visual --ignore-environment --command bash tools/visual/check.sh {{args}}

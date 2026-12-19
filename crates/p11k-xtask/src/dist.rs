@@ -23,10 +23,10 @@ use crate::target::Target;
 use crate::workspace;
 
 /// A crate a release ships: its Cargo name, the binary it builds and the package name.
-const PACKAGES: &[(&str, &str, &str)] = &[
-    ("p11k-engine", "p11k", "p11k"),
-    ("p11k-d", "p11k-d", "p11k-d"),
-];
+const PACKAGES: &[(&str, &str, &str)] = &[("p11k-engine", "p11k", "p11k")];
+
+/// Files shipped next to the binary in the tarball and staged package directory.
+const DOCUMENTS: &[&str] = &["README.zh.md", "COPYING", "COPYING.LESSER"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Format {
@@ -42,8 +42,9 @@ pub struct DistArgs {
     #[arg(long, value_name = "TRIPLE")]
     target: String,
 
-    /// What to produce; repeat the flag to produce more than one
-    #[arg(long, value_enum, default_values = ["tarball", "deb"])]
+    /// What to produce; repeat the flag to produce more than one. Defaults to the formats
+    /// the target supports: tarball and deb on Linux, tarball on macOS.
+    #[arg(long, value_enum)]
     format: Vec<Format>,
 }
 
@@ -66,16 +67,30 @@ pub fn run(args: DistArgs) -> Result<()> {
     }
     fs::create_dir_all(&out).with_context(|| format!("cannot create {}", out.display()))?;
     let sh = Shell::new()?;
+    let formats = if args.format.is_empty() {
+        if target.is_darwin() {
+            vec![Format::Tarball]
+        } else {
+            vec![Format::Tarball, Format::Deb]
+        }
+    } else {
+        args.format
+    };
+    if formats.contains(&Format::Deb) && !target.supports_deb() {
+        bail!(
+            "Debian packages are only built for Linux targets; use --format tarball for {target}"
+        );
+    }
 
     build(&sh, &root, target)?;
     let staged = stage(&root, target, &out)?;
 
-    if args.format.contains(&Format::Tarball) {
+    if formats.contains(&Format::Tarball) {
         for (_, binary, _) in PACKAGES {
             tarball(&out, target, &version, binary, &staged.join(binary))?;
         }
     }
-    if args.format.contains(&Format::Deb) {
+    if formats.contains(&Format::Deb) {
         for (crate_name, _, package) in PACKAGES {
             deb(&sh, &root, target, &version, crate_name, package, &out)?;
         }
@@ -87,16 +102,29 @@ pub fn run(args: DistArgs) -> Result<()> {
     Ok(())
 }
 
-/// Build both binaries with the glibc floor the target names.
+/// Build the binaries for the target. Linux uses zigbuild for the glibc floor; macOS builds on
+/// the matching host with the ordinary Cargo build.
 fn build(sh: &Shell, root: &Path, target: Target) -> Result<()> {
-    let zig_target = target.zig_target();
-    let mut command = sh
-        .cmd("cargo")
-        .arg("zigbuild")
-        .arg("--release")
-        .arg("--locked")
-        .arg("--target")
-        .arg(&zig_target);
+    let mut command = if target.is_darwin() {
+        let mut command = sh.cmd("cargo");
+        command = command
+            .arg("build")
+            .arg("--release")
+            .arg("--locked")
+            .arg("--target")
+            .arg(target.triple());
+        command
+    } else {
+        let zig_target = target.zig_target();
+        let mut command = sh.cmd("cargo");
+        command = command
+            .arg("zigbuild")
+            .arg("--release")
+            .arg("--locked")
+            .arg("--target")
+            .arg(&zig_target);
+        command
+    };
     for (crate_name, _, _) in PACKAGES {
         command = command.arg("-p").arg(crate_name);
     }
@@ -137,7 +165,7 @@ fn stage(root: &Path, target: Target, out: &Path) -> Result<PathBuf> {
         fs::copy(&source, bin_dir.join(binary))
             .with_context(|| format!("cannot copy {}", source.display()))?;
 
-        for document in ["README.md", "README.zh.md", "COPYING", "COPYING.LESSER"] {
+        for document in DOCUMENTS {
             let from = root.join(document);
             fs::copy(&from, dir.join(document))
                 .with_context(|| format!("cannot copy {}", from.display()))?;
@@ -161,7 +189,7 @@ fn tarball(out: &Path, target: Target, version: &str, binary: &str, dir: &Path) 
         dir.join("bin").join(binary),
         0o755,
     )];
-    for document in ["README.md", "README.zh.md", "COPYING", "COPYING.LESSER"] {
+    for document in DOCUMENTS {
         entries.push((format!("{prefix}/{document}"), dir.join(document), 0o644));
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
@@ -260,7 +288,7 @@ fn dependencies(root: &Path, target: Target, out: &Path) -> Result<()> {
     writeln!(
         document,
         "Generated from the dynamic library table of the release binaries for `{target}`. \
-         A static musl build carries none."
+         A static musl build carries none; macOS binaries list their system libraries."
     )?;
     for (_, binary, _) in PACKAGES {
         let binary_path = binary_path(root, target, binary);
@@ -394,14 +422,9 @@ fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
     Some((major, minor, patch))
 }
 
-/// Run each staged binary so a broken artifact fails here, not at a user.
-///
-/// `p11k` prints the crate version. `p11k-d` prints the gitstatusd protocol version it
-/// implements (`v1.5.5`), because a client parses that string, so only its exit status is
-/// checked.
+/// Run the staged binary so a broken artifact fails here, not at a user.
 fn smoke_test(staged: &Path, version: &str) -> Result<()> {
     run_version(staged, "p11k", Some(version))?;
-    run_version(staged, "p11k-d", None)?;
     Ok(())
 }
 
@@ -528,11 +551,11 @@ mod tests {
                 "p11k_1.0.0-alpha.1-1_amd64.deb",
             ),
             (
-                "p11k-d",
+                "p11k",
                 "0.0.0-test.1",
                 "arm64",
                 true,
-                "p11k-d-musl_0.0.0-test.1-1_arm64.deb",
+                "p11k-musl_0.0.0-test.1-1_arm64.deb",
             ),
             (
                 "p11k",

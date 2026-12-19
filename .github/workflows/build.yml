@@ -23,6 +23,10 @@ jobs:
             target: aarch64-unknown-linux-gnu
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: macos-15
+            target: aarch64-apple-darwin
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
@@ -39,6 +43,7 @@ jobs:
           primary-key: nix-dist-${{ matrix.target }}-${{ hashFiles('**/*.nix', '**/flake.lock', 'rust-toolchain.toml') }}
           restore-prefixes-first-match: nix-dist-${{ matrix.target }}-
           gc-max-store-size-linux: 3G
+          gc-max-store-size-macos: 3G
       # The build needs zig and cargo-zigbuild, both pinned in the flake, so it runs in the
       # devShell like every other task.
       - name: Build

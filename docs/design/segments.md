@@ -48,7 +48,8 @@ implementation and the generated documentation do not drift.
 - **Data source**: `announce` is a shell prompt/header announcement, `hook` is a
   shell hook or keymap event, `env` is a prompt-time environment snapshot
   announced by the shell, `env-static` is inherited at engine start,
-  `gitstatus` is the gitstatus daemon, `sysinfo` is the `sysinfo` crate, `jiff`
+  `gitstatus` is the in-process git status scanner for `vcs` (the gitstatusd-compatible
+  daemon was removed in the rewrite), `sysinfo` is the `sysinfo` crate, `jiff`
   is date/time formatting, `clock` is the system time and zone, `file` is a
   config or state file, `config` is the theme configuration, `cmd` is an
   external command, `HTTP` is a network request, and `TBD` means a crate or

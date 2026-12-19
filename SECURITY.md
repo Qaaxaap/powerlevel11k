@@ -15,6 +15,6 @@ attacker gains, and how to reproduce it. You can expect an answer within a week.
 
 The engine owns a pty, runs a shell under it, and writes a temp state directory with an
 announce file and an ack file that the inner shell reads and writes. Reports about that
-directory, those files, the bytes passed through, or the `p11k-d` wire protocol are the most
-valuable ones. Every `unsafe` block carries a justification comment; a report that shows one
-of them to be unsound is welcome.
+directory, those files, the bytes passed through, or the git status scanner and its `unsafe`
+syscall wrappers are the most valuable ones. Every `unsafe` block carries a justification
+comment; a report that shows one of them to be unsound is welcome.

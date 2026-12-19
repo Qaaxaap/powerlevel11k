@@ -13,11 +13,11 @@ Everything the build and the tests need is pinned in `flake.nix`. The demo recor
 ```bash
 nix develop
 just check         # lint + test: the fast gate
-just verify        # check + deny + differential: everything a pull request must pass
-just build         # the binaries: p11k and p11k-d
+just verify        # check + deny: everything a pull request must pass
+just build         # the binary: p11k
 ```
 
-CI runs the same recipes as separate jobs, not one aggregate: `just lint` once on x86_64, `just test` and `just differential` on x86_64 and aarch64, `just deny`, `just msrv`, `just nix-verify` and `just render-check`. A workflow step that does not call `just` is a defect, apart from checking out the repository, classifying the change list and publishing a release. The recipes in detail:
+CI runs the same recipes as separate jobs, not one aggregate: `just lint` once on x86_64, `just test` on x86_64 and aarch64 Linux and on Intel and Apple Silicon macOS, `just deny`, `just msrv`, `just nix-verify` and `just render-check` on Linux, and `just nix-verify` on macOS. A workflow step that does not call `just` is a defect, apart from checking out the repository, classifying the change list and publishing a release. The recipes in detail:
 
 - `just lint`: formatting, nix formatting, clippy, typos, actionlint, zizmor and schema freshness
 - `just deny`: dependency licences, bans and advisories
@@ -27,7 +27,7 @@ CI runs the same recipes as separate jobs, not one aggregate: `just lint` once o
 - `just dist <triple>`: the release artifacts; see [Releases](#releases)
 - `just msrv`: the check with the MSRV from `Cargo.toml`. It needs rustup, so run it outside the devShell
 
-The devShell exports `LOCALE_ARCHIVE` so the proxy tests can run under `C.UTF-8`.
+The devShell exports `LOCALE_ARCHIVE` on Linux so the proxy tests can run under `C.UTF-8`. On macOS the devShell and the Nix check use the pinned `nixos-25.11` nixpkgs input because nixpkgs-unstable no longer supports Intel macOS; Linux stays on unstable.
 
 To run the engine straight from a build:
 
@@ -70,7 +70,7 @@ cargo install iai-callgrind-runner --version 0.16.2   # must match iai-callgrind
 
 - Run `just fmt` before every commit. `just check` verifies the formatting along with the lint and the tests.
 - `unsafe` is not permitted unless a comment justifies it and a test or benchmark backs it up. The git status core may need it for direct `fstatat`/`MetadataExt` access. That is a sanctioned exception, not a precedent for the rest of the crate.
-- Public API requires doc comments. The gitstatus protocol code must document the wire format next to the parsing code. Byte-level compatibility with the original daemon is a hard requirement.
+- Public API requires doc comments. The git status core keeps its `unsafe` syscall wrappers in one module and documents each safety argument there.
 
 ## Config language
 
@@ -114,7 +114,7 @@ This repository accepts AI-assisted development, on the following terms. Ignorin
 
 ## Releases
 
-A `v*` tag publishes. The `build` workflow builds four targets: x86_64 and aarch64, each with gnu and musl libc. For every target it attaches a tarball and a `.deb` for `p11k` and a tarball and a `.deb` for `p11k-d`, then `assemble` merges the four targets into one `SHA256SUMS` and one `runtime-dependencies.md`. A `nightly` prerelease follows `main`; it is skipped when `main` has not moved since the last successful run.
+A `v*` tag publishes. The `build` workflow builds six targets: x86_64 and aarch64 Linux with gnu and musl libc, and Intel and Apple Silicon macOS. Every target attaches a `p11k` tarball; Linux targets also attach a `.deb`. `assemble` merges all targets into one `SHA256SUMS` and one `runtime-dependencies.md`. A `nightly` prerelease follows `main`; it is skipped when `main` has not moved since the last successful run.
 
 Before tagging:
 
@@ -123,7 +123,7 @@ Before tagging:
 3. Run `just release-check v<version>`. It checks the tag against the manifest and the changelog.
 4. Push the tag.
 
-The build is reproducible: the glibc floor is 2.17 and lives in the build command (`crates/p11k-xtask/src/target.rs`), the tarballs fix owner, group and timestamp, `dist` fails when the Debian `Depends` field disagrees with the target, and it fails again when a binary needs a `GLIBC_` symbol newer than the floor. A musl build links statically and declares no runtime dependency. `just dist <triple>` produces the same artifacts locally, into `target/dist/<triple>/`.
+The build is reproducible: the glibc floor is 2.17 and lives in the build command (`crates/p11k-xtask/src/target.rs`), the tarballs fix owner, group and timestamp, `dist` fails when the Debian `Depends` field disagrees with the target, and it fails again when a binary needs a `GLIBC_` symbol newer than the floor. A musl build links statically and declares no runtime dependency. macOS has no glibc floor and no Debian package; it builds natively on the matching runner. `just dist <triple>` produces the same artifacts locally, into `target/dist/<triple>/`; the accepted triples include `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, the two musl targets, `x86_64-apple-darwin` and `aarch64-apple-darwin`.
 
 ## Reporting issues
 

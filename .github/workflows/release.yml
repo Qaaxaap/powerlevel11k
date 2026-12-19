@@ -54,7 +54,9 @@ jobs:
         run: |
           set -eu
           sha=$(git rev-parse "$TAG^{commit}")
-          for name in lint msrv nix render "test (x86_64)" "test (aarch64)"; do
+          for name in lint msrv nix render \
+            "test (x86_64-linux)" "test (aarch64-linux)" \
+            "test (x86_64-darwin)" "test (aarch64-darwin)"; do
             state=$(gh api "repos/$GH_REPO/commits/$sha/check-runs" \
               --jq ".check_runs[] | select(.name == \"$name\") | .conclusion" | tail -n 1)
             if [ "$state" != "success" ]; then
