@@ -227,7 +227,11 @@ function fish_prompt
         if test "$_p11k_rows" -gt 0
             printf '\n%.0s' (seq 1 $_p11k_rows)
         end
-        printf '\e]1337;p11k;p;%s\a%s%s%s' "$_p11k_gen" "$_old_left" "$_p11k_mark_a" "$_p11k_mark_b"
+        # The engine repaints the header and its A for a prompt-visible redraw; fish adds the
+        # command-start B for the input row. A continuation resize also reaches this branch while
+        # the engine is Running (its signal is ignored), so B moves the command start/decoration
+        # to the continuation line; prompt start and navigation stay at the first prompt line.
+        printf '\e]1337;p11k;p;%s\a%s%s' "$_p11k_gen" "$_old_left" "$_p11k_mark_b"
         return
     end
     set -g _p11k_markers 0

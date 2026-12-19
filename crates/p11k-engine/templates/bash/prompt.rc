@@ -16,6 +16,7 @@ _p11k_functrace_changed=0
 _p11k_hist_seen=0
 _p11k_hist_num=0
 _p11k_hist_line=''
+_p11k_cmd_marker="${P11K_ANNOUNCE}.cmd"
 _p11k_in_command=0
 _p11k_in_prompt=0
 _p11k_osc=${P11K_OSC:-133}
@@ -41,6 +42,7 @@ if [[ $_p11k_osc == 633 ]]; then
   _p11k_mark_e=$'\e]633;E;'
   _p11k_mark_p=$'\e]633;P;Cwd='
   _p11k_mark_rich=$'\e]633;P;HasRichCommandDetection=True\a'
+  _p11k_mark_notrich=$'\e]633;P;HasRichCommandDetection=False\a'
   _p11k_mark_f=$'\e]633;F\a'
   _p11k_mark_g=$'\e]633;G\a'
   _p11k_mark_iswindows=$'\e]633;P;IsWindows=False\a'
@@ -118,6 +120,11 @@ _p11k_emit_props() {
   local _value
   if (( _p11k_ble || _p11k_debug_trap )); then
     printf '%s' "$_p11k_mark_rich"
+  else
+    # VS Code keeps the rich flag sticky once it sees True. Emit False on the PS0 fallback so
+    # returning from a rich prompt (or losing the DEBUG trap at runtime) downgrades the terminal
+    # back to basic instead of claiming detection this shell can no longer provide.
+    printf '%s' "$_p11k_mark_notrich"
   fi
   _p11k_escape_633 "$PWD"
   _value=$REPLY
@@ -205,6 +212,9 @@ _p11k_read_history() {
   _p11k_hist_num=0
   _p11k_hist_line=''
   local _p11k_raw
+  # HISTTIMEFORMAT inserts a timestamp before the command text. Keep it out of E by hiding it
+  # from the history builtin only for this read; the user's setting is restored on return.
+  local HISTTIMEFORMAT=''
   _p11k_raw=$(builtin history 1 2>/dev/null) || return 0
   [[ -n $_p11k_raw ]] || return 0
   _p11k_raw=${_p11k_raw#"${_p11k_raw%%[![:space:]]*}"}
@@ -232,6 +242,13 @@ _p11k_debug() {
   case ${BASH_COMMAND:-} in
     _p11k_*) return 0 ;;
   esac
+  # A compound command such as `(echo a); echo b` runs the inherited trap in the subshell and
+  # again in the parent. One atomic directory per prompt lets exactly one process report E/C/c;
+  # the marker also tells the prompt a command ran when only a child reported it.
+  if ! mkdir "$_p11k_cmd_marker" 2>/dev/null; then
+    _p11k_in_command=1
+    return 0
+  fi
   _p11k_in_command=1
   _p11k_cmd_started=1
   # BASH_COMMAND is the parsed command, but only the first simple command of a `;`/`&&` list.
@@ -294,6 +311,10 @@ _p11k_prompt() {
 
   _p11k_update_ps0
   local _p11k_ran=${_p11k_cmd_started:-0}
+  if [[ -e $_p11k_cmd_marker ]]; then
+    _p11k_ran=1
+    rm -rf -- "$_p11k_cmd_marker"
+  fi
   if (( ! _p11k_ble )); then
     local _p11k_count
     _p11k_count=$(history | wc -l)

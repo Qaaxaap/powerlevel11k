@@ -178,7 +178,7 @@ Current:
 - gitstatus daemon restored from the previous engine
 - partial TOML config loading and the initial `dir` / `text` segment registry
 - transient prompt folding for zsh, fish, pwsh and bash with ble.sh (placeholder prompt until `prompt_char`)
-- OSC 133 and OSC 633 command lifecycle markers with exit status; resize bursts are covered by raw-marker tests while idle, running a command and in a multi-line continuation; VSCodium command decorations were checked in a headless VSCodium 1.143 window for zsh, fish, pwsh and plain bash, including the zsh real-injection nonce/environment path and a direct `p11k` terminal profile (trusted nonce, rich hover, decorations, command navigation, rerun, no environment reporting); decorations and previous-command navigation survived a burst of window resizes; VSCodium's environment consumer has no public UI check
+- OSC 133 and OSC 633 command lifecycle markers with exit status; resize bursts are covered by raw-marker tests while idle, running a command and in a multi-line continuation; plain bash covers subshell compounds, `HISTTIMEFORMAT` and a runtime `DEBUG` trap override; VSCodium command decorations were checked in a headless VSCodium 1.143 window for zsh, fish, pwsh and plain bash, including the zsh real-injection nonce/environment path and a direct `p11k` terminal profile (trusted nonce, rich hover, decorations, command navigation, rerun, no environment reporting); decorations and previous-command navigation survived a burst of window resizes; VSCodium's environment consumer has no public UI check
 - the configuration design in [docs/design/config.md](docs/design/config.md)
 
 Not current:
