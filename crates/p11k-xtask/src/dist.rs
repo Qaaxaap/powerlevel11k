@@ -106,6 +106,7 @@ pub fn run(args: DistArgs) -> Result<()> {
 /// the matching host with the ordinary Cargo build.
 fn build(sh: &Shell, root: &Path, target: Target) -> Result<()> {
     let mut command = if target.is_darwin() {
+        let stub = darwin_iconv_stub(sh, root, target)?;
         let mut command = sh.cmd("cargo");
         command = command
             .arg("build")
@@ -113,6 +114,30 @@ fn build(sh: &Shell, root: &Path, target: Target) -> Result<()> {
             .arg("--locked")
             .arg("--target")
             .arg(target.triple());
+        // A release tarball has to run on a Mac without Nix. The Nix stdenv puts its own
+        // gettext/libiconv directories and a `-lintl` in NIX_LDFLAGS*; the Rust std on macOS
+        // also passes `-liconv` even when the binary imports no iconv symbol. Remove those
+        // linker search paths and satisfy `-liconv` with an empty archive, so the result links
+        // only /usr/lib and /System/Library. `dependencies` rejects any Nix store library that
+        // still slips into the binary.
+        for (key, _) in std::env::vars_os() {
+            let key = key.to_string_lossy();
+            if key.starts_with("NIX_LDFLAGS")
+                || key.starts_with("NIX_CFLAGS_LINK")
+                || key.starts_with("NIX_CXXSTDLIB_LINK")
+                || key == "LIBRARY_PATH"
+                || key == "CARGO_ENCODED_RUSTFLAGS"
+            {
+                command = command.env_remove(key.as_ref());
+            }
+        }
+        let rustflags = match std::env::var("RUSTFLAGS") {
+            Ok(existing) if !existing.trim().is_empty() => {
+                format!("{existing} -L native={}", stub.display())
+            }
+            _ => format!("-L native={}", stub.display()),
+        };
+        command = command.env("RUSTFLAGS", rustflags);
         command
     } else {
         let zig_target = target.zig_target();
@@ -131,6 +156,27 @@ fn build(sh: &Shell, root: &Path, target: Target) -> Result<()> {
     let _dir = sh.push_dir(root);
     command.run()?;
     Ok(())
+}
+
+/// Create an empty `libiconv.a` for the macOS link. Rust std passes `-liconv` on Darwin even
+/// though the binary references no iconv symbol; the Nix SDK ships no libiconv stub, and linking
+/// the Nix libiconv would make the release tarball depend on /nix/store. The archive lives
+/// outside `target/dist/` so `assemble` does not mistake it for a target directory.
+fn darwin_iconv_stub(sh: &Shell, root: &Path, target: Target) -> Result<PathBuf> {
+    let directory = root.join("target").join("link-stubs").join(target.triple());
+    fs::create_dir_all(&directory)
+        .with_context(|| format!("cannot create {}", directory.display()))?;
+    let archive = directory.join("libiconv.a");
+    if archive.exists() {
+        fs::remove_file(&archive)
+            .with_context(|| format!("cannot remove {}", archive.display()))?;
+    }
+    sh.cmd("ar")
+        .arg("crs")
+        .arg(&archive)
+        .run()
+        .with_context(|| format!("cannot create {}", archive.display()))?;
+    Ok(directory)
 }
 
 /// Where the build puts the binary for `target`.
@@ -281,6 +327,12 @@ fn deb(
     Ok(())
 }
 
+/// Whether a Mach-O load command names a library every Mac has. `self` is the binary's own
+/// install name; everything else must be under `/usr/lib` or `/System/Library`.
+fn is_system_darwin_library(library: &str) -> bool {
+    library == "self" || library.starts_with("/usr/lib/") || library.starts_with("/System/Library/")
+}
+
 /// Write the dynamic libraries each binary links, as Markdown.
 fn dependencies(root: &Path, target: Target, out: &Path) -> Result<()> {
     let path = out.join("runtime-dependencies.md");
@@ -306,11 +358,20 @@ fn dependencies(root: &Path, target: Target, out: &Path) -> Result<()> {
             },
             _ => bail!("{} is not an ELF or Mach-O binary", binary_path.display()),
         };
+        if target.is_darwin() {
+            for library in &libraries {
+                anyhow::ensure!(
+                    is_system_darwin_library(library),
+                    "{} links {library}, which is not a system library; a release tarball must run without Nix",
+                    binary_path.display()
+                );
+            }
+        }
         writeln!(document, "\n## {binary}\n")?;
         if libraries.is_empty() {
             writeln!(document, "Statically linked.")?;
         } else {
-            for library in libraries {
+            for library in &libraries {
                 writeln!(document, "- `{library}`")?;
             }
         }
@@ -431,6 +492,7 @@ fn smoke_test(staged: &Path, version: &str) -> Result<()> {
 fn run_version(staged: &Path, binary: &str, expected: Option<&str>) -> Result<()> {
     let path = staged.join(binary).join("bin").join(binary);
     let output = std::process::Command::new(&path)
+        .env_clear()
         .arg("--version")
         .output()
         .with_context(|| format!("cannot run {}", path.display()))?;
@@ -537,6 +599,22 @@ mod tests {
             let once = file_component(input);
             assert_eq!(file_component(&once), once, "{input}");
         }
+    }
+
+    #[test]
+    fn darwin_runtime_dependencies_must_be_system_libraries() {
+        assert!(is_system_darwin_library("self"));
+        assert!(is_system_darwin_library("/usr/lib/libSystem.B.dylib"));
+        assert!(is_system_darwin_library(
+            "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation"
+        ));
+        assert!(!is_system_darwin_library(
+            "/nix/store/xl8f9xfaq3dgvhqh6jnh1q3b4ddm8bsd-libiconv-113/lib/libiconv.2.dylib"
+        ));
+        assert!(!is_system_darwin_library(
+            "/nix/store/jbadldi6ppkwjsna3acld7r8hqd2fr8b-gettext-1.0/lib/libintl.8.dylib"
+        ));
+        assert!(!is_system_darwin_library("/usr/local/lib/libfoo.dylib"));
     }
 
     #[test]

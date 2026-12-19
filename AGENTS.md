@@ -85,10 +85,11 @@ Project agent skills live in `.agents/skills/`. Each skill is a directory with a
 
 ## Releases
 
-`just dist <triple>` builds one target's artifacts into `target/dist/<triple>/`: a tarball and a
-`.deb` for each of `p11k` and `p11k-d`, plus a dependency list. `just assemble` merges every
-target's checksums and dependency list. `just release-check v<version>` validates a tag against
-`Cargo.toml` and `CHANGELOG.md` before it is pushed.
+`just dist <triple>` builds one target's artifacts into `target/dist/<triple>/`: a `p11k`
+tarball for every target, a `.deb` as well on Linux, plus a dependency list. The targets are the
+four Linux triples and the two macOS triples. `just assemble` merges every target's checksums and
+dependency list. `just release-check v<version>` validates a tag against `Cargo.toml` and
+`CHANGELOG.md` before it is pushed.
 
 The glibc floor (2.17, the oldest Rust supports) is part of the build command in
 `crates/p11k-xtask/src/target.rs`; `dist` checks the Debian `Depends` field against it and the

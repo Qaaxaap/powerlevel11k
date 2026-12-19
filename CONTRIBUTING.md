@@ -27,7 +27,11 @@ CI runs the same recipes as separate jobs, not one aggregate: `just lint` once o
 - `just dist <triple>`: the release artifacts; see [Releases](#releases)
 - `just msrv`: the check with the MSRV from `Cargo.toml`. It needs rustup, so run it outside the devShell
 
-The devShell exports `LOCALE_ARCHIVE` on Linux so the proxy tests can run under `C.UTF-8`. On macOS the devShell and the Nix check use the pinned `nixos-25.11` nixpkgs input because nixpkgs-unstable no longer supports Intel macOS; Linux stays on unstable.
+The devShell exports `LOCALE_ARCHIVE` on Linux so the proxy tests can run under `C.UTF-8`. On macOS the devShell and the Nix check use the pinned `nixpkgs-26.05-darwin` input because nixpkgs-unstable no longer supports Intel macOS; Linux stays on unstable. That branch is the last release supporting `x86_64-darwin`, so Intel macOS support will need a replacement when it goes away. Both platforms use the same pinned `ble.sh` revision (`nix/blesh.nix`): the Darwin branches ship an older release whose transient-prompt behaviour differs from the OSC tests.
+
+`p11k-gitstatus` is a placeholder for the planned VCS rewrite and is not used by the engine yet. It does not build on macOS, so the engine's dependency on it is gated to non-macOS targets, and `just test`, `just lint`, `just msrv` and the Nix check exclude the crate on macOS. Linux still builds and tests it.
+
+CI installs Nix 2.35 on macOS because Nix 2.36 has no x86_64-darwin installer. Its `nix develop` resolves `nixpkgs#bashInteractive` for the host before starting the shell; the default `nixpkgs` registry points at unstable, which has no x86_64-darwin, so on Intel macOS it would fall back to macOS bash 3.2 and fail to parse the nixpkgs stdenv setup script. The macOS CI steps therefore add `nixpkgs` to the Nix registry pointing at `nixpkgs-26.05-darwin` before running `nix develop`.
 
 To run the engine straight from a build:
 
@@ -38,7 +42,8 @@ target/debug/p11k --shell zsh --config path/to/theme.kdl
 
 ## Benchmarks
 
-Two harnesses measure `p11k-gitstatus::RepoCache::build_fields`, the call a prompt makes on every precmd:
+Two harnesses measure `p11k-gitstatus::RepoCache::build_fields`, the call a prompt makes on every precmd. They are Linux-only until the gitstatus rewrite lands, because the crate is not built on macOS:
+
 
 ```bash
 just bench       # wall-clock milliseconds, criterion
@@ -123,7 +128,7 @@ Before tagging:
 3. Run `just release-check v<version>`. It checks the tag against the manifest and the changelog.
 4. Push the tag.
 
-The build is reproducible: the glibc floor is 2.17 and lives in the build command (`crates/p11k-xtask/src/target.rs`), the tarballs fix owner, group and timestamp, `dist` fails when the Debian `Depends` field disagrees with the target, and it fails again when a binary needs a `GLIBC_` symbol newer than the floor. A musl build links statically and declares no runtime dependency. macOS has no glibc floor and no Debian package; it builds natively on the matching runner. `just dist <triple>` produces the same artifacts locally, into `target/dist/<triple>/`; the accepted triples include `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, the two musl targets, `x86_64-apple-darwin` and `aarch64-apple-darwin`.
+The build is reproducible: the glibc floor is 2.17 and lives in the build command (`crates/p11k-xtask/src/target.rs`), the tarballs fix owner, group and timestamp, `dist` fails when the Debian `Depends` field disagrees with the target, and it fails again when a binary needs a `GLIBC_` symbol newer than the floor. A musl build links statically and declares no runtime dependency. macOS has no glibc floor and no Debian package; it builds natively on the matching runner. Its tarball must run on a Mac without Nix, so the macOS link removes the Nix linker search paths and `just dist` rejects a binary that links a `/nix/store` library; `runtime-dependencies.md` lists only system libraries. `just dist <triple>` produces the same artifacts locally, into `target/dist/<triple>/`; the accepted triples include `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, the two musl targets, `x86_64-apple-darwin` and `aarch64-apple-darwin`.
 
 ## Reporting issues
 

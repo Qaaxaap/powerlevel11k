@@ -53,7 +53,9 @@ implementation and the generated documentation do not drift.
   is date/time formatting, `clock` is the system time and zone, `file` is a
   config or state file, `config` is the theme configuration, `cmd` is an
   external command, `HTTP` is a network request, and `TBD` means a crate or
-  platform API survey is still required.
+  platform API survey is still required. The `gitstatus` scanner crate is a
+  placeholder for the planned VCS rewrite and is not wired into the engine yet;
+  it is excluded from macOS builds and tests until that work lands.
 
 The header can be repainted at any time without touching the input line. Only
 the input row is limited to data available when the prompt is rendered. This is

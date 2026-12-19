@@ -12,11 +12,17 @@ pub fn run() -> Result<()> {
     let root = workspace::root();
     let sh = Shell::new()?;
     let _dir = sh.push_dir(&root);
-    cmd!(
+    let mut command = cmd!(
         sh,
-        "cargo clippy --workspace --all-targets --locked --features p11k-engine/test-segments -- -D warnings"
-    )
-    .run()
-    .context("clippy failed with test-segments enabled")?;
+        "cargo clippy --workspace --all-targets --locked --features p11k-engine/test-segments"
+    );
+    // The gitstatus crate is a placeholder for the VCS rewrite and does not build on macOS yet.
+    if cfg!(target_os = "macos") {
+        command = command.arg("--exclude").arg("p11k-gitstatus");
+    }
+    command
+        .args(["--", "-D", "warnings"])
+        .run()
+        .context("clippy failed with test-segments enabled")?;
     Ok(())
 }

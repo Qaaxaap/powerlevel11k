@@ -99,7 +99,7 @@ nix-check:
     nix flake check
 
 # Run the wall-clock benchmark. Quote its numbers with the machine they came from; the machine's
-# load shows up in them.
+# load shows up in them. Linux only: p11k-gitstatus is not built on macOS yet.
 bench:
     cargo bench -p p11k-gitstatus --bench build_fields_criterion
 

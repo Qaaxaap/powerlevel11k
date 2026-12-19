@@ -2,10 +2,11 @@
   description = "powerlevel11k (p11k) — a Rust successor to powerlevel10k";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-  # nixpkgs-unstable no longer supports x86_64-darwin. The Darwin outputs use the last release
-  # that does, so an Intel Mac can run the same devShell and check as Apple Silicon. Linux stays
-  # on unstable. Drop this input once both Darwin architectures are on the same nixpkgs.
-  inputs.nixpkgs-darwin.url = "github:NixOS/nixpkgs/nixos-25.11";
+  # nixpkgs-unstable no longer supports x86_64-darwin. The Darwin outputs use the dedicated
+  # 26.05-darwin maintenance branch, so an Intel Mac can run the same devShell and check as Apple
+  # Silicon. Linux stays on unstable. Drop this input once both Darwin architectures are on the
+  # same nixpkgs.
+  inputs.nixpkgs-darwin.url = "github:NixOS/nixpkgs/nixpkgs-26.05-darwin";
   # The devShell pins the MSRV from `rust-toolchain.toml`; the release workflow uses the same
   # version through rustup. nixpkgs alone would drift to whatever Rust it packages.
   inputs.rust-overlay = {
@@ -35,7 +36,12 @@
         system:
         import (if builtins.elem system darwinSystems then nixpkgs-darwin else nixpkgs) {
           inherit system;
-          overlays = [ (import rust-overlay) ];
+          overlays = [
+            (import rust-overlay)
+            # Both Darwin branches ship the older ble.sh release; pin the revision the OSC tests
+            # exercise on Linux so the shell-integration tests see one blesh on every platform.
+            (final: prev: { blesh = prev.callPackage ./nix/blesh.nix { }; })
+          ];
         };
       eachSystem = f: nixpkgs.lib.genAttrs systems (system: f (pkgsFor system));
       # The package and check builds use the same pinned toolchain as the devShell. nixos-25.11
@@ -193,6 +199,12 @@
                   ]
                 );
               shellHook = ''
+                # p11k reads TERMINFO_DIRS, but .NET's console (PowerShell and PSReadLine) looks
+                # terminfo up through TERMINFO and the system directories. macOS has no system
+                # terminfo for the Nix `screen` entry, so pwsh loses cursor positioning without
+                # this; the shell tests then see a broken prompt.
+                export TERMINFO=${pkgs.ncurses.out}/share/terminfo
+                export TERMINFO_DIRS=${pkgs.ncurses.out}/share/terminfo
                 export P11K_TEST_ZSH_AUTOCOMPLETE=${pkgs.zsh-autocomplete}/share/zsh-autocomplete/zsh-autocomplete.plugin.zsh
                 export P11K_TEST_ZSH_SYNTAX_HIGHLIGHTING=${pkgs.zsh-syntax-highlighting}/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
                 export P11K_TEST_BLESH=${pkgs.blesh}/share/blesh/ble.sh
@@ -259,6 +271,12 @@
         pkgs:
         let
           rustPlatform = rustPlatformFor pkgs;
+          # See the gitstatus note in CONTRIBUTING.md. cargo test --exclude needs --workspace.
+          withoutGitstatus = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [
+            "--workspace"
+            "--exclude"
+            "p11k-gitstatus"
+          ];
         in
         {
           default = rustPlatform.buildRustPackage {
@@ -269,11 +287,15 @@
             # The checks serve developers, not release artifacts: build them in the debug profile
             # so they skip the release optimization pass.
             buildType = "debug";
+            # The build phase has to exclude gitstatus as well: `cargo build` at the workspace
+            # root otherwise compiles it before the test phase runs.
+            cargoBuildFlags = withoutGitstatus;
             # Match `just test`: the test-only async segments are compiled in for the test build.
             cargoTestFlags = [
               "--features"
               "p11k-engine/test-segments"
-            ];
+            ]
+            ++ withoutGitstatus;
             nativeBuildInputs = with pkgs; [
               pkg-config
               cmake
@@ -302,7 +324,8 @@
             );
             preCheck = ''
               export LANG=${if pkgs.stdenv.hostPlatform.isDarwin then "en_US.UTF-8" else "C.UTF-8"}
-              ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux "export LOCALE_ARCHIVE=${localesOf pkgs}/lib/locale/locale-archive\n"}            # p11k reads TERMINFO_DIRS, but .NET's console (PowerShell and PSReadLine) looks
+              ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux "export LOCALE_ARCHIVE=${localesOf pkgs}/lib/locale/locale-archive\n"}
+              # p11k reads TERMINFO_DIRS, but .NET's console (PowerShell and PSReadLine) looks
               # terminfo up through TERMINFO and the system directories. The Nix sandbox has no
               # system terminfo, so without TERMINFO pwsh loses cursor positioning and the resize
               # repaint leaves stale rows.
@@ -330,6 +353,12 @@
             inherit version;
             src = self;
             cargoLock.lockFile = ./Cargo.lock;
+            # Only the engine ships; without this, `cargo build` at the workspace root would
+            # compile the placeholder gitstatus crate and install every workspace binary.
+            cargoBuildFlags = [
+              "-p"
+              "p11k-engine"
+            ];
             nativeBuildInputs = with pkgs; [
               pkg-config
               cmake
