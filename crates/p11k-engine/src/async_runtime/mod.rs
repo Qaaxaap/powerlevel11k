@@ -12,9 +12,9 @@
 //! warning. Normal exit and SIGTERM call shutdown before `process::exit`; error paths use `Drop`.
 //!
 //! Cancellation is cooperative: changing the key cancels the previous computation and submits the
-//! new one. A computation that ignores cancellation delays the next request for that behavior and
-//! delays shutdown until it returns; computations must be bounded, must kill external processes on
-//! cancellation, and network calls must carry their own timeouts.
+//! new one. A computation that ignores cancellation delays the next request for that behavior;
+//! shutdown waits only a bounded grace and then detaches the worker. Computations must be bounded,
+//! must kill external processes on cancellation, and network calls must carry their own timeouts.
 //!
 //! The runtime has no hard compute timeout. A worker stuck in a blocking or uninterruptible system
 //! call (SSHFS metadata, a stalled network mount, D-state waits) stays pending and keeps the newest
@@ -471,18 +471,24 @@ impl AsyncRuntime {
         true
     }
 
-    /// Cancel pending jobs and close every worker, waiting up to [`SHUTDOWN_GRACE`] for them to
-    /// leave their loop. Called before the process exits and from `Drop`; a worker still inside a
-    /// blocking compute after the grace is detached with a warning.
-    pub(crate) fn shutdown(&mut self) {
+    /// Cancel pending jobs, close every worker and wait up to [`SHUTDOWN_GRACE`] for them to
+    /// leave their loop. Consumes the runtime so no later plan can observe a shut-down slot; a
+    /// worker still inside a blocking compute after the grace is detached with a warning.
+    pub(crate) fn shutdown(self) {
         self.shutdown_with_grace(SHUTDOWN_GRACE);
     }
 
-    pub(crate) fn shutdown_with_grace(&mut self, grace: Duration) {
+    pub(crate) fn shutdown_with_grace(mut self, grace: Duration) {
+        self.shutdown_inner(grace);
+    }
+
+    fn shutdown_inner(&mut self, grace: Duration) {
         for slot in self.slots.values_mut() {
             if let Some(cancel) = slot.cancel.take() {
                 cancel.cancel();
             }
+            slot.job = None;
+            slot.deadline = None;
             if let Some(worker) = &slot.worker {
                 worker.close();
             }
@@ -502,6 +508,6 @@ impl Drop for AsyncRuntime {
     fn drop(&mut self) {
         // Test and error paths drop the runtime without calling `shutdown` first. Normal exit
         // calls `shutdown` explicitly before `process::exit`.
-        self.shutdown_with_grace(SHUTDOWN_GRACE);
+        self.shutdown_inner(SHUTDOWN_GRACE);
     }
 }

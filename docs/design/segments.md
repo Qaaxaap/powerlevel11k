@@ -339,8 +339,8 @@ The worker runs at most one computation for a behavior and keeps only the newest
 A key change sets the current cancellation token and submits the new request; the computation
 checks the token between blocking steps. A computation that ignores the token delays only the next
 request for that behavior. External commands must be killed on cancellation and network calls must
-carry their own timeouts; the engine does not interrupt threads, so a computation that ignores
-cancellation delays shutdown until it returns. Results carry the behavior
+carry their own timeouts; the engine does not interrupt threads, but shutdown waits only a bounded
+grace and detaches a worker still stuck after it. Results carry the behavior
 identity, key and job; the engine drops a result whose key or job is no longer current. One
 behavior's worker never blocks another behavior's worker. The engine's key, refresh and render
 callbacks run on the main thread and must be cheap; they may overlap the same behavior's compute

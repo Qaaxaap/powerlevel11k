@@ -79,6 +79,9 @@ impl WorkerHandle {
     }
 
     pub(super) fn is_exited(&self) -> bool {
+        if self.thread.as_ref().is_some_and(JoinHandle::is_finished) {
+            return true;
+        }
         let (lock, _) = &*self.shared;
         lock.lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -101,7 +104,7 @@ impl WorkerHandle {
         let (lock, ready) = &*self.shared;
         let mut state = lock.lock().unwrap_or_else(|poison| poison.into_inner());
         loop {
-            if state.exited {
+            if state.exited || self.thread.as_ref().is_some_and(JoinHandle::is_finished) {
                 return true;
             }
             let now = Instant::now();
@@ -146,9 +149,24 @@ impl WorkerHandle {
 
 impl Drop for WorkerHandle {
     fn drop(&mut self) {
-        // Dropping a handle without `shutdown` must not block on an unbounded compute; the
-        // runtime always calls `shutdown` for a graceful join.
+        // Dropping a handle only closes it and detaches the thread; runtime shutdown joins
+        // cooperative workers through `finish_until` and drops the handle after the grace.
         self.close();
+    }
+}
+
+/// Marks the worker as exited and wakes waiters on every return path, including a panic outside
+/// `compute`. The explicit exits otherwise have to remember the flag.
+struct ExitGuard {
+    shared: Arc<(Mutex<WorkerShared>, Condvar)>,
+}
+
+impl Drop for ExitGuard {
+    fn drop(&mut self) {
+        let (lock, ready) = &*self.shared;
+        let mut state = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+        state.exited = true;
+        ready.notify_all();
     }
 }
 
@@ -179,6 +197,9 @@ fn worker_loop(
     wake: Arc<OwnedFd>,
     idle_timeout: Duration,
 ) {
+    let _exit = ExitGuard {
+        shared: Arc::clone(&shared),
+    };
     let mut idle_deadline = Instant::now() + idle_timeout;
     loop {
         let job = {
@@ -192,14 +213,10 @@ fn worker_loop(
                     break job;
                 }
                 if state.closed {
-                    state.exited = true;
-                    ready.notify_all();
                     return;
                 }
                 let now = Instant::now();
                 if now >= idle_deadline {
-                    state.exited = true;
-                    ready.notify_all();
                     drop(state);
                     // Wake the engine so it can reap and join this handle promptly.
                     wake_engine(&wake);
@@ -224,10 +241,6 @@ fn worker_loop(
             result,
         };
         if results.send(completion).is_err() {
-            let (lock, ready) = &*shared;
-            let mut state = lock.lock().unwrap_or_else(|poison| poison.into_inner());
-            state.exited = true;
-            ready.notify_all();
             return;
         }
         wake_engine(&wake);

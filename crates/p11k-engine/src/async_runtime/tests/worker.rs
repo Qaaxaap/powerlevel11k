@@ -219,5 +219,4 @@ fn bounded_shutdown_detaches_a_worker_inside_compute() {
     );
     release.store(true, Ordering::SeqCst);
     wait_until(|| finished.load(Ordering::SeqCst), Duration::from_secs(2));
-    drop(runtime);
 }
