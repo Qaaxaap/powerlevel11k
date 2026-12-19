@@ -318,7 +318,7 @@ fn a_reflowing_terminal_inside_tmux_keeps_one_header() {
     });
     let initial = header_width(&seen)
         .unwrap_or_else(|| panic!("the initial header did not render; screen: {seen:?}"));
-    let side_margin = 80 - initial;
+    let side_margin = usize::from(default_size().0) - initial;
 
     session.send_text("echo typed-buffer");
     let seen = session.wait_until(Duration::from_secs(5), |screen| {

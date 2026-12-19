@@ -67,7 +67,7 @@ fn start(shell: &str, osc: &str, ble: bool) -> Session {
 
 /// Run `false` and a command containing a semicolon and backslash, then return the raw wire
 /// output once both commands have finished. The second command exercises the 633 escape rule.
-fn run_commands(session: &Session) -> String {
+fn run_commands(session: &Session, proto: &str) -> String {
     let state_home = &session.state_home;
     let raw_path = state_home.join("raw-osc");
     let _ = std::fs::remove_file(&raw_path);
@@ -90,10 +90,18 @@ fn run_commands(session: &Session) -> String {
         screen.contains("a;b\\c"),
         "the second command did not run: {screen:?}"
     );
+    // Wait for the prompt after the last command as well. A fixed sleep after D;0 is too tight
+    // on a busy machine and drops the second set of A/B markers the callers assert on.
     let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
-        raw.matches("D;0").count() >= 1 && raw.matches("D;1").count() >= 1
+        if raw.matches("D;0").count() < 1 || raw.matches("D;1").count() < 1 {
+            return false;
+        }
+        let found = markers(raw, proto);
+        let Some(d) = position(&found, "D;0") else {
+            return false;
+        };
+        found.iter().skip(d + 1).any(|m| m == "A") && found.iter().skip(d + 1).any(|m| m == "B")
     });
-    std::thread::sleep(Duration::from_millis(150));
     std::fs::read_to_string(&raw_path).unwrap_or(raw)
 }
 
@@ -107,7 +115,7 @@ fn final_term_markers_report_prompt_command_and_status() {
         ("bash", true),
     ] {
         let session = start(shell, "133", ble);
-        let raw = run_commands(&session);
+        let raw = run_commands(&session, "133");
         let found = markers(&raw, "133");
         let a = "A;redraw=0";
         assert!(
@@ -171,7 +179,7 @@ fn vscode_markers_include_command_line_properties_and_status() {
         ("bash", true),
     ] {
         let session = start(shell, "633", ble);
-        let raw = run_commands(&session);
+        let raw = run_commands(&session, "633");
         let found = markers(&raw, "633");
         assert!(
             position(&found, "A").is_some(),
@@ -253,7 +261,7 @@ fn vscode_markers_include_command_line_properties_and_status() {
 #[test]
 fn term_program_vscode_selects_the_633_protocol_without_an_override() {
     let session = Session::start_with_config_and_env("zsh", CONFIG, "TERM_PROGRAM=vscode");
-    let raw = run_commands(&session);
+    let raw = run_commands(&session, "633");
     let found = markers(&raw, "633");
     assert!(position(&found, "A").is_some(), "no 633;A: {found:?}");
     assert!(position(&found, "D;1").is_some(), "no 633;D;1: {found:?}");
@@ -866,11 +874,20 @@ fn violent_resize_during_a_command_keeps_one_lifecycle() {
         session.send("printf 'ONE\\n'; sleep 1; printf 'TWO\\n'");
         std::thread::sleep(Duration::from_millis(250));
         session.resize_burst(&[(40, 24), (100, 24), (55, 24), (90, 24), (60, 24), (100, 24)]);
+        // Wait for the prompt that follows the command; a fixed sleep after D;0 is too tight
+        // when the machine is busy and makes the marker-order checks flaky.
         let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(12), |raw| {
-            raw.matches("D;0").count() >= 1
+            let found = markers(raw, "633");
+            let Some(d) = position(&found, "D;0") else {
+                return false;
+            };
+            found
+                .iter()
+                .skip(d + 1)
+                .filter(|m| **m == "A" || **m == "B")
+                .count()
+                >= 2
         });
-        std::thread::sleep(Duration::from_millis(250));
-        let raw = std::fs::read_to_string(&raw_path).unwrap_or(raw);
         let found = markers(&raw, "633");
         assert_eq!(
             found.iter().filter(|m| m.starts_with("E;")).count(),
