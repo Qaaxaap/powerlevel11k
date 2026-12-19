@@ -84,7 +84,7 @@ impl Drop for SessionDir {
 }
 
 pub fn session_dir() -> anyhow::Result<SessionDir> {
-    let state = dirs::state_dir()
+    let state = crate::paths::state_dir()
         .ok_or_else(|| anyhow::anyhow!(i18n::t("engine-state-dir-unavailable")))?;
     session_dir_in(&state.join("p11k"))
 }

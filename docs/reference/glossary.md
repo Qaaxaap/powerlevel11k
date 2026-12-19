@@ -26,7 +26,7 @@ The Fixed form column gives the form to use, and the forms to avoid. The Chinese
 | line editor | 行编辑器 | zle, readline or fish's reader | Do not write “editor” |
 | announce | announce | The FIFO that tells the engine the prompt is ready | Write `announce` in Chinese text, with its role in brackets at first mention. Do not write “通知文件” |
 | ack | ack | The file the engine returns to the shell, with the header row count, whether the input row exists, input-row left/right, right indent and the request generation | Write `ack` in Chinese text, with “回执” in brackets at first mention. Do not write “回执文件” |
-| state directory | 状态目录 | `$XDG_STATE_HOME/p11k/run-<pid>/` | Do not write “temp directory” |
+| state directory | 状态目录 | `$XDG_STATE_HOME/p11k/run-<pid>/`, or the platform default (`~/.local/state/p11k/` on Linux, `~/Library/Application Support/p11k/` on macOS) | Do not write “temp directory” |
 | shell bootstrap | shell 启动引导 | The template that loads the rc files and starts the protocol | Do not write “startup script” |
 | wizard | 向导 | The interactive flow of `p11k configure` | Do not write “configurator” |
 

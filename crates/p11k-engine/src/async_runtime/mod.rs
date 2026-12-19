@@ -34,7 +34,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use rustix::io::Errno;
-use rustix::pipe::{PipeFlags, pipe_with};
+
+use crate::pipe::nonblocking_pipe;
 
 use crate::config::compile::CompiledTheme;
 use crate::segments::{
@@ -76,7 +77,7 @@ pub(crate) struct AsyncRuntime {
 
 impl AsyncRuntime {
     pub(crate) fn new() -> Result<Self> {
-        let (wake_read, wake_write) = pipe_with(PipeFlags::NONBLOCK)?;
+        let (wake_read, wake_write) = nonblocking_pipe()?;
         let (results_tx, results_rx) = mpsc::channel();
         Ok(Self {
             cache: AsyncCache::default(),

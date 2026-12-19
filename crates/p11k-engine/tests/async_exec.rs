@@ -327,14 +327,17 @@ fn ttl_cache_keeps_a_fresh_result_until_the_key_changes() {
         "a fresh TTL cache recomputed on a prompt with the same key; screen: {screen:?}"
     );
 
-    session.send("cd /tmp");
+    // `/tmp` is a symlink to `/private/tmp` on macOS; the shell reports the physical path.
+    let tmp = std::fs::canonicalize("/tmp").expect("canonical temp dir");
+    let tmp = tmp.display().to_string();
+    session.send(&format!("cd {tmp}"));
     let screen = session.wait_until(Duration::from_secs(10), |screen| {
         header_line(screen, "T>")
-            .is_some_and(|line| line.contains("KEEP#") && line.contains("@/tmp"))
+            .is_some_and(|line| line.contains("KEEP#") && line.contains(&format!("@{tmp}")))
     });
     assert!(
         header_line(&screen, "T>")
-            .is_some_and(|line| line.contains("KEEP#") && line.contains("@/tmp")),
+            .is_some_and(|line| line.contains("KEEP#") && line.contains(&format!("@{tmp}"))),
         "a cwd change did not invalidate the cache; screen: {screen:?}"
     );
 }
@@ -475,13 +478,16 @@ fn changing_cwd_drops_the_old_async_result() {
         header_line(&screen, "H>").is_some_and(|line| line.contains("LOADING")),
         "the first prompt did not load: {screen:?}"
     );
-    session.send("cd /tmp");
+    let tmp = std::fs::canonicalize("/tmp").expect("canonical temp dir");
+    let tmp = tmp.display().to_string();
+    session.send(&format!("cd {tmp}"));
+    let marker = format!("ASYNC@{tmp}");
     let screen = session.wait_until(Duration::from_secs(10), |screen| {
-        header_line(screen, "H>").is_some_and(|line| line.contains("ASYNC@/tmp"))
+        header_line(screen, "H>").is_some_and(|line| line.contains(&marker))
     });
     let header = header_line(&screen, "H>").unwrap_or("");
     assert!(
-        header.contains("ASYNC@/tmp"),
+        header.contains(&marker),
         "the new cwd result did not appear: {screen:?}"
     );
     assert!(

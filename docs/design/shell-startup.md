@@ -4,7 +4,7 @@ p11k starts the inner shell from a per-session template directory. The templates
 
 ## Template directory
 
-The templates are embedded with `include_str!` and written to `dirs::state_dir()/p11k/run-<pid>/` at startup (`$XDG_STATE_HOME` when set, otherwise `~/.local/state`). They have to exist on disk: zsh's `ZDOTDIR` is a directory of fixed file names, and bash's `--rcfile` needs a file path.
+The templates are embedded with `include_str!` and written to the state directory at `p11k/run-<pid>/` at startup (`$XDG_STATE_HOME` when set and absolute, otherwise `~/.local/state` on Linux or `~/Library/Application Support` on macOS). They have to exist on disk: zsh's `ZDOTDIR` is a directory of fixed file names, and bash's `--rcfile` needs a file path.
 
 The templates are grouped by shell:
 

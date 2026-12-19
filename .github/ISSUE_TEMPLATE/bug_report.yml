@@ -108,6 +108,7 @@ body:
 
         ```bash
         ls -t "${XDG_STATE_HOME:-$HOME/.local/state}"/p11k/logs/*.log | head -5
+        # macOS: ls -t "$HOME/Library/Application Support/p11k/logs"/*.log | head -5
         ```
       render: text
     validations:

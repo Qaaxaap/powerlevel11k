@@ -1,15 +1,16 @@
 //! Engine process: startup, pty wiring and the event loop.
 
 use std::io::{Read, Write};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use clap::Parser;
 use portable_pty::{Child, ExitStatus, PtySize, native_pty_system};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::fs::{OFlags, fcntl_setfl};
 use rustix::io::Errno;
+
+use crate::pipe::nonblocking_pipe;
 use signal_hook::consts::{SIGTERM, SIGWINCH};
 use signal_hook::low_level::pipe as signal_pipe;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -35,15 +36,6 @@ use crate::terminal::warn_on_degraded_terminal;
 /// the prompt function and redraws the current input without submitting it. The engine writes
 /// the standard xterm F12 sequence when a resize happens at the prompt.
 const PWSH_REDRAW_KEY: &[u8] = &[ESC, b'[', b'2', b'4', b'~'];
-
-/// A non-blocking pipe for signal wakeups. `pipe2`/`pipe_with` is unavailable on macOS, so
-/// set `O_NONBLOCK` on both ends after creating the pipe; this works on both platforms.
-fn nonblocking_pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
-    let (read, write) = rustix::pipe::pipe()?;
-    fcntl_setfl(&read, OFlags::NONBLOCK)?;
-    fcntl_setfl(&write, OFlags::NONBLOCK)?;
-    Ok((read, write))
-}
 
 pub fn run() -> anyhow::Result<()> {
     i18n::init();

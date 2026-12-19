@@ -12,7 +12,7 @@ Everything through the p10k compatibility section is normative. The implementati
 
 `--config` / `-c <path>` names the file explicitly. A missing or unreadable explicit file is an error.
 
-Without `-c`, the engine reads `dirs::config_dir()/p11k/config.toml`. If that file does not exist, the engine starts the shell without a header. There are no presets yet.
+Without `-c`, the engine reads `dirs::config_dir()/p11k/config.toml` (`~/.config/p11k/config.toml` on Linux, `~/Library/Application Support/p11k/config.toml` on macOS). If that file does not exist, the engine starts the shell without a header. There are no presets yet.
 
 No environment variable selects a config file, a preset or an include. `dirs::config_dir()` may consult the platform's standard config-directory environment, but that is library behavior, not a config discovery feature.
 

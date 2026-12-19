@@ -24,6 +24,14 @@ pub(crate) fn socket_name() -> String {
     )
 }
 
+/// The config file relative to a test HOME. `dirs::config_dir()` is `~/.config` on Linux and
+/// `~/Library/Application Support` on macOS, and the tests must write where the engine reads.
+pub(crate) const CONFIG_REL: &str = if cfg!(target_os = "macos") {
+    "Library/Application Support/p11k/config.toml"
+} else {
+    ".config/p11k/config.toml"
+};
+
 pub(crate) fn assert_on_path(program: &str) {
     let found = std::env::var_os("PATH")
         .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()));
@@ -34,15 +42,51 @@ pub(crate) fn assert_on_path(program: &str) {
     );
 }
 
+/// The default pane size for a test session. Headers include the working directory, and Nix
+/// builds run under a long `/nix/var/nix/builds/...` path on macOS, where an 80-column default
+/// would wrap the header onto the input row. Widen on macOS when the cwd needs it; callers that
+/// care about a fixed size pass it explicitly.
+pub(crate) fn default_size() -> (u16, u16) {
+    let cols = if cfg!(target_os = "macos") {
+        let cwd_width = std::env::current_dir()
+            .map(|cwd| cwd.to_string_lossy().chars().count())
+            .unwrap_or(0);
+        u16::try_from(cwd_width.saturating_add(30))
+            .unwrap_or(u16::MAX)
+            .max(80)
+    } else {
+        80
+    };
+    (cols, 24)
+}
+
 pub(crate) fn tmux_command(socket: &str) -> Command {
     // Start from an empty environment so a tmux server created by the first command does not
     // inherit P11K_*, VSCODE_*, ZDOTDIR, locale or shell settings from the developer's session.
     // Sessions add only what spawn_with_size or the test explicitly passes.
+    let mut path = std::env::var_os("PATH").expect("PATH is set");
+    if cfg!(target_os = "macos") {
+        // macOS zsh sources /etc/zshrc, which calls `locale`. Nix builds and checks have only
+        // Nix store directories on PATH, so append the system directories as a fallback. Nix
+        // tools stay first and win for every command the tests rely on.
+        let mut directories: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        for system in ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
+            if !directories.iter().any(|directory| directory == system) {
+                directories.push(PathBuf::from(system));
+            }
+        }
+        path = std::env::join_paths(directories).expect("join PATH");
+    }
     let mut command = Command::new("tmux");
     command
         .env_clear()
-        .env("PATH", std::env::var_os("PATH").expect("PATH is set"))
-        .env("HOME", std::env::temp_dir());
+        .env("PATH", path)
+        .env("HOME", std::env::temp_dir())
+        // tmux starts each pane command through the server's SHELL. Nix builds run as an
+        // unprivileged build user whose passwd shell is /sbin/nologin, so without this the pane
+        // exits immediately and the server disappears. A POSIX shell is enough for the commands
+        // the harness passes; the shell under test is started explicitly by the engine.
+        .env("SHELL", "/bin/sh");
     // The Nix check sets TERMINFO and TERMINFO_DIRS for the sandbox; the session inside tmux
     // needs both. The engine reads the directory list, while PowerShell's .NET console reads
     // TERMINFO and otherwise falls back to the sandbox's missing system terminfo, losing cursor
@@ -101,7 +145,7 @@ impl Session {
             None,
             None,
             false,
-            &[(".config/p11k/config.toml", config)],
+            &[(CONFIG_REL, config)],
             None,
         )
     }
@@ -117,7 +161,7 @@ impl Session {
             None,
             None,
             false,
-            &[(".config/p11k/config.toml", config)],
+            &[(CONFIG_REL, config)],
             None,
             Some((cols, rows)),
         )
@@ -140,7 +184,7 @@ impl Session {
             Some(rc),
             None,
             false,
-            &[(".config/p11k/config.toml", config)],
+            &[(CONFIG_REL, config)],
             None,
         )
     }
@@ -152,7 +196,7 @@ impl Session {
             None,
             Some(env),
             false,
-            &[(".config/p11k/config.toml", config)],
+            &[(CONFIG_REL, config)],
             None,
         )
     }
@@ -164,7 +208,7 @@ impl Session {
             Some(rc),
             Some(env),
             false,
-            &[(".config/p11k/config.toml", config)],
+            &[(CONFIG_REL, config)],
             None,
         )
     }
@@ -210,7 +254,7 @@ impl Session {
             None,
             None,
             false,
-            &[(".config/p11k/config.toml", config)],
+            &[(CONFIG_REL, config)],
             Some(term),
         )
     }
@@ -303,7 +347,7 @@ impl Session {
             shell_arg,
             login_arg
         );
-        let (cols, rows) = size.unwrap_or((80, 24));
+        let (cols, rows) = size.unwrap_or_else(default_size);
         let cols = cols.to_string();
         let rows = rows.to_string();
         let out = tmux(

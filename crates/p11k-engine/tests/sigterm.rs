@@ -38,17 +38,13 @@ fn write(path: &Path, content: &str) {
         .unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
 }
 
-fn stty_device_flag() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "-f"
-    } else {
-        "-F"
-    }
-}
-
 fn termios_state(tty: &str) -> String {
+    // Open the tty as stdin and use `stty -g` without a device flag. GNU and BSD stty both read
+    // the terminal from stdin, and their device flags differ (`-F` vs `-f`).
+    let device = std::fs::File::open(tty).unwrap_or_else(|error| panic!("open {tty}: {error}"));
     let output = Command::new("stty")
-        .args([stty_device_flag(), tty, "-g"])
+        .arg("-g")
+        .stdin(std::process::Stdio::from(device))
         // A controlled environment; stty does not need the developer's variables.
         .env_clear()
         .env("PATH", std::env::var_os("PATH").expect("PATH is set"))
@@ -59,7 +55,25 @@ fn termios_state(tty: &str) -> String {
         "stty failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    let state = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    #[cfg(target_os = "macos")]
+    let state = without_pendin(state);
+    state
+}
+
+/// macOS reports the `PENDIN` bit in `stty -g`'s `c_lflag` field. The kernel sets it when the
+/// tty returns to canonical mode while input is pending; it is not part of raw mode, and a
+/// restored terminal can legitimately differ from the baseline only in this bit.
+#[cfg(target_os = "macos")]
+fn without_pendin(state: String) -> String {
+    const PENDIN: u32 = 0x2000_0000;
+    let mut fields: Vec<String> = state.split(':').map(str::to_owned).collect();
+    if let Some(lflag) = fields.get_mut(3)
+        && let Ok(value) = u32::from_str_radix(lflag, 16)
+    {
+        *lflag = format!("{:x}", value & !PENDIN);
+    }
+    fields.join(":")
 }
 
 fn wait_until(deadline: Instant, what: &str, mut ready: impl FnMut() -> bool) {

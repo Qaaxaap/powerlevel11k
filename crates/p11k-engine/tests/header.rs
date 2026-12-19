@@ -380,7 +380,7 @@ left = [[{{ text = "$(touch {})" }}]]
         Some("setopt prompt_subst\n"),
         None,
         false,
-        &[(".config/p11k/config.toml", &config)],
+        &[(CONFIG_REL, &config)],
         None,
     );
     let seen = session.screen_until("$(touch", 1, Duration::from_secs(10));

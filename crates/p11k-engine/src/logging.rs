@@ -70,10 +70,10 @@ pub fn init(level: log::LevelFilter) -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 
-/// `$XDG_STATE_HOME/p11k/logs/p11k-engine-<pid>.log`, or `~/.local/state/...` when the variable
-/// is unset.
+/// `$XDG_STATE_HOME/p11k/logs/p11k-engine-<pid>.log`, `~/.local/state/...` on Linux or
+/// `~/Library/Application Support/...` on macOS when the variable is unset.
 fn log_path() -> anyhow::Result<PathBuf> {
-    let state = dirs::state_dir()
+    let state = crate::paths::state_dir()
         .ok_or_else(|| anyhow::anyhow!(crate::i18n::t("engine-state-dir-unavailable")))?;
     Ok(state
         .join("p11k")

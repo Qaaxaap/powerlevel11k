@@ -8,6 +8,8 @@ mod escape;
 mod i18n;
 pub mod icons;
 mod logging;
+mod paths;
+mod pipe;
 mod protocol;
 mod pty;
 mod refresh;
