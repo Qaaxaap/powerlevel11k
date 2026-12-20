@@ -2,6 +2,8 @@
 //! commit summary and config switches. Worktree counts live in `scan`/`staged`; this module does
 //! not call libgit2's status API.
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
 use git2::{BranchType, Oid, Repository, RepositoryState};
@@ -70,6 +72,32 @@ pub(crate) fn ignore_stamp(
     IgnoreStamp {
         info_exclude,
         global_exclude,
+    }
+}
+
+/// Attribute files that affect `git_repository_hashfile`. Root and tracked nested
+/// `.gitattributes` files are stat'ed, plus `.git/info/attributes`.
+pub(crate) fn attr_stamp(
+    repo: &Repository,
+    workdir: &std::path::Path,
+    tracked_attr_paths: &[Vec<u8>],
+) -> crate::index::AttrStamp {
+    use crate::index::{AttrStamp, FileStamp, IgnoreStamp};
+    let mut files: Vec<(Vec<u8>, Option<FileStamp>)> = Vec::new();
+    let mut paths: Vec<&[u8]> = vec![b".gitattributes"];
+    for path in tracked_attr_paths {
+        if path.as_slice() != b".gitattributes" {
+            paths.push(path);
+        }
+    }
+    for path in paths {
+        let stat = IgnoreStamp::of_path(&workdir.join(OsStr::from_bytes(path)));
+        files.push((path.to_vec(), stat));
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    AttrStamp {
+        files,
+        info_attributes: IgnoreStamp::of_path(&repo.commondir().join("info/attributes")),
     }
 }
 

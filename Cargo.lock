@@ -1238,6 +1238,7 @@ name = "p11k-gitstatus"
 version = "1.0.0-alpha.1"
 dependencies = [
  "criterion",
+ "filetime",
  "git2",
  "iai-callgrind",
  "log",

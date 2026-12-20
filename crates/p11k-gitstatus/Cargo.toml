@@ -20,6 +20,7 @@ thiserror = "2"
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 iai-callgrind = "0.16.2"
 tempfile = "3"
+filetime = "0.2"
 
 [[bench]]
 name = "query_criterion"

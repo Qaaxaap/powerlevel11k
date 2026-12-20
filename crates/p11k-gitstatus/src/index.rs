@@ -20,6 +20,8 @@ use crate::sys::{DirStamp, DiskStat, disk_stat};
 #[derive(Clone, Debug)]
 pub(crate) struct IndexEntry {
     pub(crate) path: Vec<u8>,
+    pub(crate) ctime_sec: i64,
+    pub(crate) ctime_nsec: i64,
     pub(crate) mtime_sec: i64,
     pub(crate) mtime_nsec: i64,
     pub(crate) ino: u32,
@@ -34,9 +36,12 @@ pub(crate) struct IndexEntry {
 impl IndexEntry {
     fn from_git(e: &git2::IndexEntry, path: Vec<u8>) -> Self {
         let idx = |t: git2::IndexTime| (i64::from(t.seconds()), i64::from(t.nanoseconds()));
+        let (ctime_sec, ctime_nsec) = idx(e.ctime);
         let (mtime_sec, mtime_nsec) = idx(e.mtime);
         Self {
             path,
+            ctime_sec,
+            ctime_nsec,
             mtime_sec,
             mtime_nsec,
             ino: e.ino,
@@ -125,6 +130,9 @@ impl Dir {
     }
 }
 
+/// Modification fingerprint of one cache-relevant file: mtime seconds, mtime nanoseconds, size.
+pub(crate) type FileStamp = (i64, i64, u64);
+
 /// Fingerprint of `.git/index` used to decide whether the parsed tree and staged cache are still
 /// valid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -146,11 +154,22 @@ pub(crate) struct IgnoreStamp {
 }
 
 impl IgnoreStamp {
-    pub(crate) fn of_path(path: &Path) -> Option<(i64, i64, u64)> {
+    pub(crate) fn of_path(path: &Path) -> Option<FileStamp> {
         use std::os::unix::fs::MetadataExt;
         let md = std::fs::symlink_metadata(path).ok()?;
         Some((md.mtime(), md.mtime_nsec(), md.size()))
     }
+}
+
+/// Fingerprint of the attribute files that affect content confirmation. A change to any of them
+/// clears the verified-content cache; otherwise a filter or eol change could leave a cached
+/// clean/dirty verdict stale. Root and tracked nested `.gitattributes` files and
+/// `.git/info/attributes` are covered; an untracked nested `.gitattributes` is not part of the
+/// index and is not observed unless a later scan sees it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AttrStamp {
+    pub(crate) files: Vec<(Vec<u8>, Option<FileStamp>)>,
+    pub(crate) info_attributes: Option<FileStamp>,
 }
 
 /// Summary fields that come from the whole index, including conflict stages.
@@ -354,19 +373,24 @@ pub(crate) fn stat_matches(entry: &IndexEntry, st: &DiskStat, caps: &Caps) -> bo
     if entry.is_conflict() {
         return false;
     }
-    // Git also compares device, uid, gid and ctime. Repositories are routinely copied between
-    // filesystems, clones and containers, which changes `st_dev` and `st_ctime` for every file
+    // Git also compares device, uid and gid. Repositories are routinely copied between
+    // filesystems, clones and containers, which changes `st_dev` (and ownership) for every file
     // without changing content. Treating those fields as dirty would force a content hash of the
-    // whole tree on the first prompt (`nixpkgs` took 2.5s instead of ~30ms). The quick test uses
-    // the fields that identify this exact file version: inode, size, mtime and mode. A changed
-    // inode (a copied worktree, the old p11k-d false-dirty case) still goes to content
-    // confirmation below; device/ctime/ownership-only changes are clean by construction because
-    // they do not alter file content or mode.
+    // whole tree on the first prompt (`nixpkgs` took 2.5s instead of ~30ms). The quick test keeps
+    // ctime: a content rewrite restores mtime and size in some workflows, and ctime still changes.
+    // `core.trustctime=false` disables that check, matching git. Fields in the index are compared
+    // with git's truncation rules for inode and mtime.
     let ino_ok = entry.ino == 0 || entry.ino == st.ino as u32;
+    let ctime_ok = if caps.trust_ctime {
+        (entry.ctime_sec as u64) == (st.ctime_sec as u64)
+            && (entry.ctime_nsec == 0 || entry.ctime_nsec == st.ctime_nsec)
+    } else {
+        true
+    };
     let mtime_ok = (entry.mtime_sec as u32) == (st.mtime_sec as u32)
         && (entry.mtime_nsec == 0 || entry.mtime_nsec == st.mtime_nsec);
     let fsize_ok = entry.file_size == crate::sys::munge_st_size(st.size);
-    ino_ok && mtime_ok && fsize_ok && mode_matches(entry, st, caps)
+    ino_ok && ctime_ok && mtime_ok && fsize_ok && mode_matches(entry, st, caps)
 }
 
 /// Whether the index mode and on-disk mode agree under `core.filemode` / `core.symlinks`.
@@ -409,6 +433,7 @@ pub(crate) struct Caps {
     pub(crate) trust_filemode: bool,
     pub(crate) has_symlinks: bool,
     pub(crate) case_sensitive: bool,
+    pub(crate) trust_ctime: bool,
 }
 
 impl Default for Caps {
@@ -417,6 +442,7 @@ impl Default for Caps {
             trust_filemode: true,
             has_symlinks: true,
             case_sensitive: true,
+            trust_ctime: true,
         }
     }
 }
@@ -428,6 +454,7 @@ pub(crate) fn read_caps(cfg: &git2::Config) -> Caps {
         trust_filemode: get_bool("core.filemode", true),
         has_symlinks: get_bool("core.symlinks", true),
         case_sensitive: !get_bool("core.ignorecase", false),
+        trust_ctime: get_bool("core.trustctime", true),
     }
 }
 
@@ -459,4 +486,138 @@ pub(crate) fn index_fingerprint(
 /// Turn a `rustix` stat into the cache comparison form.
 pub(crate) fn disk_stat_of(st: &rustix::fs::Stat) -> DiskStat {
     disk_stat(st)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sys::munge_st_size;
+    use git2::Oid;
+
+    fn zero_oid() -> Oid {
+        Oid::from_bytes(&[0u8; 20]).expect("zero oid")
+    }
+
+    fn disk(mtime: i64, ctime: i64, ino: u64, size: u64, mode: u32) -> DiskStat {
+        DiskStat {
+            ctime_sec: ctime,
+            ctime_nsec: 100,
+            mtime_sec: mtime,
+            mtime_nsec: 200,
+            dev: 99,
+            ino,
+            uid: 0,
+            gid: 0,
+            size,
+            mode,
+        }
+    }
+
+    fn entry(mode: u32, oid: Oid) -> IndexEntry {
+        IndexEntry {
+            path: b"f\0".to_vec(),
+            ctime_sec: 10,
+            ctime_nsec: 100,
+            mtime_sec: 20,
+            mtime_nsec: 200,
+            ino: 7,
+            file_size: 3,
+            mode,
+            oid,
+            stage: 0,
+            flags: 0,
+            flags_extended: 0,
+        }
+    }
+
+    #[test]
+    fn munge_st_size_matches_git() {
+        assert_eq!(munge_st_size(0), 0);
+        assert_eq!(munge_st_size(1), 1);
+        assert_eq!(munge_st_size(0xffff_ffff), 0xffff_ffff);
+        assert_eq!(munge_st_size(1 << 32), 0x8000_0000);
+        assert_eq!(munge_st_size(2 << 32), 0x8000_0000);
+        assert_eq!(munge_st_size((1 << 32) + 7), 7);
+    }
+
+    #[test]
+    fn racy_check_compares_mtime_with_index_mtime() {
+        let mut e = entry(0o100644, zero_oid());
+        e.mtime_sec = 100;
+        e.mtime_nsec = 0;
+        assert!(!is_racy(&e, None));
+        assert!(!is_racy(&e, Some((100, 1))));
+        assert!(is_racy(&e, Some((100, 0))));
+        assert!(is_racy(&e, Some((99, 999))));
+        assert!(
+            !is_racy(&e, Some((101, 0))),
+            "an index newer than the entry is not racy"
+        );
+    }
+
+    #[test]
+    fn stat_match_uses_ctime_and_ignores_device_and_ownership() {
+        let e = entry(0o100644, zero_oid());
+        let matching = disk(20, 10, 7, 3, 0o100644);
+        assert!(stat_matches(&e, &matching, &Caps::default()));
+        // A different device alone is accepted: copied repositories change st_dev for every file.
+        let mut moved = matching;
+        moved.dev = 1234;
+        assert!(stat_matches(&e, &moved, &Caps::default()));
+        // A ctime change alone is a candidate: a same-size rewrite with restored mtime is then
+        // caught by content confirmation.
+        let mut touched = matching;
+        touched.ctime_sec = 11;
+        assert!(!stat_matches(&e, &touched, &Caps::default()));
+        let no_ctime = Caps {
+            trust_ctime: false,
+            ..Caps::default()
+        };
+        assert!(stat_matches(&e, &touched, &no_ctime));
+        let mut wrong_inode = matching;
+        wrong_inode.ino = 8;
+        assert!(!stat_matches(&e, &wrong_inode, &Caps::default()));
+        let mut wrong_size = matching;
+        wrong_size.size = 4;
+        assert!(!stat_matches(&e, &wrong_size, &Caps::default()));
+    }
+
+    #[test]
+    fn filemode_and_symlink_comparison() {
+        let regular = entry(0o100644, zero_oid());
+        let mut executable = disk(20, 10, 7, 3, 0o100755);
+        assert!(!mode_matches(&regular, &executable, &Caps::default()));
+        let no_filemode = Caps {
+            trust_filemode: false,
+            ..Caps::default()
+        };
+        assert!(mode_matches(&regular, &executable, &no_filemode));
+        executable.mode = 0o100644;
+        assert!(mode_matches(&regular, &executable, &Caps::default()));
+
+        let link = entry(0o120000, zero_oid());
+        let mut link_stat = disk(20, 10, 7, 3, 0o120777);
+        assert!(mode_matches(&link, &link_stat, &Caps::default()));
+        // core.symlinks=false checks the link out as a regular file.
+        let no_symlinks = Caps {
+            has_symlinks: false,
+            ..Caps::default()
+        };
+        assert!(!mode_matches(&link, &link_stat, &no_symlinks));
+        link_stat.mode = 0o100644;
+        assert!(mode_matches(&link, &link_stat, &no_symlinks));
+    }
+
+    #[test]
+    fn name_comparison_respects_case_policy() {
+        assert_eq!(
+            cmp_name(b"File.txt", b"file.txt", true),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            cmp_name(b"File.txt", b"file.txt", false),
+            std::cmp::Ordering::Equal
+        );
+        assert_eq!(cmp_name(b"a", b"ab", false), std::cmp::Ordering::Less);
+    }
 }

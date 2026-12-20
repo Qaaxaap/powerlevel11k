@@ -14,13 +14,15 @@ use git2::{Oid, Repository};
 use crate::error::{Error, Result};
 use crate::fields::{Presence, VcsStatus};
 use crate::git;
-use crate::index::{Caps, IndexTree, index_fingerprint, read_caps};
+use crate::index::{AttrStamp, Caps, IndexTree, index_fingerprint, read_caps};
 use crate::options::QueryOptions;
 use crate::scan::{Verified, scan_worktree};
 use crate::staged::{HeadEntry, StagedKey, StagedStats, compute_staged, head_entries};
 
 const REPO_TTL: Duration = Duration::from_secs(3600);
-const MAX_REPOS: usize = 64;
+/// Bound the resident cache. Eight large repositories already keep several tens of megabytes of
+/// parsed index/tree/HEAD-tree data; the engine shares one cache per worker.
+const MAX_REPOS: usize = 8;
 const MAX_AHEAD_CACHE: usize = 256;
 
 /// One status query. The engine supplies the prompt's working directory, the data options and a
@@ -51,11 +53,15 @@ pub enum QueryOutcome {
 struct RepoState {
     git: Repository,
     workdir: PathBuf,
+    /// Device/inode of the git directory. A removed and recreated repository can reuse the same
+    /// path; the identity check drops the stale handle instead of answering from it.
+    identity: Option<(u64, u64)>,
     last_used: Instant,
     index: Option<IndexTree>,
     staged: Option<(StagedKey, StagedStats)>,
     head_tree: Option<(Oid, Vec<HeadEntry>)>,
     verified: HashMap<Vec<u8>, Verified>,
+    attr_stamp: Option<AttrStamp>,
     ahead_cache: HashMap<(Oid, Oid), (usize, usize)>,
     stash_cache: Option<(Option<Oid>, usize)>,
 }
@@ -128,6 +134,14 @@ impl VcsCache {
             return Ok(QueryOutcome::NotRepository);
         };
         let key = repo.path().to_path_buf();
+        let identity = repo_identity(repo.path());
+        let replace = self
+            .repos
+            .get(&key)
+            .is_some_and(|state| state.identity != identity || state.workdir != workdir);
+        if replace {
+            self.repos.remove(&key);
+        }
         let state = match self.repos.get_mut(&key) {
             Some(state) => {
                 state.last_used = Instant::now();
@@ -135,7 +149,7 @@ impl VcsCache {
             }
             None => {
                 self.repos
-                    .insert(key.clone(), RepoState::new(repo, workdir));
+                    .insert(key.clone(), RepoState::new(repo, workdir, identity));
                 self.repos.get_mut(&key).expect("just inserted")
             }
         };
@@ -145,8 +159,14 @@ impl VcsCache {
     }
 }
 
+fn repo_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let md = std::fs::symlink_metadata(path).ok()?;
+    Some((md.dev(), md.ino()))
+}
+
 impl RepoState {
-    fn new(git: Repository, workdir: PathBuf) -> Self {
+    fn new(git: Repository, workdir: PathBuf, identity: Option<(u64, u64)>) -> Self {
         let mut workdir = workdir;
         if workdir.as_os_str().as_bytes().len() > 1
             && workdir.as_os_str().as_bytes().last() == Some(&b'/')
@@ -157,11 +177,13 @@ impl RepoState {
         Self {
             git,
             workdir,
+            identity,
             last_used: Instant::now(),
             index: None,
             staged: None,
             head_tree: None,
             verified: HashMap::new(),
+            attr_stamp: None,
             ahead_cache: HashMap::new(),
             stash_cache: None,
         }
@@ -200,6 +222,22 @@ impl RepoState {
             ));
             self.verified.clear();
             self.staged = None;
+            self.attr_stamp = None;
+        }
+
+        let tracked_attr_paths: Vec<Vec<u8>> = self
+            .index
+            .as_ref()
+            .expect("index built")
+            .tracked
+            .iter()
+            .filter(|tracked| tracked.name == b".gitattributes")
+            .map(|tracked| tracked.path.clone())
+            .collect();
+        let attr_stamp = git::attr_stamp(&self.git, &self.workdir, &tracked_attr_paths);
+        if self.attr_stamp.as_ref() != Some(&attr_stamp) {
+            self.verified.clear();
+            self.attr_stamp = Some(attr_stamp);
         }
 
         let head = git::head_oid(&self.git);
