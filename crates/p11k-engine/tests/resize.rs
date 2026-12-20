@@ -78,6 +78,36 @@ fn single_header(screen: &str) -> bool {
         && screen.lines().filter(|line| line.contains('─')).count() == 1
 }
 
+/// Submit the typed buffer, wait for its output and the next prompt, then exit. Cleanup must
+/// not send `exit` right after `cancel_line`: Ctrl-C takes a round trip through the shell, and
+/// the first `exit` byte can join the old buffer while the rest reaches the new prompt.
+fn submit_and_exit(session: &Session, shell: &str, output: &str) {
+    session.send_key("Enter");
+    let seen = session.wait_until(Duration::from_secs(10), |screen| {
+        let lines: Vec<&str> = screen.lines().collect();
+        let Some(output_row) = lines.iter().rposition(|line| line.contains(output)) else {
+            return false;
+        };
+        let Some(input_row) = lines.iter().rposition(|line| line.contains("IN>")) else {
+            return false;
+        };
+        output_row < input_row && !lines[input_row].contains("echo")
+    });
+    let lines: Vec<&str> = seen.lines().collect();
+    let output_row = lines.iter().rposition(|line| line.contains(output));
+    let input_row = lines.iter().rposition(|line| line.contains("IN>"));
+    assert!(
+        matches!((output_row, input_row), (Some(out), Some(input)) if out < input),
+        "{shell}: the typed buffer did not run and return to a prompt; screen: {seen:?}"
+    );
+    session.send("exit");
+    assert!(
+        session.wait_for_exit(Duration::from_secs(10)),
+        "{shell}: the engine did not exit; screen: {:?}",
+        session.screen()
+    );
+}
+
 /// Poll the pane including scrollback until the predicate holds, or the timeout expires.
 fn wait_until_history(
     session: &Session,
@@ -282,28 +312,7 @@ fn resize_repaints_the_header_and_keeps_the_typed_buffer() {
         );
         assert_single_header(shell, "grow back", &seen);
 
-        session.cancel_line();
-        let seen = session.wait_until(Duration::from_secs(5), |screen| {
-            screen
-                .lines()
-                .rev()
-                .find(|line| line.contains("IN>"))
-                .is_some_and(|line| !line.contains("echo typed-buffer"))
-        });
-        assert!(
-            seen.lines()
-                .rev()
-                .find(|line| line.contains("IN>"))
-                .is_some_and(|line| !line.contains("echo typed-buffer")),
-            "{shell}: the typed buffer was not cancelled; screen: {seen:?}"
-        );
-
-        session.send("exit");
-        assert!(
-            session.wait_for_exit(Duration::from_secs(10)),
-            "{shell}: the engine did not exit; screen: {:?}",
-            session.screen()
-        );
+        submit_and_exit(&session, shell, "typed-buffer");
     }
 }
 
@@ -342,13 +351,7 @@ fn a_reflowing_terminal_inside_tmux_keeps_one_header() {
     );
     assert_single_header("fish", "tmux with xterm-kitty", &seen);
 
-    session.cancel_line();
-    session.send("exit");
-    assert!(
-        session.wait_for_exit(Duration::from_secs(10)),
-        "the engine did not exit; screen: {:?}",
-        session.screen()
-    );
+    submit_and_exit(&session, "fish", "typed-buffer");
 }
 
 /// Shrinking below the header height and growing back to the original wider width must leave a
@@ -416,13 +419,7 @@ fn short_terminal_grow_keeps_the_header() {
             assert_single_header(shell, "grown back from a short terminal", &seen);
         }
 
-        session.cancel_line();
-        session.send("exit");
-        assert!(
-            session.wait_for_exit(Duration::from_secs(10)),
-            "{shell}: the engine did not exit; screen: {:?}",
-            session.screen()
-        );
+        submit_and_exit(&session, shell, "typed-buffer");
     }
 }
 
@@ -503,12 +500,6 @@ fn rapid_resize_keeps_existing_output() {
             "{shell}: a stray ruler survived; history: {history:?}"
         );
 
-        session.cancel_line();
-        session.send("exit");
-        assert!(
-            session.wait_for_exit(Duration::from_secs(10)),
-            "{shell}: the engine did not exit; screen: {:?}",
-            session.screen()
-        );
+        submit_and_exit(&session, shell, "buffer");
     }
 }
