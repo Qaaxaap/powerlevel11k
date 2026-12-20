@@ -41,6 +41,17 @@ fn latest_header_row(lines: &[&str]) -> Option<usize> {
         .rposition(|line| line.contains("TOP-MARK") && line.contains("RIGHT-MARK"))
 }
 
+/// A header that includes the blank row from `prompt-add-newline`, the ruler, the top row and
+/// the bottom row. A short terminal clips the blank row; growing back must restore it through a
+/// fresh ack, not leave the clipped header on screen.
+fn full_header(screen: &str) -> bool {
+    let lines: Vec<&str> = screen.lines().collect();
+    let Some(header) = latest_header_row(&lines) else {
+        return false;
+    };
+    header >= 2 && lines[header - 1].contains('─') && lines[header - 2].trim().is_empty()
+}
+
 fn latest_input_row(lines: &[&str]) -> Option<usize> {
     lines
         .iter()
@@ -137,9 +148,11 @@ fn output_then_prompt(history: &str) -> bool {
     false
 }
 
-/// Run a command with output in a short terminal, grow the terminal, and check that every output
-/// line is still in the history. `short` is entered before the command when it differs from
-/// `start`; the prompt may have been created at either size.
+/// Run a command with output in a short terminal and grow the terminal. The prompt printed after
+/// that command starts in the short terminal and reserves a clipped header height. The protocol's
+/// known limit says bash, zsh and fish keep the clipped layout, or restored old rows, until the
+/// next prompt when such a terminal grows; only command output and a prompt are guaranteed, so
+/// those are what this test checks.
 fn output_survives_short_grow(shell: &str, start: (u16, u16), short: (u16, u16), grow: (u16, u16)) {
     let session = Session::start_with_config_and_size(shell, CONFIG, start.0, start.1);
     let seen = session.wait_until(Duration::from_secs(10), |screen| {
@@ -179,14 +192,12 @@ fn output_survives_short_grow(shell: &str, start: (u16, u16), short: (u16, u16),
     );
 
     session.resize(grow.0, grow.1);
-    let expected = usize::from(grow.0) - side_margin;
     let seen = session.wait_until(Duration::from_secs(10), |screen| {
-        screen.contains("OUT-1") && screen.contains("IN>") && header_width(screen) == Some(expected)
+        screen.contains("OUT-1") && screen.contains("IN>")
     });
-    assert_eq!(
-        header_width(&seen),
-        Some(expected),
-        "{shell}: the header did not recover after growing back; screen: {seen:?}"
+    assert!(
+        seen.contains("OUT-1") && seen.contains("IN>"),
+        "{shell}: the prompt or command output vanished after growing; screen: {seen:?}"
     );
     let history = session.screen_with_history();
     for index in 1..=8 {
@@ -393,12 +404,18 @@ fn short_terminal_grow_keeps_the_header() {
 
         session.resize(100, 24);
         let seen = session.wait_until(Duration::from_secs(10), |screen| {
-            header_width(screen) == Some(100 - side_margin) && screen.contains("echo typed-buffer")
+            header_width(screen) == Some(100 - side_margin)
+                && screen.contains("echo typed-buffer")
+                && full_header(screen)
         });
         assert_eq!(
             header_width(&seen),
             Some(100 - side_margin),
             "{shell}: the header did not recover after growing back; screen: {seen:?}"
+        );
+        assert!(
+            full_header(&seen),
+            "{shell}: the restored header kept the clipped short-terminal shape; screen: {seen:?}"
         );
         assert!(
             seen.contains("echo typed-buffer"),
@@ -430,7 +447,9 @@ fn short_terminal_grow_keeps_the_header() {
 #[test]
 fn short_terminal_grow_keeps_command_output() {
     for shell in SHELLS {
+        // Started in the short terminal: the header cannot grow without a new prompt request.
         output_survives_short_grow(shell, (60, 4), (60, 4), (60, 24));
+        // Started tall, so the full header height is already reserved.
         output_survives_short_grow(shell, (100, 24), (60, 4), (60, 24));
     }
 }
