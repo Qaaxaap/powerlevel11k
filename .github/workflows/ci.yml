@@ -208,9 +208,9 @@ jobs:
         if: needs.changes.outputs.code == 'true'
         run: nix shell --inputs-from . nixpkgs#just --command just msrv
 
-  # The flake is the supported Nix install path. This matrix builds the package on Linux and on
-  # both macOS architectures as its own job, so the macOS test jobs only run `just test`. The
-  # tests run in `just test`.
+  # The flake is the supported Nix install path. This matrix builds the package once on Linux
+  # and once on macOS as its own job, so the macOS test jobs only run `just test`. The tests run
+  # in `just test`; the test and build matrices cover both macOS architectures.
   nix:
     name: nix (${{ matrix.arch }}-${{ matrix.os }})
     needs: changes
@@ -221,9 +221,6 @@ jobs:
           - runner: ubuntu-24.04
             arch: x86_64
             os: linux
-          - runner: macos-15-intel
-            arch: x86_64
-            os: darwin
           - runner: macos-15
             arch: aarch64
             os: darwin
