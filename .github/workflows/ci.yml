@@ -186,24 +186,8 @@ jobs:
             export PATH="$nix_bash:$PATH"
           fi
           nix develop --command just test
-      # Build the Nix package on macOS as well: the Linux `nix` job covers the Linux package,
-      # while the macOS package uses the pinned Darwin nixpkgs input and the native toolchain.
-      - name: Package
-        if: needs.changes.outputs.code == 'true' && matrix.os == 'darwin'
-        run: |
-          nix_bash=""
-          for bin in /nix/store/*-bash-5.*/bin; do
-            if "$bin/bash" -c 'exit 0' 2>/dev/null; then
-              nix_bash="$bin"
-              break
-            fi
-          done
-          if [ -z "$nix_bash" ]; then
-            echo "no runnable Nix bash 5 found for this host" >&2
-            exit 1
-          fi
-          export PATH="$nix_bash:$PATH"
-          nix develop --command just nix-verify
+      # The Darwin Nix package build runs in the `nix` matrix job, not here. Rebuilding a
+      # release package on every push made the Intel macOS test job take about fourteen minutes.
 
   # The devShell pins the toolchain, but a flake mistake could hide that. This job uses the
   # rustup toolchain the manifest names, so it fails on the real compiler and not on a nix
@@ -224,12 +208,26 @@ jobs:
         if: needs.changes.outputs.code == 'true'
         run: nix shell --inputs-from . nixpkgs#just --command just msrv
 
-  # The flake is the supported Nix install path. This job builds the package once, instead of
-  # repeating the same build on every architecture. The tests run in `just test`.
+  # The flake is the supported Nix install path. This matrix builds the package on Linux and on
+  # both macOS architectures as its own job, so the macOS test jobs only run `just test`. The
+  # tests run in `just test`.
   nix:
-    name: nix
+    name: nix (${{ matrix.arch }}-${{ matrix.os }})
     needs: changes
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            os: linux
+          - runner: macos-15-intel
+            arch: x86_64
+            os: darwin
+          - runner: macos-15
+            arch: aarch64
+            os: darwin
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -239,18 +237,43 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         if: needs.changes.outputs.code == 'true'
         with:
+          # Nix 2.36 no longer ships an x86_64-darwin installer. Pin both macOS architectures to
+          # the last release that does; Linux keeps the action default.
+          install_url: ${{ matrix.os == 'darwin' && 'https://releases.nixos.org/nix/nix-2.35.0/install' || '' }}
+          install_sha256: ${{ matrix.os == 'darwin' && '78142338c3a78fe1b58f56ebcadbe7bbd22f9a304b954daff53c5d14608771f0' || '' }}
           extra_nix_config: |
             keep-env-derivations = true
             keep-outputs = true
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
         if: needs.changes.outputs.code == 'true'
         with:
-          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.nix', '**/flake.lock', 'rust-toolchain.toml') }}
-          restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
+          # A package-only cache: keying it apart from the `test` jobs avoids concurrent saves
+          # of the same key and keeps the release-package store out of the test cache.
+          primary-key: nix-package-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('**/*.nix', '**/flake.lock', 'rust-toolchain.toml') }}
+          restore-prefixes-first-match: nix-package-${{ runner.os }}-${{ matrix.arch }}-
           gc-max-store-size-linux: 3G
+          gc-max-store-size-macos: 3G
+      # See the test job: on Intel macOS `nix develop` falls back to macOS bash 3.2 because the
+      # flake's unstable nixpkgs input has no x86_64-darwin. Use a runnable Nix bash 5; probe
+      # because the store can contain a bash for another OS or architecture.
       - name: Package
         if: needs.changes.outputs.code == 'true'
-        run: nix develop --command just nix-verify
+        run: |
+          if [ "${{ matrix.os }}" = "darwin" ]; then
+            nix_bash=""
+            for bin in /nix/store/*-bash-5.*/bin; do
+              if "$bin/bash" -c 'exit 0' 2>/dev/null; then
+                nix_bash="$bin"
+                break
+              fi
+            done
+            if [ -z "$nix_bash" ]; then
+              echo "no runnable Nix bash 5 found for this host" >&2
+              exit 1
+            fi
+            export PATH="$nix_bash:$PATH"
+          fi
+          nix develop --command just nix-verify
 
   # The render check runs p11k inside a real kitty terminal in a headless sway compositor and
   # compares the captured pixels with the committed reference frames. It is a job of its own

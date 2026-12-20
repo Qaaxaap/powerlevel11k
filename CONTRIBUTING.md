@@ -17,7 +17,7 @@ just verify        # check + deny: everything a pull request must pass
 just build         # the binary: p11k
 ```
 
-CI runs the same recipes as separate jobs, not one aggregate: `just lint` once on x86_64, `just test` on x86_64 and aarch64 Linux and on Intel and Apple Silicon macOS, `just deny`, `just msrv`, `just nix-verify` and `just render-check` on Linux, and `just nix-verify` on macOS. A workflow step that does not call `just` is a defect, apart from checking out the repository, classifying the change list and publishing a release. The recipes in detail:
+CI runs the same recipes as separate jobs, not one aggregate: `just lint` once on x86_64, `just test` on x86_64 and aarch64 Linux and on Intel and Apple Silicon macOS, `just deny`, `just msrv`, `just nix-verify` in its own Linux and macOS matrix, and `just render-check` on Linux. A workflow step that does not call `just` is a defect, apart from checking out the repository, classifying the change list and publishing a release. The recipes in detail:
 
 - `just lint`: formatting, nix formatting, clippy, typos, actionlint, zizmor and schema freshness
 - `just deny`: dependency licences, bans and advisories
@@ -31,7 +31,7 @@ The devShell exports `LOCALE_ARCHIVE` on Linux so the proxy tests can run under 
 
 `p11k-gitstatus` is a placeholder for the planned VCS rewrite and is not used by the engine yet. It does not build on macOS, so the engine's dependency on it is gated to non-macOS targets, and `just test`, `just lint`, `just msrv` and the Nix check exclude the crate on macOS. Linux still builds and tests it.
 
-CI installs Nix 2.35 on macOS because Nix 2.36 has no x86_64-darwin installer. Its `nix develop` resolves `nixpkgs#bashInteractive` from the flake's `nixpkgs` input before starting the shell; that input is unstable, which has no x86_64-darwin, so on Intel macOS it falls back to macOS bash 3.2 and fails to parse the nixpkgs stdenv setup script. The macOS CI steps therefore put the Nix bash 5 from the installer closure first on `PATH` before running `nix develop`.
+CI installs Nix 2.35 on macOS because Nix 2.36 has no x86_64-darwin installer. Its `nix develop` resolves `nixpkgs#bashInteractive` from the flake's `nixpkgs` input before starting the shell; that input is unstable, which has no x86_64-darwin, so on Intel macOS it falls back to macOS bash 3.2 and fails to parse the nixpkgs stdenv setup script. The macOS CI steps therefore put the Nix bash 5 from the installer closure first on `PATH` before running `nix develop`. The `nix` job is a matrix of Linux x86_64 and Intel and Apple Silicon macOS; keeping the package build out of the macOS test jobs keeps their test time down, because Nix rebuilds the release package from scratch.
 
 To run the engine straight from a build:
 
