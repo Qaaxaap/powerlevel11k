@@ -1063,8 +1063,10 @@ fn bash_compound_subshell_history_and_multiline_commands_report_full_lines() {
     done += 1;
     let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
         raw.matches("D;0").count() >= done
+            && markers(raw, "633")
+                .iter()
+                .any(|m| m.as_str() == "P;HasRichCommandDetection=True")
     });
-    std::thread::sleep(Duration::from_millis(150));
     let raw = std::fs::read_to_string(&raw_path).unwrap_or(raw);
     let found = markers(&raw, "633");
     let e: Vec<&String> = found.iter().filter(|m| m.starts_with("E;")).collect();
@@ -1133,8 +1135,12 @@ fn bash_runtime_debug_override_falls_back_without_rich() {
     session.send("echo AFTER-LOST");
     let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
         raw.matches("D;0").count() >= 3
+            && markers(raw, "633")
+                .iter()
+                .filter(|m| **m == "P;HasRichCommandDetection=False")
+                .count()
+                >= 2
     });
-    std::thread::sleep(Duration::from_millis(150));
     let raw = std::fs::read_to_string(&raw_path).unwrap_or(raw);
     let found = markers(&raw, "633");
     let e: Vec<&String> = found.iter().filter(|m| m.starts_with("E;")).collect();
@@ -1205,9 +1211,12 @@ fn fish_multiline_resize_keeps_prompt_markers_paired() {
     session.send_text("b'");
     session.send_key("Enter");
     let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(10), |raw| {
-        raw.matches("D;0").count() >= 1
+        let found = markers(raw, "633");
+        let done = found.iter().filter(|m| **m == "D;0").count();
+        let started = found.iter().filter(|m| **m == "A").count();
+        let ended = found.iter().filter(|m| **m == "B").count();
+        done >= 1 && started >= 1 && ended >= 2
     });
-    std::thread::sleep(Duration::from_millis(200));
     let raw = std::fs::read_to_string(&raw_path).unwrap_or(raw);
     let found = markers(&raw, "633");
     assert_eq!(
@@ -1273,7 +1282,6 @@ fn bash_subshell_compounds_report_once() {
             "bash: command did not finish: {command:?}"
         );
     }
-    std::thread::sleep(Duration::from_millis(150));
     let raw = std::fs::read_to_string(&raw_path).unwrap_or_default();
     let found = markers(&raw, "633");
     let e: Vec<&String> = found.iter().filter(|m| m.starts_with("E;")).collect();
@@ -1323,7 +1331,6 @@ fn bash_history_time_format_stays_out_of_e() {
     let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
         raw.matches("D;0").count() >= 2
     });
-    std::thread::sleep(Duration::from_millis(150));
     let raw = std::fs::read_to_string(&raw_path).unwrap_or(raw);
     let found = markers(&raw, "633");
     let e: Vec<&String> = found.iter().filter(|m| m.starts_with("E;")).collect();
@@ -1353,8 +1360,10 @@ fn bash_with_user_debug_trap_at_init_keeps_the_ps0_fallback() {
     session.send("echo AFTER-USER-DEBUG");
     let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
         raw.matches("D;0").count() >= 1
+            && markers(raw, "633")
+                .iter()
+                .any(|m| m.as_str() == "P;HasRichCommandDetection=False")
     });
-    std::thread::sleep(Duration::from_millis(150));
     let raw = std::fs::read_to_string(&raw_path).unwrap_or(raw);
     let found = markers(&raw, "633");
     assert!(
