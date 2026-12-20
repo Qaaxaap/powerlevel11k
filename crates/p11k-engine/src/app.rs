@@ -307,9 +307,27 @@ pub fn run() -> anyhow::Result<()> {
                 // pwsh cannot hook the resize and has no redraw without a keypress. F12 is
                 // bound to InvokePrompt in the pwsh template, so the prompt function runs
                 // again, requests a new ack and redraws the current input.
-                if matches!(selected_shell, Some(shell::Shell::Pwsh)) && prompt.at_prompt() {
-                    writer.write_all(PWSH_REDRAW_KEY)?;
-                    writer.flush()?;
+                if prompt.at_prompt() {
+                    if matches!(selected_shell, Some(shell::Shell::Pwsh)) {
+                        writer.write_all(PWSH_REDRAW_KEY)?;
+                        writer.flush()?;
+                    } else if matches!(selected_shell, Some(shell::Shell::Fish)) {
+                        // fish can redraw its input line and emit the prompt markers on resize
+                        // without a fresh prompt-ready signal, so the pending prompt is not
+                        // painted again. Repaint the header at the new size here; a later prompt
+                        // signal still refreshes it. zsh and bash announce the prompt on resize,
+                        // and repainting here would emit an extra prompt-start marker.
+                        let refresh = HeaderRefresh {
+                            config: &config,
+                            shell: selected_shell,
+                            columns: terminal_cols,
+                            rows: terminal_rows,
+                            osc,
+                            cache: async_runtime.cache(),
+                        };
+                        paint_refreshed_header(&mut prompt, &mut stdout, &refresh)?;
+                        stdout.flush()?;
+                    }
                 }
             }
         }
