@@ -158,7 +158,13 @@ fn open_repo(gitdir: &Path) -> Result<Repository> {
 
 fn scan_shard(dirs: &mut [Dir], input: &ShardInput<'_>) -> Result<ShardOutcome> {
     let root = sys::open_root(input.workdir).map_err(|e| Error::io(input.workdir, e))?;
-    let repo = open_repo(input.gitdir)?;
+    // Each shard has its own handle. When GIT_DIR/GIT_WORK_TREE overrides the work tree, the
+    // handle must point at that work tree for content hashes and attribute lookup to agree with
+    // the files the shard stats.
+    let mut repo = open_repo(input.gitdir)?;
+    if repo.workdir() != Some(input.workdir) {
+        repo.set_workdir(input.workdir, false).map_err(Error::Git)?;
+    }
     let mut out = ShardOutcome {
         unstaged: 0,
         unstaged_deleted: 0,

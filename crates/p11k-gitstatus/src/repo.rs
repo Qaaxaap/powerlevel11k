@@ -126,9 +126,8 @@ impl VcsCache {
         if (query.cancel)() {
             return Err(Error::Cancelled);
         }
-        let repo = match Repository::discover(query.cwd) {
-            Ok(repo) => repo,
-            Err(_) => return Ok(QueryOutcome::NotRepository),
+        let Some(repo) = open_repository(query.cwd, query.options) else {
+            return Ok(QueryOutcome::NotRepository);
         };
         let Some(workdir) = repo.workdir().map(Path::to_path_buf) else {
             return Ok(QueryOutcome::NotRepository);
@@ -157,6 +156,37 @@ impl VcsCache {
         self.evict_expired();
         Ok(outcome)
     }
+}
+
+fn resolve(cwd: &Path, path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    }
+}
+
+/// Open the repository and work tree selected by the prompt environment. `GIT_DIR` opens that
+/// path directly (no upward search); `GIT_WORK_TREE` overrides the work tree, including for a
+/// discovered repository. Without `GIT_WORK_TREE`, git treats `cwd` as the work tree when
+/// `GIT_DIR` is set; a bare repository has no work tree and is reported as not a repository.
+/// Without either variable this is the normal upward search from `cwd`.
+fn open_repository(cwd: &Path, options: &crate::QueryOptions) -> Option<Repository> {
+    let mut repo = match &options.git_dir {
+        Some(git_dir) => Repository::open(resolve(cwd, git_dir)).ok()?,
+        None => Repository::discover(cwd).ok()?,
+    };
+    let worktree = match (&options.work_tree, &options.git_dir) {
+        (Some(work_tree), _) => Some(resolve(cwd, work_tree)),
+        (None, Some(_)) if repo.is_bare() => None,
+        (None, Some(_)) => Some(cwd.to_path_buf()),
+        (None, None) => repo.workdir().map(Path::to_path_buf),
+    }?;
+    if repo.is_bare() || repo.workdir() != Some(worktree.as_path()) {
+        repo.set_workdir(&worktree, false).ok()?;
+    }
+    repo.workdir()?;
+    Some(repo)
 }
 
 fn repo_identity(path: &Path) -> Option<(u64, u64)> {

@@ -7,6 +7,8 @@
 //! remote and index flags) plus p11k's extras such as object/ref format and unknown-count
 //! presence. The crate supports SHA-256 and reftable through libgit2 2.0.
 //!
+//! Discovery follows the shell's prompt-time environment when the engine passes `GIT_DIR` or
+//! `GIT_WORK_TREE` in [`QueryOptions`]; otherwise it searches upward from the prompt directory.
 //! The scan is read-only: it reads `.git/index` and the worktree, never writes the index or the
 //! worktree. Worktree counts are computed by a custom stat/readdir scanner with per-directory
 //! untracked caches and content confirmation; libgit2 is used for repository plumbing and for

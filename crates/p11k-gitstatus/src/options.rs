@@ -5,6 +5,8 @@
 //! match p10k's core defaults. p10k's generated configurations usually use unlimited counts for
 //! custom formatters; the engine maps its own `max-num-*` behavior fields onto these values.
 
+use std::path::PathBuf;
+
 /// Limits and policy that affect the data a query computes.
 ///
 /// Display-only choices (icons, roles, hide-tags, changeset length, shortening and the
@@ -37,6 +39,14 @@ pub struct QueryOptions {
     /// Worker threads used for the tracked-file scan. Zero is treated as one. The default is
     /// `2 * available_parallelism`, capped at 32, the same default the gitstatus zsh plugin uses.
     pub num_threads: usize,
+    /// `GIT_DIR` from the shell's prompt-time environment. A relative path is resolved against
+    /// `cwd`; the repository is opened at this path without an upward search. The shell environment
+    /// is announced by the engine, not read from the engine process.
+    pub git_dir: Option<PathBuf>,
+    /// `GIT_WORK_TREE` from the shell's prompt-time environment, resolved against `cwd`. With
+    /// `GIT_DIR` unset it overrides the work tree of the repository discovered from `cwd`, matching
+    /// git's `GIT_WORK_TREE` handling.
+    pub work_tree: Option<PathBuf>,
 }
 
 impl Default for QueryOptions {
@@ -53,6 +63,8 @@ impl Default for QueryOptions {
             honor_bash_show_untracked_files: true,
             honor_bash_show_dirty_state: true,
             num_threads: default_threads(),
+            git_dir: None,
+            work_tree: None,
         }
     }
 }
