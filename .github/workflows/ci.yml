@@ -79,8 +79,8 @@ jobs:
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
         if: needs.changes.outputs.code == 'true'
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('**/*.nix', '**/flake.lock', 'rust-toolchain.toml', 'deny.toml') }}
-          restore-prefixes-first-match: nix-${{ runner.os }}-
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.nix', '**/flake.lock', 'rust-toolchain.toml', 'deny.toml') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
           gc-max-store-size-linux: 3G
       - name: Cache cargo
         if: needs.changes.outputs.code == 'true'
@@ -146,8 +146,10 @@ jobs:
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
         if: needs.changes.outputs.code == 'true'
         with:
-          primary-key: nix-${{ matrix.arch }}-${{ hashFiles('**/*.nix', '**/flake.lock', 'rust-toolchain.toml') }}
-          restore-prefixes-first-match: nix-${{ matrix.arch }}-
+          # Linux and macOS share the architecture name; key on both so an Intel macOS runner
+          # never restores Linux x86_64 store paths (including a Linux `bash`).
+          primary-key: nix-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('**/*.nix', '**/flake.lock', 'rust-toolchain.toml') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ matrix.arch }}-
           gc-max-store-size-linux: 3G
           gc-max-store-size-macos: 3G
       - name: Cache cargo
@@ -164,12 +166,23 @@ jobs:
       # `nix develop` resolves `nixpkgs#bashInteractive` from the flake's `nixpkgs` input
       # (unstable) before starting the shell. That input has no x86_64-darwin, so on Intel macOS
       # it falls back to macOS bash 3.2, which cannot parse the nixpkgs stdenv setup script.
-      # Put the Nix bash 5 from the installer closure first on PATH.
+      # Put a runnable Nix bash 5 first on PATH. Probe candidates: the store can contain a bash
+      # for another OS or architecture, and executing that one fails with exit code 126.
       - name: Test
         if: needs.changes.outputs.code == 'true'
         run: |
           if [ "${{ matrix.os }}" = "darwin" ]; then
-            nix_bash="$(find /nix/store -maxdepth 2 -type d -path '*-bash-5.*/bin' -print -quit)"
+            nix_bash=""
+            for bin in /nix/store/*-bash-5.*/bin; do
+              if "$bin/bash" -c 'exit 0' 2>/dev/null; then
+                nix_bash="$bin"
+                break
+              fi
+            done
+            if [ -z "$nix_bash" ]; then
+              echo "no runnable Nix bash 5 found for this host" >&2
+              exit 1
+            fi
             export PATH="$nix_bash:$PATH"
           fi
           nix develop --command just test
@@ -178,7 +191,17 @@ jobs:
       - name: Package
         if: needs.changes.outputs.code == 'true' && matrix.os == 'darwin'
         run: |
-          nix_bash="$(find /nix/store -maxdepth 2 -type d -path '*-bash-5.*/bin' -print -quit)"
+          nix_bash=""
+          for bin in /nix/store/*-bash-5.*/bin; do
+            if "$bin/bash" -c 'exit 0' 2>/dev/null; then
+              nix_bash="$bin"
+              break
+            fi
+          done
+          if [ -z "$nix_bash" ]; then
+            echo "no runnable Nix bash 5 found for this host" >&2
+            exit 1
+          fi
           export PATH="$nix_bash:$PATH"
           nix develop --command just nix-verify
 
@@ -222,8 +245,8 @@ jobs:
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
         if: needs.changes.outputs.code == 'true'
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('**/*.nix', '**/flake.lock', 'rust-toolchain.toml') }}
-          restore-prefixes-first-match: nix-${{ runner.os }}-
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.nix', '**/flake.lock', 'rust-toolchain.toml') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
           gc-max-store-size-linux: 3G
       - name: Package
         if: needs.changes.outputs.code == 'true'
@@ -251,8 +274,8 @@ jobs:
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
         if: needs.changes.outputs.code == 'true'
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('**/*.nix', '**/flake.lock', 'rust-toolchain.toml') }}
-          restore-prefixes-first-match: nix-${{ runner.os }}-
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.nix', '**/flake.lock', 'rust-toolchain.toml') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
           gc-max-store-size-linux: 3G
       - name: Cache cargo
         if: needs.changes.outputs.code == 'true'

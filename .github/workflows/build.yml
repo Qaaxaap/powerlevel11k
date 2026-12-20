@@ -51,11 +51,22 @@ jobs:
       # The build needs zig and cargo-zigbuild, both pinned in the flake, so it runs in the
       # devShell like every other task.
       # See the test job in ci.yml: on Intel macOS `nix develop` falls back to macOS bash 3.2
-      # because the flake's unstable nixpkgs input has no x86_64-darwin. Use the Nix bash 5.
+      # because the flake's unstable nixpkgs input has no x86_64-darwin. Use a runnable Nix
+      # bash 5; probe because the store can contain a bash for another OS or architecture.
       - name: Build
         run: |
           if [ "${{ contains(matrix.target, 'apple-darwin') }}" = "true" ]; then
-            nix_bash="$(find /nix/store -maxdepth 2 -type d -path '*-bash-5.*/bin' -print -quit)"
+            nix_bash=""
+            for bin in /nix/store/*-bash-5.*/bin; do
+              if "$bin/bash" -c 'exit 0' 2>/dev/null; then
+                nix_bash="$bin"
+                break
+              fi
+            done
+            if [ -z "$nix_bash" ]; then
+              echo "no runnable Nix bash 5 found for this host" >&2
+              exit 1
+            fi
             export PATH="$nix_bash:$PATH"
           fi
           nix develop --command just dist ${{ matrix.target }}
