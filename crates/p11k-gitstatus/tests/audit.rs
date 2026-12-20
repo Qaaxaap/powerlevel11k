@@ -1,5 +1,6 @@
 mod common;
 
+#[cfg(not(target_os = "macos"))]
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::symlink;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -355,6 +356,7 @@ fn ahead_behind_refresh_with_same_cache() {
     assert_eq!((s.ahead, s.behind), (0, 1));
 }
 
+#[cfg(not(target_os = "macos"))] // APFS rejects non-UTF-8 filenames with EILSEQ.
 #[test]
 fn non_utf8_tracked_path_can_be_dirty() {
     let f = Fixture::new();

@@ -1,5 +1,6 @@
 mod common;
 
+#[cfg(not(target_os = "macos"))]
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::symlink;
 
@@ -374,15 +375,26 @@ fn filemode_config_is_read_per_query() {
 }
 
 #[test]
-fn non_utf8_and_unicode_paths_are_counted() {
+fn unicode_paths_are_counted() {
+    let f = Fixture::new();
+    f.commit_files(&[("tracked.txt", "t\n")], "init");
+    f.write("café.txt", "cafe\n");
+    f.write("日本語.txt", "jp\n");
+    let mut cache = VcsCache::new();
+    let s = query(&mut cache, f.path(), &unlimited()).expect("status");
+    assert_eq!(s.untracked, 2);
+}
+
+#[cfg(not(target_os = "macos"))] // APFS rejects non-UTF-8 filenames with EILSEQ.
+#[test]
+fn non_utf8_untracked_and_staged_paths_are_counted() {
     let f = Fixture::new();
     f.commit_files(&[("tracked.txt", "t\n")], "init");
     let bad = std::ffi::OsString::from_vec(vec![b'b', b'a', b'd', 0xff, b'.', b't', b'x', b't']);
     std::fs::write(f.path().join(&bad), "bad\n").unwrap();
-    f.write("café.txt", "cafe\n");
     let mut cache = VcsCache::new();
     let s = query(&mut cache, f.path(), &unlimited()).expect("status");
-    assert_eq!(s.untracked, 2);
+    assert_eq!(s.untracked, 1);
     let out = std::process::Command::new("git")
         .args(["add", "--"])
         .arg(&bad)
@@ -397,7 +409,7 @@ fn non_utf8_and_unicode_paths_are_counted() {
     let s = query(&mut cache, f.path(), &unlimited()).expect("status");
     assert_eq!(s.staged, 1);
     assert_eq!(
-        s.untracked, 1,
+        s.untracked, 0,
         "the staged non-UTF-8 path is no longer untracked"
     );
 }

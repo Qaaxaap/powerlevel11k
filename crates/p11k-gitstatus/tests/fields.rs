@@ -255,10 +255,16 @@ fn linked_worktree_and_main_worktree_are_distinct() {
     let linked = query_default(&mut cache, &wt_path).expect("linked");
     assert_eq!(main.branch.as_deref(), Some("main"));
     assert!(!main.linked_worktree);
-    assert_eq!(main.workdir, f.path());
+    assert_eq!(
+        main.workdir,
+        f.path().canonicalize().expect("canonical main")
+    );
     assert_eq!(linked.branch.as_deref(), Some("wt"));
     assert!(linked.linked_worktree);
-    assert_eq!(linked.workdir, wt_path);
+    assert_eq!(
+        linked.workdir,
+        wt_path.canonicalize().expect("canonical linked")
+    );
     assert_eq!(linked.unstaged, 1);
     assert_eq!(main.unstaged, 0);
 }

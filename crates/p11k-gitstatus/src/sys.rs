@@ -33,37 +33,22 @@ pub(crate) struct DiskStat {
 }
 
 impl DiskStat {
-    #[cfg_attr(target_os = "macos", allow(clippy::unnecessary_cast))]
+    // libc exposes the same `st_ctime`, `st_mtime` and `*_nsec` fields on Linux and macOS now;
+    // only the integer widths of some fields differ, so the casts are intentional on one or the
+    // other platform.
+    #[allow(clippy::unnecessary_cast)]
     pub(crate) fn from_stat(st: &Stat) -> Self {
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        {
-            Self {
-                ctime_sec: st.st_ctime,
-                ctime_nsec: st.st_ctime_nsec as i64,
-                mtime_sec: st.st_mtime,
-                mtime_nsec: st.st_mtime_nsec as i64,
-                dev: st.st_dev,
-                ino: st.st_ino,
-                uid: st.st_uid,
-                gid: st.st_gid,
-                size: st.st_size as u64,
-                mode: st.st_mode,
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            Self {
-                ctime_sec: st.st_ctimespec.tv_sec,
-                ctime_nsec: st.st_ctimespec.tv_nsec,
-                mtime_sec: st.st_mtimespec.tv_sec,
-                mtime_nsec: st.st_mtimespec.tv_nsec,
-                dev: st.st_dev as u64,
-                ino: st.st_ino as u64,
-                uid: st.st_uid,
-                gid: st.st_gid,
-                size: st.st_size as u64,
-                mode: st.st_mode as u32,
-            }
+        Self {
+            ctime_sec: st.st_ctime as i64,
+            ctime_nsec: st.st_ctime_nsec as i64,
+            mtime_sec: st.st_mtime as i64,
+            mtime_nsec: st.st_mtime_nsec as i64,
+            dev: st.st_dev as u64,
+            ino: st.st_ino as u64,
+            uid: st.st_uid,
+            gid: st.st_gid,
+            size: st.st_size as u64,
+            mode: st.st_mode as u32,
         }
     }
 }
