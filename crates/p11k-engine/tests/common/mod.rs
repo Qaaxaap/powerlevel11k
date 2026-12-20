@@ -42,21 +42,23 @@ pub(crate) fn assert_on_path(program: &str) {
     );
 }
 
-/// The default pane size for a test session. Headers include the working directory, and Nix
-/// builds run under a long `/nix/var/nix/builds/...` path on macOS, where an 80-column default
-/// would wrap the header onto the input row. Widen on macOS when the cwd needs it; callers that
-/// care about a fixed size pass it explicitly.
+/// The default pane size for a test session. Headers include the working directory, and both
+/// Nix builds and GitHub runners use long paths (`/nix/var/nix/builds/...`, `/home/runner/work/...`)
+/// where an 80-column default would wrap the header or the input row. Widen when the cwd needs
+/// it; callers that care about a fixed size pass it explicitly.
 pub(crate) fn default_size() -> (u16, u16) {
-    let cols = if cfg!(target_os = "macos") {
-        let cwd_width = std::env::current_dir()
-            .map(|cwd| cwd.to_string_lossy().chars().count())
-            .unwrap_or(0);
-        u16::try_from(cwd_width.saturating_add(30))
-            .unwrap_or(u16::MAX)
-            .max(80)
-    } else {
-        80
-    };
+    let cwd_width = std::env::current_dir()
+        .map(|cwd| cwd.to_string_lossy().chars().count())
+        .unwrap_or(0);
+    default_size_for_cwd_width(cwd_width)
+}
+
+/// The default size for a cwd of `cwd_width` characters, split out so the long-checkout rule
+/// can be tested without changing the process directory.
+pub(crate) fn default_size_for_cwd_width(cwd_width: usize) -> (u16, u16) {
+    let cols = u16::try_from(cwd_width.saturating_add(30))
+        .unwrap_or(u16::MAX)
+        .max(80);
     (cols, 24)
 }
 

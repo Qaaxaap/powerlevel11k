@@ -401,3 +401,17 @@ left = [[{{ text = "$(touch {})" }}]]
     );
     let _ = std::fs::remove_file(&marker);
 }
+
+/// GitHub's Linux and Intel macOS runners work in a 64-column checkout path. A header row such
+/// as `R>  RECOVER#3@<cwd>` must fit, or the terminal wraps it and shifts the input row.
+#[test]
+fn default_pane_leaves_room_for_a_long_checkout_path() {
+    assert_eq!(default_size_for_cwd_width(0), (80, 24));
+    assert_eq!(default_size_for_cwd_width(20), (80, 24));
+    assert_eq!(default_size_for_cwd_width(64), (94, 24));
+    let cols = usize::from(default_size_for_cwd_width(64).0);
+    assert!(
+        cols > 4 + 10 + 64,
+        "a recovered async header would reach the right edge: {cols} columns"
+    );
+}
