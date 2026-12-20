@@ -2,7 +2,11 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+      # Temporary: run CI on the macOS refactor branch before it lands on main. Drop this
+      # entry once the branch is merged.
+      - refactor/core
   pull_request:
 
 # One run per branch: a push to a pull request branch and the pull_request event would otherwise
