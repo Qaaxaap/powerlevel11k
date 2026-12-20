@@ -31,7 +31,7 @@ The devShell exports `LOCALE_ARCHIVE` on Linux so the proxy tests can run under 
 
 `p11k-gitstatus` is a placeholder for the planned VCS rewrite and is not used by the engine yet. It does not build on macOS, so the engine's dependency on it is gated to non-macOS targets, and `just test`, `just lint`, `just msrv` and the Nix check exclude the crate on macOS. Linux still builds and tests it.
 
-CI installs Nix 2.35 on macOS because Nix 2.36 has no x86_64-darwin installer. Its `nix develop` resolves `nixpkgs#bashInteractive` for the host before starting the shell; the default `nixpkgs` registry points at unstable, which has no x86_64-darwin, so on Intel macOS it would fall back to macOS bash 3.2 and fail to parse the nixpkgs stdenv setup script. The macOS CI steps therefore add `nixpkgs` to the Nix registry pointing at `nixpkgs-26.05-darwin` before running `nix develop`.
+CI installs Nix 2.35 on macOS because Nix 2.36 has no x86_64-darwin installer. Its `nix develop` resolves `nixpkgs#bashInteractive` from the flake's `nixpkgs` input before starting the shell; that input is unstable, which has no x86_64-darwin, so on Intel macOS it falls back to macOS bash 3.2 and fails to parse the nixpkgs stdenv setup script. The macOS CI steps therefore put the Nix bash 5 from the installer closure first on `PATH` before running `nix develop`.
 
 To run the engine straight from a build:
 

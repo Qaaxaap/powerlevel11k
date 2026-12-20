@@ -157,15 +157,16 @@ jobs:
           key: cargo-${{ runner.arch }}-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
             cargo-${{ runner.arch }}-${{ runner.os }}-
-      # `nix develop` resolves `nixpkgs#bashInteractive` for the host before starting the shell.
-      # The default nixpkgs registry points at unstable, which has no x86_64-darwin, so on Intel
-      # macOS it falls back to macOS bash 3.2 and fails to parse the nixpkgs stdenv setup script.
-      # Point the registry at the same branch the flake uses for Darwin.
+      # `nix develop` resolves `nixpkgs#bashInteractive` from the flake's `nixpkgs` input
+      # (unstable) before starting the shell. That input has no x86_64-darwin, so on Intel macOS
+      # it falls back to macOS bash 3.2, which cannot parse the nixpkgs stdenv setup script.
+      # Put the Nix bash 5 from the installer closure first on PATH.
       - name: Test
         if: needs.changes.outputs.code == 'true'
         run: |
           if [ "${{ matrix.os }}" = "darwin" ]; then
-            nix registry add nixpkgs github:NixOS/nixpkgs/nixpkgs-26.05-darwin
+            nix_bash="$(find /nix/store -maxdepth 2 -type d -path '*-bash-5.*/bin' -print -quit)"
+            export PATH="$nix_bash:$PATH"
           fi
           nix develop --command just test
       # Build the Nix package on macOS as well: the Linux `nix` job covers the Linux package,
@@ -173,7 +174,8 @@ jobs:
       - name: Package
         if: needs.changes.outputs.code == 'true' && matrix.os == 'darwin'
         run: |
-          nix registry add nixpkgs github:NixOS/nixpkgs/nixpkgs-26.05-darwin
+          nix_bash="$(find /nix/store -maxdepth 2 -type d -path '*-bash-5.*/bin' -print -quit)"
+          export PATH="$nix_bash:$PATH"
           nix develop --command just nix-verify
 
   # The devShell pins the toolchain, but a flake mistake could hide that. This job uses the

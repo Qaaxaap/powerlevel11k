@@ -50,12 +50,13 @@ jobs:
           gc-max-store-size-macos: 3G
       # The build needs zig and cargo-zigbuild, both pinned in the flake, so it runs in the
       # devShell like every other task.
-      # See the test job in ci.yml: `nix develop` needs a nixpkgs registry that still has
-      # x86_64-darwin so it can pick a Nix bash 5 instead of macOS bash 3.2.
+      # See the test job in ci.yml: on Intel macOS `nix develop` falls back to macOS bash 3.2
+      # because the flake's unstable nixpkgs input has no x86_64-darwin. Use the Nix bash 5.
       - name: Build
         run: |
           if [ "${{ contains(matrix.target, 'apple-darwin') }}" = "true" ]; then
-            nix registry add nixpkgs github:NixOS/nixpkgs/nixpkgs-26.05-darwin
+            nix_bash="$(find /nix/store -maxdepth 2 -type d -path '*-bash-5.*/bin' -print -quit)"
+            export PATH="$nix_bash:$PATH"
           fi
           nix develop --command just dist ${{ matrix.target }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
