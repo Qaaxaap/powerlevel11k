@@ -1,34 +1,43 @@
-//! p11k-gitstatus — a byte-compatible Rust reimplementation of the
-//! gitstatusd wire protocol (v1.5.5).
+//! In-process git status and repository fields for p11k's VCS segment.
 //!
-//! The daemon can replace the original gitstatusd behind powerlevel10k /
-//! gitstatus.plugin.zsh without any changes: set `GITSTATUS_DAEMON` to it.
+//! This crate replaces the old gitstatusd-compatible daemon: it has no protocol, no daemon and no
+//! command-line options. One [`VcsCache`] lives in the engine worker and answers blocking
+//! [`VcsCache::query`] calls from the prompt's working directory. The returned [`VcsStatus`]
+//! carries the full data set behind p10k's git VCS segment (including action, tags, stash, push
+//! remote and index flags) plus p11k's extras such as object/ref format and unknown-count
+//! presence. The crate supports SHA-256 and reftable through libgit2 2.0.
 //!
-//! # Modules
+//! The scan is read-only: it reads `.git/index` and the worktree, never writes the index or the
+//! worktree. Worktree counts are computed by a custom stat/readdir scanner with per-directory
+//! untracked caches and content confirmation; libgit2 is used for repository plumbing and for
+//! filtered content hashes, not for its status API.
 //!
-//! | Module | Purpose |
-//! |---|---|---|
-//! | [`protocol`] | Wire format: separators, requests, responses, handshake, SafePrint |
-//! | [`options`] | Command-line arguments and exit codes |
-//! | [`daemon`] | Process lifecycle: FIFO, pgid handshake, liveness, main loop |
-//! | [`repo`] | Repo handle and LRU cache |
-//! | [`index`] | git index parsing and dirty-candidate scan (performance core) |
-//! | [`scan`] | Worktree traversal (root-fd fstatat, untracked-cache pruning) |
-//! | [`untracked_cache`] | CheckDirMtime probe and untracked cache |
+//! ```no_run
+//! use p11k_gitstatus::{Query, QueryOptions, VcsCache};
 //!
-//! # Performance
-//!
-//! Hot path for clean repos should stay in the tens-of-milliseconds range;
-//! benchmark against the C++ original (see CONTRIBUTING.md "Performance
-//! contract"). Key points: parallel index shards, early exit, directory-stack
-//! reuse, untracked-cache pruning.
+//! let mut cache = VcsCache::new();
+//! let options = QueryOptions::default();
+//! let query = Query {
+//!     cwd: std::path::Path::new("."),
+//!     options: &options,
+//!     cancel: &|| false,
+//! };
+//! if let Ok(p11k_gitstatus::QueryOutcome::Status(status)) = cache.query(&query) {
+//!     println!("{}", status.branch.unwrap_or_default());
+//! }
+//! ```
 
-pub mod daemon;
-pub mod index;
-mod index_stats;
-pub mod options;
-pub mod protocol;
-pub mod repo;
-pub mod scan;
+mod error;
+mod fields;
+mod git;
+mod index;
+mod options;
+mod repo;
+mod scan;
+mod staged;
 mod sys;
-pub mod untracked_cache;
+
+pub use error::{Error, Result};
+pub use fields::{ObjectFormat, Presence, RefFormat, VcsStatus};
+pub use options::QueryOptions;
+pub use repo::{Query, QueryOutcome, VcsCache};

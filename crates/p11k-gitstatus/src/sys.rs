@@ -1,313 +1,234 @@
-//! Safe wrappers for the libc calls this crate makes.
+//! Low-level filesystem and libgit2 helpers for the hot scan path.
 //!
-//! Every `unsafe` block lives here with its safety argument; call sites use plain Rust values.
-//! The wrappers keep the callers' expectations: errno as `io::Error`, and descriptors the
-//! caller owns and must close.
+//! `unsafe` is confined to this module. The `statat` call goes through `rustix`; the only raw FFI
+//! is `git_repository_hashfile`, which libgit2 2.0 provides but `git2-rs` does not bind. The
+//! declaration mirrors `git2/repository.h` and is linked against the vendored libgit2 that `git2`
+//! already builds. Keeping the hash in libgit2 is what makes content confirmation respect
+//! `.gitattributes` filters and the repository's object format (SHA-1 or SHA-256).
 
-use std::ffi::{CStr, CString, OsStr};
-use std::io;
-use std::os::fd::RawFd;
+use std::ffi::{CString, OsStr, c_char, c_int, c_void};
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-/// A NUL-terminated copy of `path`. A path with an interior NUL cannot reach a syscall.
-pub fn cpath(path: &Path) -> io::Result<CString> {
-    CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the path contains a NUL byte"))
+use git2::{Binding, ObjectFormat, ObjectType, Oid, Repository};
+use rustix::fs::{AtFlags, Mode, OFlags, Stat};
+
+use crate::error::{Error, Result};
+
+/// Stat fields compared against the index. The index stores them truncated to 32 bits for
+/// inode/size/mtime seconds; see [`DiskStat::from_stat`] and the comparison helpers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct DiskStat {
+    pub(crate) ctime_sec: i64,
+    pub(crate) ctime_nsec: i64,
+    pub(crate) mtime_sec: i64,
+    pub(crate) mtime_nsec: i64,
+    pub(crate) dev: u64,
+    pub(crate) ino: u64,
+    pub(crate) uid: u32,
+    pub(crate) gid: u32,
+    pub(crate) size: u64,
+    pub(crate) mode: u32,
 }
 
-/// `stat(2)`.
-pub fn stat(path: &Path) -> io::Result<libc::stat> {
-    let path = cpath(path)?;
-    let mut st = zeroed_stat();
-    // SAFETY: `path` is NUL-terminated and `st` is a valid, writable buffer.
-    if unsafe { libc::stat(path.as_ptr(), &mut st) } == 0 {
-        Ok(st)
-    } else {
-        Err(io::Error::last_os_error())
+impl DiskStat {
+    #[cfg_attr(target_os = "macos", allow(clippy::unnecessary_cast))]
+    pub(crate) fn from_stat(st: &Stat) -> Self {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            Self {
+                ctime_sec: st.st_ctime,
+                ctime_nsec: st.st_ctime_nsec as i64,
+                mtime_sec: st.st_mtime,
+                mtime_nsec: st.st_mtime_nsec as i64,
+                dev: st.st_dev,
+                ino: st.st_ino,
+                uid: st.st_uid,
+                gid: st.st_gid,
+                size: st.st_size as u64,
+                mode: st.st_mode,
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Self {
+                ctime_sec: st.st_ctimespec.tv_sec,
+                ctime_nsec: st.st_ctimespec.tv_nsec,
+                mtime_sec: st.st_mtimespec.tv_sec,
+                mtime_nsec: st.st_mtimespec.tv_nsec,
+                dev: st.st_dev as u64,
+                ino: st.st_ino as u64,
+                uid: st.st_uid,
+                gid: st.st_gid,
+                size: st.st_size as u64,
+                mode: st.st_mode as u32,
+            }
+        }
     }
 }
 
-/// `lstat(2)`.
-pub fn lstat(path: &Path) -> io::Result<libc::stat> {
-    let path = cpath(path)?;
-    let mut st = zeroed_stat();
-    // SAFETY: `path` is NUL-terminated and `st` is a valid, writable buffer.
-    if unsafe { libc::lstat(path.as_ptr(), &mut st) } == 0 {
-        Ok(st)
-    } else {
-        Err(io::Error::last_os_error())
+/// Directory mtime/identity used to decide whether an untracked directory cache entry is still
+/// valid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct DirStamp {
+    pub(crate) mtime_sec: i64,
+    pub(crate) mtime_nsec: i64,
+    pub(crate) ino: u64,
+    pub(crate) dev: u64,
+}
+
+impl DirStamp {
+    fn from_stat(st: &Stat) -> Self {
+        let d = DiskStat::from_stat(st);
+        Self {
+            mtime_sec: d.mtime_sec,
+            mtime_nsec: d.mtime_nsec,
+            ino: d.ino,
+            dev: d.dev,
+        }
     }
 }
 
-/// `fstat(2)`.
-pub fn fstat(fd: RawFd) -> io::Result<libc::stat> {
-    let mut st = zeroed_stat();
-    // SAFETY: `st` is a valid, writable buffer.
-    if unsafe { libc::fstat(fd, &mut st) } == 0 {
-        Ok(st)
-    } else {
-        Err(io::Error::last_os_error())
-    }
+/// Open the worktree root as a directory descriptor. All stat calls in the tracked scan are
+/// relative to this descriptor, so no path is allocated per file on the hot path.
+pub(crate) fn open_root(workdir: &Path) -> std::io::Result<OwnedFd> {
+    rustix::fs::open(
+        workdir,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(std::io::Error::from)
 }
 
-/// `fstatat(dirfd, path, AT_SYMLINK_NOFOLLOW)`. `path` must be NUL-terminated.
-pub fn fstatat(dirfd: RawFd, path: &[u8]) -> io::Result<libc::stat> {
-    let mut st = zeroed_stat();
-    // SAFETY: index and readdir paths keep their NUL terminator, so `path` is a valid C string;
-    // `st` is a valid, writable buffer.
-    if unsafe {
-        libc::fstatat(
-            dirfd,
-            path.as_ptr().cast(),
-            &mut st,
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    } == 0
-    {
-        Ok(st)
-    } else {
-        Err(io::Error::last_os_error())
-    }
+/// Stat a NUL-terminated path relative to `root`, without following symlinks.
+pub(crate) fn stat_at(root: &OwnedFd, rel_nul: &[u8]) -> std::io::Result<Stat> {
+    let c = std::ffi::CStr::from_bytes_with_nul(rel_nul)
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    rustix::fs::statat(root, c, AtFlags::SYMLINK_NOFOLLOW).map_err(std::io::Error::from)
 }
 
-/// `open(path, O_DIRECTORY | O_CLOEXEC)`.
-pub fn open_dir(path: &Path) -> io::Result<RawFd> {
-    let path = cpath(path)?;
-    // SAFETY: `path` is NUL-terminated.
-    let fd = unsafe {
-        libc::open(
+/// Stat the worktree root itself, for its directory mtime.
+pub(crate) fn stat_root(root: &OwnedFd) -> std::io::Result<DirStamp> {
+    rustix::fs::fstat(root)
+        .map(|st| DirStamp::from_stat(&st))
+        .map_err(std::io::Error::from)
+}
+
+/// Turn a `stat` result into the cache/index comparison form.
+pub(crate) fn disk_stat(st: &Stat) -> DiskStat {
+    DiskStat::from_stat(st)
+}
+
+pub(crate) fn dir_stamp(st: &Stat) -> DirStamp {
+    DirStamp::from_stat(st)
+}
+
+#[repr(C)]
+struct RawOid {
+    kind: u8,
+    id: [u8; 32],
+}
+
+// `git_repository_hashfile` is declared in git2/repository.h and exported by the vendored
+// libgit2. `git2-rs` does not wrap it. The argument types are: git_oid* out, git_repository* repo
+// (opaque pointer), const char* path, git_object_t (C int), const char* as_path.
+unsafe extern "C" {
+    fn git_repository_hashfile(
+        out: *mut RawOid,
+        repo: *mut c_void,
+        path: *const c_char,
+        kind: c_int,
+        as_path: *const c_char,
+    ) -> c_int;
+}
+
+// GIT_OBJECT_BLOB from git2/object.h.
+const GIT_OBJECT_BLOB: c_int = 3;
+
+/// Hash a regular file using the repository's filters and object format, without writing to the
+/// object database. `rel` is worktree-relative, without a leading slash or NUL.
+pub(crate) fn hash_worktree_file(repo: &Repository, rel: &[u8]) -> Result<Oid> {
+    let path = CString::new(rel).map_err(|_| Error::Io {
+        path: Path::new(OsStr::from_bytes(rel)).to_path_buf(),
+        source: std::io::Error::from(std::io::ErrorKind::InvalidInput),
+    })?;
+    let mut out = RawOid {
+        kind: 0,
+        id: [0u8; 32],
+    };
+    // SAFETY: `repo` is a live repository handle; `path` and the same path as `as_path` are valid
+    // C strings for the duration of the call; `out` is a stack `git_oid` with the C layout.
+    let rc = unsafe {
+        git_repository_hashfile(
+            &mut out,
+            repo.raw().cast::<c_void>(),
             path.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            GIT_OBJECT_BLOB,
+            path.as_ptr(),
         )
     };
-    if fd >= 0 {
-        Ok(fd)
-    } else {
-        Err(io::Error::last_os_error())
+    if rc != 0 {
+        return Err(Error::Git(git2::Error::from_str(&format!(
+            "git_repository_hashfile failed for {}",
+            Path::new(OsStr::from_bytes(rel)).display()
+        ))));
     }
-}
-
-/// `openat(dirfd, path, O_DIRECTORY | O_CLOEXEC)`. `path` must be NUL-terminated.
-pub fn open_dir_at(dirfd: RawFd, path: &[u8]) -> io::Result<RawFd> {
-    // SAFETY: `path` is NUL-terminated (index and readdir paths keep the terminator).
-    let fd = unsafe {
-        libc::openat(
-            dirfd,
-            path.as_ptr().cast(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        )
+    let len = match repo.object_format() {
+        ObjectFormat::Sha1 => 20,
+        ObjectFormat::Sha256 => 32,
+        _ => {
+            return Err(Error::Git(git2::Error::from_str(
+                "unsupported repository object format",
+            )));
+        }
     };
-    if fd >= 0 {
-        Ok(fd)
+    Oid::from_bytes(&out.id[..len]).map_err(Error::Git)
+}
+
+/// Hash a symlink as the blob that contains its target bytes. libgit2 treats the link target as
+/// the blob contents and does not follow the link.
+pub(crate) fn hash_symlink(repo: &Repository, workdir: &Path, rel: &[u8]) -> Result<Oid> {
+    let path = workdir.join(OsStr::from_bytes(rel));
+    let target = std::fs::read_link(&path).map_err(|e| Error::io(&path, e))?;
+    Oid::hash_object_ext(
+        ObjectType::Blob,
+        target.as_os_str().as_bytes(),
+        repo.object_format(),
+    )
+    .map_err(Error::Git)
+}
+
+/// Convert the index's 32-bit size view into the value Git compares (`munge_st_size`).
+pub(crate) fn munge_st_size(size: u64) -> u32 {
+    let truncated = size as u32;
+    if truncated == 0 && size != 0 {
+        0x8000_0000
     } else {
-        Err(io::Error::last_os_error())
+        truncated
     }
 }
 
-/// `dup(2)`.
-pub fn dup(fd: RawFd) -> io::Result<RawFd> {
-    // SAFETY: `dup` takes a descriptor and has no pointer arguments.
-    let dup = unsafe { libc::dup(fd) };
-    if dup >= 0 {
-        Ok(dup)
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-/// `close(2)`. A descriptor the process no longer uses is closed even when the call reports an
-/// error; callers that care about the error keep it.
-pub fn close(fd: RawFd) -> io::Result<()> {
-    // SAFETY: `close` takes a descriptor and has no pointer arguments.
-    if unsafe { libc::close(fd) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-/// One `readdir(3)` entry. The name keeps its NUL terminator: the scanner passes it to
-/// [`fstatat`] unchanged.
-pub struct DirEntry {
-    pub name: Vec<u8>,
-    pub is_dir: bool,
-}
-
-/// `dup` + `fdopendir` + `readdir` + `closedir`, skipping `.` and `..`.
+/// Strip the password and username from a URL for display and remote-icon matching.
 ///
-/// `fd` stays open; the duplicate is what the directory stream takes.
-pub fn read_dir(fd: RawFd) -> io::Result<Vec<DirEntry>> {
-    let dup_fd = dup(fd)?;
-    // SAFETY: on success `fdopendir` takes ownership of `dup_fd`.
-    let dirp = unsafe { libc::fdopendir(dup_fd) };
-    if dirp.is_null() {
-        let err = io::Error::last_os_error();
-        // SAFETY: on failure `fdopendir` did not take the descriptor.
-        let _ = unsafe { libc::close(dup_fd) };
-        return Err(err);
-    }
-    let mut entries = Vec::new();
-    loop {
-        // SAFETY: `dirp` is a valid stream until it is closed below.
-        let ent = unsafe { libc::readdir(dirp) };
-        if ent.is_null() {
-            break;
-        }
-        // SAFETY: a non-null `readdir` result points to the stream's current entry, whose name
-        // is NUL-terminated.
-        let name_bytes = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) }.to_bytes();
-        if name_bytes == b"." || name_bytes == b".." {
-            continue;
-        }
-        // SAFETY: a non-null `readdir` result points to a valid `dirent`.
-        let is_dir = unsafe { (*ent).d_type == libc::DT_DIR };
-        let mut name = name_bytes.to_vec();
-        name.push(0);
-        entries.push(DirEntry { name, is_dir });
-    }
-    // SAFETY: `dirp` came from `fdopendir` and is closed exactly once.
-    let _ = unsafe { libc::closedir(dirp) };
-    Ok(entries)
-}
-
-/// `mkdtemp(3)`: create a unique directory from a template ending in `XXXXXX`.
-pub fn mkdtemp(template: &Path) -> io::Result<PathBuf> {
-    let mut buf = template.as_os_str().as_bytes().to_vec();
-    buf.push(0);
-    // SAFETY: `buf` is a mutable, NUL-terminated template; `mkdtemp` rewrites it in place.
-    let ptr = unsafe { libc::mkdtemp(buf.as_mut_ptr().cast()) };
-    if ptr.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `mkdtemp` returns a pointer into the NUL-terminated template it modified.
-    let path = unsafe { CStr::from_ptr(ptr) }.to_bytes().to_vec();
-    Ok(PathBuf::from(OsStr::from_bytes(&path)))
-}
-
-/// `mkdir(2)`.
-pub fn mkdir(path: &Path, mode: u32) -> io::Result<()> {
-    let path = cpath(path)?;
-    // SAFETY: `path` is NUL-terminated.
-    if unsafe { libc::mkdir(path.as_ptr(), mode) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-/// `open(path, O_CREAT | O_WRONLY | O_CLOEXEC, mode)`, the probe's touch file.
-pub fn create_file(path: &Path, mode: u32) -> io::Result<RawFd> {
-    let path = cpath(path)?;
-    // SAFETY: `path` is NUL-terminated.
-    let fd = unsafe {
-        libc::open(
-            path.as_ptr(),
-            libc::O_CREAT | libc::O_WRONLY | libc::O_CLOEXEC,
-            mode,
-        )
+/// Only the `scheme://userinfo@host` form is rewritten. SCP-style `user@host:path` URLs keep the
+/// username because it is not a secret in that form.
+pub(crate) fn strip_url_credentials(url: &str) -> String {
+    let Some(scheme_end) = url.find("://") else {
+        return url.to_string();
     };
-    if fd >= 0 {
-        Ok(fd)
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-/// `rmdir(2)`.
-pub fn rmdir(path: &Path) -> io::Result<()> {
-    let path = cpath(path)?;
-    // SAFETY: `path` is NUL-terminated.
-    if unsafe { libc::rmdir(path.as_ptr()) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-/// `unlink(2)`.
-pub fn unlink(path: &Path) -> io::Result<()> {
-    let path = cpath(path)?;
-    // SAFETY: `path` is NUL-terminated.
-    if unsafe { libc::unlink(path.as_ptr()) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-/// `time(2)`, in seconds.
-pub fn time_seconds() -> i64 {
-    // SAFETY: a null pointer asks `time` for the current time instead of writing through it.
-    unsafe { libc::time(std::ptr::null_mut()) }
-}
-
-/// `poll(2)`. `EINTR` surfaces as [`io::ErrorKind::Interrupted`].
-pub fn poll(fds: &mut [libc::pollfd], timeout_ms: i32) -> io::Result<usize> {
-    // SAFETY: `fds` is a valid slice of `pollfd`; `poll` does not keep the pointer.
-    let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
-    if ready >= 0 {
-        Ok(ready as usize)
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-/// `read(2)`.
-pub fn read(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
-    // SAFETY: `buf` is a valid, writable slice.
-    let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
-    if n >= 0 {
-        Ok(n as usize)
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-/// `write(2)`.
-pub fn write(fd: RawFd, buf: &[u8]) -> io::Result<usize> {
-    // SAFETY: `buf` is a valid slice.
-    let n = unsafe { libc::write(fd, buf.as_ptr().cast(), buf.len()) };
-    if n >= 0 {
-        Ok(n as usize)
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-/// `fcntl(fd, F_GETLK, &mut fl)`.
-pub fn fcntl_getlk(fd: RawFd, fl: &mut libc::flock) -> io::Result<()> {
-    // SAFETY: `fl` is a valid, writable `flock`.
-    if unsafe { libc::fcntl(fd, libc::F_GETLK, fl) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-/// `kill(pid, sig)`.
-pub fn kill(pid: i32, sig: i32) -> io::Result<()> {
-    // SAFETY: `kill` has no pointer arguments.
-    if unsafe { libc::kill(pid, sig) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-/// `pipe(2)`, returning the read and write ends.
-#[cfg(test)]
-pub fn pipe() -> io::Result<(RawFd, RawFd)> {
-    let mut fds = [0; 2];
-    // SAFETY: `fds` is a valid array of two descriptors.
-    if unsafe { libc::pipe(fds.as_mut_ptr()) } == 0 {
-        Ok((fds[0], fds[1]))
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-fn zeroed_stat() -> libc::stat {
-    // SAFETY: all-zero is a valid initial value for `stat`; the call fills it.
-    unsafe { std::mem::zeroed() }
+    let authority_start = scheme_end + 3;
+    let authority_end = url[authority_start..]
+        .find(['/', '?', '#'])
+        .map(|i| authority_start + i)
+        .unwrap_or(url.len());
+    let authority = &url[authority_start..authority_end];
+    let Some(at) = authority.rfind('@') else {
+        return url.to_string();
+    };
+    let mut out = String::with_capacity(url.len());
+    out.push_str(&url[..authority_start]);
+    out.push_str(&authority[at + 1..]);
+    out.push_str(&url[authority_end..]);
+    out
 }

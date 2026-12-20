@@ -1,6 +1,6 @@
 [package]
 name = "p11k-gitstatus"
-description = "Byte-compatible Rust reimplementation of the gitstatusd protocol and engine"
+description = "In-process git status and repository fields for the p11k VCS segment"
 version.workspace = true
 publish = false
 edition.workspace = true
@@ -8,25 +8,23 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-# The performance core (openat/fstatat/fcntl/kill/getpgrp) needs libc.
-libc.workspace = true
-# git object model (HEAD/branches/remotes/tags/stashes/commit messages/revwalk), matching the
-# original's use of libgit2. The performance core (index parsing and scanning) sits on top of it,
-# written by hand.
+# Git object/ref/config plumbing. libgit2 2.0 brings SHA-256, reftable and worktreeConfig;
+# the status scan itself is implemented in this crate and does not use libgit2's status API.
 git2 = { workspace = true, features = ["vendored-libgit2"] }
-log = "0.4.35"
-env_logger = "0.11.12"
+log = "0.4"
+# Portable openat/fstatat wrappers for the tracked-file scan.
+rustix = { version = "1", features = ["fs"] }
+thiserror = "2"
 
 [dev-dependencies]
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 iai-callgrind = "0.16.2"
-# Temporary directories for tests.
 tempfile = "3"
 
 [[bench]]
-name = "build_fields_criterion"
+name = "query_criterion"
 harness = false
 
 [[bench]]
-name = "build_fields_iai"
+name = "query_iai"
 harness = false

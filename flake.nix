@@ -271,12 +271,6 @@
         pkgs:
         let
           rustPlatform = rustPlatformFor pkgs;
-          # See the gitstatus note in CONTRIBUTING.md. cargo test --exclude needs --workspace.
-          withoutGitstatus = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [
-            "--workspace"
-            "--exclude"
-            "p11k-gitstatus"
-          ];
         in
         {
           default = rustPlatform.buildRustPackage {
@@ -287,15 +281,11 @@
             # The checks serve developers, not release artifacts: build them in the debug profile
             # so they skip the release optimization pass.
             buildType = "debug";
-            # The build phase has to exclude gitstatus as well: `cargo build` at the workspace
-            # root otherwise compiles it before the test phase runs.
-            cargoBuildFlags = withoutGitstatus;
             # Match `just test`: the test-only async segments are compiled in for the test build.
             cargoTestFlags = [
               "--features"
               "p11k-engine/test-segments"
-            ]
-            ++ withoutGitstatus;
+            ];
             nativeBuildInputs = with pkgs; [
               pkg-config
               cmake
@@ -354,7 +344,7 @@
             src = self;
             cargoLock.lockFile = ./Cargo.lock;
             # Only the engine ships; without this, `cargo build` at the workspace root would
-            # compile the placeholder gitstatus crate and install every workspace binary.
+            # install every workspace binary.
             cargoBuildFlags = [
               "-p"
               "p11k-engine"

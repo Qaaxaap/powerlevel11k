@@ -20,16 +20,11 @@ pub fn run() -> Result<()> {
         .with_context(|| format!("cannot install Rust {msrv} with rustup"))?;
     // The test-segments feature is additive: the enabled check compiles every default target
     // plus the test-only segments, so one pass covers both.
-    let mut command = cmd!(
+    cmd!(
         sh,
         "cargo +{msrv} check --workspace --all-targets --locked --features p11k-engine/test-segments"
-    );
-    // The gitstatus crate is a placeholder for the VCS rewrite and does not build on macOS yet.
-    if cfg!(target_os = "macos") {
-        command = command.arg("--exclude").arg("p11k-gitstatus");
-    }
-    command
-        .run()
-        .with_context(|| format!("cannot check with Rust {msrv}; is rustup on PATH?"))?;
+    )
+    .run()
+    .with_context(|| format!("cannot check with Rust {msrv}; is rustup on PATH?"))?;
     Ok(())
 }

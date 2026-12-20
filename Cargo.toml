@@ -13,7 +13,7 @@ rust-version = "1.95"
 [workspace.dependencies]
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"
-git2 = "0.21"
+git2 = "0.22.0-rc.1"
 portable-pty = "0.9"
 unicode-width = "0.2"
 unicode-segmentation = "1"

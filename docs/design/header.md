@@ -64,7 +64,7 @@ Not covered by the survey:
 - A header wider than the terminal wraps, which moves the input line down. Width calculation and truncation belong to the render work.
 - Other prompt managers (powerlevel10k, oh-my-posh, starship) replace the same prompt and must not run at the same time.
 - ble.sh passed the basic matrix. Other plugins that replace or wrap the bash line editor can change redraw timing and need their own tests.
-- The old interactive survey covers Linux only; it was not repeated on macOS. The automated suite (`just verify` and `nix flake check`) runs on Linux and Intel macOS, verified on a macOS 14 Sonoma VM; Apple Silicon macOS runs the same suite in CI. The `p11k-gitstatus` placeholder crate is excluded from the macOS run while the VCS rewrite is pending.
+- The old interactive survey covers Linux only; it was not repeated on macOS. The automated suite (`just verify` and `nix flake check`) runs on Linux and Intel macOS, verified on a macOS 14 Sonoma VM; Apple Silicon macOS runs the same suite in CI.
 
 ## References
 

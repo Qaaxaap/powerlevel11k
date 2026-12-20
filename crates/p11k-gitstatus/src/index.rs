@@ -1,322 +1,462 @@
-//! git index parsing and dirty-candidate scan (performance core, mirrors
-//! index.cc).
+//! Index snapshot and directory tree for the worktree scan.
 //!
-//! Strategy (same algorithm, not same code):
-//!
-//! 1. **Build the tree**: index entries (path-sorted by git) become a
-//!    directory tree of [`IndexDir`] via a stack algorithm (InitDirs'
-//!    CommonDir common-prefix method).
-//! 2. **Shard**: `16 * num_threads` shards with a minimum shard weight of
-//!    512, split by directory weight (InitSplits). Each shard is scanned by
-//!    one scoped thread via [`Index::get_dirty_candidates`]; shards never
-//!    overlap directories (each gets its own `&mut [IndexDir]`).
-//! 3. **Dirty detection calls no git**: `fstatat(root_fd, rel_path,
-//!    AT_SYMLINK_NOFOLLOW)` compares the on-disk stat against the index
-//!    record ([`is_modified`]); no directory opens on the hot path (see
-//!    scan.rs).
-//! 4. **Candidates**: modified / deleted / new (untracked) / unreadable.
-//!    Collected fully, sorted, deduped, then handed to the repo layer for
-//!    the precise diff (the original also collects first, then runs
-//!    git_diff_index_to_workdir).
-//!
-//! # Embedded NUL in paths
-//!
-//! [`IndexEntry::path`] and [`IndexDir::path`] keep a trailing NUL byte
-//! (visible length = len - 1): `fstatat`/`openat` take the pointer directly,
-//! zero allocation. This is the Rust equivalent of the original's Arena
-//! layout (d_type at `[-1]`, NUL-terminated).
+//! The tree mirrors the index's path set, not the working tree: every directory that is tracked
+//! (or an ancestor of a tracked path) gets a node, and each node lists the tracked file names and
+//! subdirectory names it contains. The heat of the scan is one `statat` per tracked file plus one
+//! `statat` per directory; `readdir` runs only for directories whose cached mtime stamp no longer
+//! matches.
 
-use crate::scan::{self, ScanOpts};
-use std::os::fd::RawFd;
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 
-/// Repo capability bits (index.cc RepoCaps). precompose_unicode (macOS HFS+
-/// normalization) is TODO(macOS), not implemented in phase 1.
-#[derive(Clone, Copy)]
-pub struct RepoCaps {
-    /// core.filemode.
-    pub trust_filemode: bool,
-    /// core.symlinks.
-    pub has_symlinks: bool,
-    /// Case sensitivity (!core.ignorecase).
-    pub case_sensitive: bool,
+use git2::{Index as GitIndex, IndexEntryExtendedFlag, IndexEntryFlag, Oid};
+
+use crate::sys::{DirStamp, DiskStat, disk_stat};
+
+/// One index entry copied out of libgit2. Paths carry a trailing NUL so `statat` can pass the
+/// bytes straight to the kernel without allocating.
+#[derive(Clone, Debug)]
+pub(crate) struct IndexEntry {
+    pub(crate) path: Vec<u8>,
+    pub(crate) mtime_sec: i64,
+    pub(crate) mtime_nsec: i64,
+    pub(crate) ino: u32,
+    pub(crate) file_size: u32,
+    pub(crate) mode: u32,
+    pub(crate) oid: Oid,
+    pub(crate) stage: u16,
+    pub(crate) flags: u16,
+    pub(crate) flags_extended: u16,
 }
 
-/// Index entry (copied from a git2 IndexEntry).
-pub struct IndexEntry {
-    /// Full relative path, NUL-terminated (see module docs).
-    pub path: Vec<u8>,
-    pub ino: u32,
-    pub fsize: u32,
-    pub mtime_sec: i32,
-    pub mtime_nsec: u32,
-    pub mode: u32,
-    /// GIT_INDEX_ENTRY_STAGE (non-zero = conflict entry, always a candidate).
-    pub stage: u16,
-    /// GIT_INDEX_ENTRY_EXTENDED bits: SKIP_WORKTREE / INTENT_TO_ADD.
-    pub flags_extended: u16,
+impl IndexEntry {
+    fn from_git(e: &git2::IndexEntry, path: Vec<u8>) -> Self {
+        let idx = |t: git2::IndexTime| (i64::from(t.seconds()), i64::from(t.nanoseconds()));
+        let (mtime_sec, mtime_nsec) = idx(e.mtime);
+        Self {
+            path,
+            mtime_sec,
+            mtime_nsec,
+            ino: e.ino,
+            file_size: e.file_size,
+            mode: e.mode,
+            oid: e.id,
+            stage: (e.flags >> 12) & 0x3,
+            flags: e.flags,
+            flags_extended: e.flags_extended,
+        }
+    }
+
+    pub(crate) fn is_conflict(&self) -> bool {
+        self.stage != 0
+    }
+
+    pub(crate) fn is_skip_worktree(&self) -> bool {
+        self.flags_extended & IndexEntryExtendedFlag::SKIP_WORKTREE.bits() != 0
+    }
+
+    pub(crate) fn is_assume_unchanged(&self) -> bool {
+        self.flags & IndexEntryFlag::VALID.bits() != 0
+    }
+
+    pub(crate) fn is_intent_to_add(&self) -> bool {
+        self.flags_extended & IndexEntryExtendedFlag::INTENT_TO_ADD.bits() != 0
+    }
+
+    pub(crate) fn is_gitlink(&self) -> bool {
+        self.mode == 0o160000
+    }
+
+    pub(crate) fn is_symlink(&self) -> bool {
+        self.mode == 0o120000
+    }
 }
 
-/// Index directory-tree node. `dirs` is in pre-order (`dirs[0]` is the root).
-pub struct IndexDir {
-    /// Full relative path ending in '/', NUL-terminated (root is "").
-    pub path: Vec<u8>,
-    /// Directory name (no parent path, no '/'), NUL-terminated (passed to
-    /// openat; empty Vec for the root).
-    pub basename: Vec<u8>,
-    /// Depth (root = 0).
-    pub depth: usize,
-    /// Indices into [`Index::entries`] for files in this dir.
-    pub files: Vec<usize>,
-    /// Subdirectory basenames (copies, not indices): during sharded scans a
-    /// subdir may fall in a neighbouring shard, and the merge join only
-    /// needs name comparison, so copies keep each shard slice self-contained.
-    pub subdirs: Vec<Vec<u8>>,
-    /// Untracked cache: the dir mtime from the last readdir.
-    pub st: Option<(i64, i64)>,
-    /// Untracked cache: untracked names found by the last readdir.
-    pub unmatched: Vec<Vec<u8>>,
+/// A path that is tracked in the index. `entry` points at the stage-0 stat entry; a conflicted
+/// path with no stage-0 entry remains tracked for untracked-directory matching but has no file
+/// stat to perform.
+#[derive(Debug)]
+pub(crate) struct Tracked {
+    pub(crate) path: Vec<u8>,
+    pub(crate) name: Vec<u8>,
+    pub(crate) entry: Option<usize>,
 }
 
-pub struct Index {
-    pub entries: Vec<IndexEntry>,
-    pub dirs: Vec<IndexDir>,
-    /// Shard boundaries: each pair of adjacent indices is one shard
-    /// (index.cc splits_).
-    pub splits: Vec<usize>,
-    /// `ScanOpts::include_untracked` the cached `IndexDir::unmatched` state was
-    /// produced under. The original rebuilds the tree on every request, so the option cannot
-    /// go stale there. This cache outlives a request. Reusing untracked state gathered with
-    /// the option off would hide every untracked file until `.git/index` changes.
-    pub include_untracked: bool,
+/// One tracked directory in the index tree.
+#[derive(Debug)]
+pub(crate) struct Dir {
+    /// Repository-relative path with a trailing '/', NUL-terminated. Root is `[0]`.
+    pub(crate) path_nul: Vec<u8>,
+    /// Depth below the root (root = 0).
+    pub(crate) depth: usize,
+    /// Indices into [`IndexTree::tracked`] for files directly in this directory.
+    pub(crate) files: Vec<usize>,
+    /// Names of direct subdirectories that contain tracked entries.
+    pub(crate) subdirs: Vec<Vec<u8>>,
+    /// Untracked-cache state: mtime/identity of the directory when `untracked` was produced.
+    pub(crate) stamp: Option<DirStamp>,
+    /// Direct untracked entries found by the last `readdir`, relative to the worktree. Directory
+    /// entries end in '/'. Only populated when untracked scanning was requested.
+    pub(crate) untracked: Vec<Vec<u8>>,
+    /// Whether `untracked` was produced by an untracked scan (an empty vector is then meaningful).
+    pub(crate) untracked_ready: bool,
 }
 
-impl Index {
-    /// Build the tree. Entries must be path-sorted (git guarantees this).
-    /// Mirrors InitDirs' stack algorithm: find the common dir prefix with
-    /// the stack top, pop the excess levels, create subdirs for the
-    /// remaining path, and file the entry into the top dir.
-    pub fn from_entries(entries: Vec<IndexEntry>) -> Index {
-        let mut dirs = vec![IndexDir {
-            path: vec![0], // root: "" + NUL
-            basename: Vec::new(),
-            depth: 0,
-            files: Vec::new(),
-            subdirs: Vec::new(),
-            st: None,
-            unmatched: Vec::new(),
-        }];
-        let mut stack: Vec<usize> = vec![0];
-        for (i, entry) in entries.iter().enumerate() {
-            let path = &entry.path[..entry.path.len() - 1]; // strip NUL
-            // Common dir prefix with the stack top (CommonDir: length incl.
-            // trailing '/', plus depth).
-            let mut common_len = 0usize;
-            let mut common_depth = 0usize;
-            {
-                let top = &dirs[stack[stack.len() - 1]];
-                let top_path = &top.path[..top.path.len() - 1];
-                let n = top_path.len().min(path.len());
-                let mut j = 0;
-                while j < n && top_path[j] == path[j] {
-                    j += 1;
-                    if path[j - 1] == b'/' {
-                        common_len = j;
-                        common_depth += 1;
-                    }
+impl Dir {
+    /// Directory path relative to the worktree, without a trailing slash; empty for the root.
+    pub(crate) fn rel(&self) -> &[u8] {
+        if self.path_nul.len() <= 1 {
+            &[]
+        } else {
+            &self.path_nul[..self.path_nul.len() - 2]
+        }
+    }
+
+    /// Absolute filesystem path of this directory below `workdir`.
+    pub(crate) fn abs_path(&self, workdir: &Path) -> PathBuf {
+        let rel = self.rel();
+        if rel.is_empty() {
+            workdir.to_path_buf()
+        } else {
+            workdir.join(OsStr::from_bytes(rel))
+        }
+    }
+}
+
+/// Fingerprint of `.git/index` used to decide whether the parsed tree and staged cache are still
+/// valid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct IndexFingerprint {
+    pub(crate) ctime_sec: i64,
+    pub(crate) ctime_nsec: i64,
+    pub(crate) mtime_sec: i64,
+    pub(crate) mtime_nsec: i64,
+    pub(crate) size: u64,
+    pub(crate) ino: u64,
+    pub(crate) dev: u64,
+}
+
+/// Fingerprint of the shared ignore files that are not covered by a directory's own mtime.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct IgnoreStamp {
+    pub(crate) info_exclude: Option<(i64, i64, u64)>,
+    pub(crate) global_exclude: Option<(i64, i64, u64)>,
+}
+
+impl IgnoreStamp {
+    pub(crate) fn of_path(path: &Path) -> Option<(i64, i64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        let md = std::fs::symlink_metadata(path).ok()?;
+        Some((md.mtime(), md.mtime_nsec(), md.size()))
+    }
+}
+
+/// Summary fields that come from the whole index, including conflict stages.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct IndexSummary {
+    pub(crate) index_size: usize,
+    pub(crate) skip_worktree: usize,
+    pub(crate) assume_unchanged: usize,
+}
+
+/// Parsed index: tracked paths, stage-0 entries, directory tree and flag summary.
+#[derive(Debug)]
+pub(crate) struct IndexTree {
+    pub(crate) tracked: Vec<Tracked>,
+    pub(crate) entries: Vec<IndexEntry>,
+    pub(crate) dirs: Vec<Dir>,
+    pub(crate) summary: IndexSummary,
+    pub(crate) fingerprint: Option<IndexFingerprint>,
+    /// Index file mtime used for racy-entry detection; `None` when the index file is absent.
+    pub(crate) index_mtime: Option<(i64, i64)>,
+    pub(crate) ignore_stamp: IgnoreStamp,
+}
+
+impl IndexTree {
+    pub(crate) fn build(
+        git_index: &GitIndex,
+        fingerprint: Option<IndexFingerprint>,
+        index_mtime: Option<(i64, i64)>,
+        ignore_stamp: IgnoreStamp,
+    ) -> Self {
+        let mut tracked: Vec<Tracked> = Vec::with_capacity(git_index.len());
+        let mut entries: Vec<IndexEntry> = Vec::with_capacity(git_index.len());
+        let mut summary = IndexSummary {
+            index_size: git_index.len(),
+            ..IndexSummary::default()
+        };
+        for e in git_index.iter() {
+            if e.flags_extended & IndexEntryExtendedFlag::SKIP_WORKTREE.bits() != 0 {
+                summary.skip_worktree += 1;
+            }
+            if e.flags & IndexEntryFlag::VALID.bits() != 0 {
+                summary.assume_unchanged += 1;
+            }
+            let mut path = e.path.clone();
+            let name = path
+                .iter()
+                .rposition(|&b| b == b'/')
+                .map(|i| path[i + 1..].to_vec())
+                .unwrap_or_else(|| path.clone());
+            path.push(0);
+            let path_plain = &path[..path.len() - 1];
+            let is_new = tracked
+                .last()
+                .map(|t| t.path.as_slice() != path_plain)
+                .unwrap_or(true);
+            if is_new {
+                tracked.push(Tracked {
+                    path: path_plain.to_vec(),
+                    name: name.clone(),
+                    entry: None,
+                });
+            }
+            if ((e.flags >> 12) & 0x3) == 0 {
+                let slot = entries.len();
+                entries.push(IndexEntry::from_git(&e, path));
+                if is_new {
+                    tracked.last_mut().expect("just pushed").entry = Some(slot);
                 }
             }
-            // Pop levels below the common depth.
-            while stack.len() > common_depth + 1 {
-                stack.pop();
-            }
-            // Create subdirs for the remaining path segments.
-            let mut p = common_len;
-            while let Some(rel) = path[p..].iter().position(|&b| b == b'/') {
-                let slash = p + rel;
-                let parent = stack[stack.len() - 1];
-                let parent_len = dirs[parent].path.len() - 1;
-                // basename NUL-terminated (zero-alloc openat); subdirs keep
-                // NUL-free copies.
-                let mut basename = path[parent_len..slash].to_vec();
-                basename.push(0);
-                let mut dir_path = path[..=slash].to_vec(); // incl. '/'
-                dir_path.push(0); // NUL
-                let idx = dirs.len();
-                // Record the subdir name on the parent (copy, no NUL), then
-                // push the new dir (basename moved in).
-                dirs[parent]
-                    .subdirs
-                    .push(basename[..basename.len() - 1].to_vec());
-                dirs.push(IndexDir {
-                    path: dir_path,
-                    basename,
-                    depth: stack.len(),
-                    files: Vec::new(),
-                    subdirs: Vec::new(),
-                    st: None,
-                    unmatched: Vec::new(),
-                });
-                stack.push(idx);
-                p = slash + 1;
-            }
-            // File the entry into the top dir.
-            let dir_idx = stack[stack.len() - 1];
-            dirs[dir_idx].files.push(i);
         }
-        Index {
+        let dirs = build_dirs(&tracked);
+        Self {
+            tracked,
             entries,
             dirs,
-            splits: Vec::new(),
-            include_untracked: false,
+            summary,
+            fingerprint,
+            index_mtime,
+            ignore_stamp,
         }
     }
 
-    /// Split into `16 * num_threads` shards (InitSplits): minimum shard
-    /// weight 512, accumulated by dir weight; splits ascending, no
-    /// duplicates, first 0 last len.
-    pub fn init_splits(&mut self, num_threads: usize) {
-        const MIN_SHARD_WEIGHT: usize = 512;
-        let num_shards = 16 * num_threads.max(1);
-        let total: usize = self.dirs.iter().map(Index::weight).sum();
-        let shard_weight = MIN_SHARD_WEIGHT.max(total / num_shards);
-        self.splits.clear();
-        self.splits.push(0);
-        let mut w = 0usize;
-        for (i, dir) in self.dirs.iter().enumerate() {
-            w += Index::weight(dir);
-            if w >= shard_weight {
-                w = 0;
-                self.splits.push(i + 1);
+    /// Split directories into contiguous shards balanced by weight. Returns a range into
+    /// `self.dirs` for every worker. A shard always contains at least one directory.
+    pub(crate) fn shard_ranges(&self, threads: usize) -> Vec<(usize, usize)> {
+        let dirs = &self.dirs;
+        if dirs.is_empty() {
+            return Vec::new();
+        }
+        let threads = threads.max(1).min(dirs.len());
+        if threads == 1 {
+            return vec![(0, dirs.len())];
+        }
+        let weights: Vec<usize> = dirs
+            .iter()
+            .map(|d| d.files.len() + d.subdirs.len() + 1)
+            .collect();
+        let total: usize = weights.iter().sum();
+        let target = (total / threads).max(1);
+        let mut ranges = Vec::with_capacity(threads);
+        let mut start = 0usize;
+        let mut weight = 0usize;
+        for (i, w) in weights.iter().enumerate() {
+            weight += *w;
+            let remaining_dirs = dirs.len() - 1 - i;
+            let remaining_shards = threads - 1 - ranges.len();
+            let hit_target = weight >= target && ranges.len() + 1 < threads;
+            let must_split = remaining_shards > 0 && remaining_dirs <= remaining_shards;
+            if (hit_target || must_split) && i + 1 > start {
+                ranges.push((start, i + 1));
+                start = i + 1;
+                weight = 0;
             }
         }
-        if self.splits.last() != Some(&self.dirs.len()) {
-            self.splits.push(self.dirs.len());
+        if start < dirs.len() {
+            ranges.push((start, dirs.len()));
         }
-    }
-
-    /// Collect dirty candidates in parallel (GetDirtyCandidates): one scoped
-    /// thread per shard, results merged, sorted (byte-wise when
-    /// case-sensitive, ASCII-folded otherwise), deduped by byte equality.
-    /// root_fd is the repo root directory fd.
-    pub fn get_dirty_candidates(
-        &mut self,
-        root_fd: RawFd,
-        caps: &RepoCaps,
-        opts: &ScanOpts,
-    ) -> Vec<Vec<u8>> {
-        let entries = &self.entries;
-        let mut results: Vec<Vec<Vec<u8>>> = Vec::new();
-        // Shards don't overlap: carve &mut slices from the front of dirs.
-        // All shards are spawned first, then joined (spawn-then-join in the
-        // same loop would serialize the scan).
-        std::thread::scope(|scope| {
-            let mut rest: &mut [IndexDir] = &mut self.dirs;
-            let mut handles = Vec::with_capacity(self.splits.len() - 1);
-            for pair in self.splits.windows(2) {
-                let (from, to) = (pair[0], pair[1]);
-                let (shard, tail) = std::mem::take(&mut rest).split_at_mut(to - from);
-                handles.push(
-                    scope.spawn(move || scan::scan_dirs(shard, entries, root_fd, caps, opts)),
-                );
-                rest = tail;
-            }
-            for h in handles {
-                results.push(h.join().expect("scan thread panicked"));
-            }
-        });
-        let mut out: Vec<Vec<u8>> = results.into_iter().flatten().collect();
-        // Sort: ASCII-fold when case-insensitive (StrSort's C-locale semantics).
-        if caps.case_sensitive {
-            out.sort();
-        } else {
-            out.sort_by(|a, b| {
-                let ka = a.iter().map(|&c| c.to_ascii_lowercase());
-                let kb = b.iter().map(|&c| c.to_ascii_lowercase());
-                ka.cmp(kb)
-            });
-        }
-        out.dedup();
-        out
-    }
-
-    /// Refresh only the stat fields from new entries (the caller guarantees
-    /// the path set is unchanged), reusing the tree structure and untracked
-    /// state. Used when libgit2's racy write-back only mutates stat fields,
-    /// avoiding a full rebuild of a large index.
-    pub fn update_stats(&mut self, new_entries: &[IndexEntry]) {
-        for (old, new) in self.entries.iter_mut().zip(new_entries) {
-            old.ino = new.ino;
-            old.fsize = new.fsize;
-            old.mtime_sec = new.mtime_sec;
-            old.mtime_nsec = new.mtime_nsec;
-            old.mode = new.mode;
-            old.stage = new.stage;
-            old.flags_extended = new.flags_extended;
-        }
-    }
-
-    /// Directory weight (index.cc Weight: 1 + subdirs + files).
-    pub fn weight(dir: &IndexDir) -> usize {
-        1 + dir.subdirs.len() + dir.files.len()
+        ranges
     }
 }
 
-/// Per-entry dirty check (index.cc IsModified).
+fn build_dirs(tracked: &[Tracked]) -> Vec<Dir> {
+    let mut dirs = vec![Dir {
+        path_nul: vec![0],
+        depth: 0,
+        files: Vec::new(),
+        subdirs: Vec::new(),
+        stamp: None,
+        untracked: Vec::new(),
+        untracked_ready: false,
+    }];
+    let mut index: HashMap<Vec<u8>, usize> = HashMap::new();
+    index.insert(Vec::new(), 0);
+    for (ti, t) in tracked.iter().enumerate() {
+        let mut parent = 0usize;
+        let mut start = 0usize;
+        while let Some(pos) = t.path[start..].iter().position(|&b| b == b'/') {
+            let slash = start + pos;
+            let dir_rel = t.path[..slash].to_vec();
+            let child = if let Some(&existing) = index.get(&dir_rel) {
+                existing
+            } else {
+                let depth = dir_rel.iter().filter(|&&b| b == b'/').count() + 1;
+                let name_start = dir_rel
+                    .iter()
+                    .rposition(|&b| b == b'/')
+                    .map(|p| p + 1)
+                    .unwrap_or(0);
+                let name = dir_rel[name_start..].to_vec();
+                let mut path_nul = dir_rel.clone();
+                path_nul.push(b'/');
+                path_nul.push(0);
+                let child = dirs.len();
+                dirs.push(Dir {
+                    path_nul,
+                    depth,
+                    files: Vec::new(),
+                    subdirs: Vec::new(),
+                    stamp: None,
+                    untracked: Vec::new(),
+                    untracked_ready: false,
+                });
+                dirs[parent].subdirs.push(name);
+                index.insert(dir_rel, child);
+                child
+            };
+            parent = child;
+            start = slash + 1;
+        }
+        dirs[parent].files.push(ti);
+    }
+    for d in &mut dirs {
+        d.subdirs.sort();
+    }
+    dirs
+}
+
+/// Compare a directory entry name with a tracked-file name using the repository's case rules.
+pub(crate) fn cmp_name(a: &[u8], b: &[u8], case_sensitive: bool) -> std::cmp::Ordering {
+    if case_sensitive {
+        return a.cmp(b);
+    }
+    let n = a.len().min(b.len());
+    for i in 0..n {
+        let x = a[i].to_ascii_lowercase();
+        let y = b[i].to_ascii_lowercase();
+        if x != y {
+            return x.cmp(&y);
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+/// Whether an index entry's stat fields match the on-disk stat under the repository's
+/// `core.filemode` / `core.symlinks` / `core.trustctime` policy.
 ///
-/// mode is normalized first: regular files keep only the executable bit
-/// (`0755/0644`); when trust_filemode or symlinks capability is missing,
-/// mode comparison is skipped; non-regular files compare only the file
-/// type. Comparison order: ino → stage → fsize → mtime → mode; any
-/// difference makes it a candidate. mtime nsec special case: an index
-/// nsec of 0 skips nsec comparison (GITSTATUS_ZERO_NSEC — git zeroes nsec
-/// after racy detection).
-pub fn is_modified(entry: &IndexEntry, st: &libc::stat, caps: &RepoCaps) -> bool {
-    // Submodule (gitlink, mode 160000): on disk it is a directory, so its stat fields are not
-    // comparable with the index's gitlink entry (size/mtime/ino all 0), and the mode never
-    // matches either (S_IFDIR vs S_IFGITLINK). A directory still present counts as unmodified,
-    // mirroring the original dirty scan's `GIT_SUBMODULE_IGNORE_DIRTY`; a missing directory is
-    // reported as deleted by the scan layer's failed fstatat.
-    if entry.mode & libc::S_IFMT == 0o160000 {
+/// This is only the quick rejection test. A mismatch (or a racy match) is confirmed by hashing
+/// the file, because index stat fields can be stale after a copy or restore while the content is
+/// identical.
+pub(crate) fn stat_matches(entry: &IndexEntry, st: &DiskStat, caps: &Caps) -> bool {
+    if entry.is_conflict() {
         return false;
     }
-    let mut mode = st.st_mode;
-    if mode & libc::S_IFMT == libc::S_IFREG {
-        // Missing symlinks capability with a symlink entry, or untrusted
-        // filemode → skip mode comparison.
-        if (!caps.has_symlinks && entry.mode & libc::S_IFMT == libc::S_IFLNK)
-            || !caps.trust_filemode
-        {
-            mode = entry.mode;
-        } else {
-            mode = libc::S_IFREG | if mode & 0o100 != 0 { 0o755 } else { 0o644 };
-        }
-    } else {
-        mode &= libc::S_IFMT;
-    }
-    // git keeps the inode and the size in 32 bits and compares them truncated
-    // (`statinfo.c` `match_stat_data`: `sd_ino != (unsigned int)st->st_ino`,
-    // `sd_size != munge_st_size(st->st_size)`). Comparing the full 64-bit values would mark
-    // every file over 4 GiB as modified on every scan.
-    let ino_ok = entry.ino == 0 || entry.ino == st.st_ino as u32;
-    // `stage` is the conflict flag; a conflicted entry is always a candidate.
-    let stage_ok = entry.stage == 0;
-    let fsize_ok = entry.fsize == munge_st_size(st.st_size);
-    // The mtime seconds are 32-bit in the index too, and git compares `(unsigned int)st_mtime`.
-    // A file with an mtime past 2038 is otherwise reported as modified on every scan.
-    let mtime_ok = (entry.mtime_sec as u32) == (st.st_mtime as u32)
-        && (i64::from(entry.mtime_nsec) == st.st_mtime_nsec || entry.mtime_nsec == 0);
-    let mode_ok = entry.mode == mode;
-    !(ino_ok && stage_ok && fsize_ok && mtime_ok && mode_ok)
+    // Git also compares device, uid, gid and ctime. Repositories are routinely copied between
+    // filesystems, clones and containers, which changes `st_dev` and `st_ctime` for every file
+    // without changing content. Treating those fields as dirty would force a content hash of the
+    // whole tree on the first prompt (`nixpkgs` took 2.5s instead of ~30ms). The quick test uses
+    // the fields that identify this exact file version: inode, size, mtime and mode. A changed
+    // inode (a copied worktree, the old p11k-d false-dirty case) still goes to content
+    // confirmation below; device/ctime/ownership-only changes are clean by construction because
+    // they do not alter file content or mode.
+    let ino_ok = entry.ino == 0 || entry.ino == st.ino as u32;
+    let mtime_ok = (entry.mtime_sec as u32) == (st.mtime_sec as u32)
+        && (entry.mtime_nsec == 0 || entry.mtime_nsec == st.mtime_nsec);
+    let fsize_ok = entry.file_size == crate::sys::munge_st_size(st.size);
+    ino_ok && mtime_ok && fsize_ok && mode_matches(entry, st, caps)
 }
 
-/// git's `munge_st_size`: the index stores the size in 32 bits. A file that is an exact multiple
-/// of 4 GiB would truncate to zero, which the index reads as a racily-clean entry, so git maps
-/// that case to `0x80000000` (`statinfo.c`).
-fn munge_st_size(size: i64) -> u32 {
-    let truncated = size as u32;
-    if truncated == 0 && size != 0 {
-        0x8000_0000
+/// Whether the index mode and on-disk mode agree under `core.filemode` / `core.symlinks`.
+pub(crate) fn mode_matches(entry: &IndexEntry, st: &DiskStat, caps: &Caps) -> bool {
+    // The index stores a symlink as mode 120000, while the kernel reports 120777 for the link
+    // itself. Normalize symlink permissions away before comparing; regular files keep their
+    // executable bit when core.filemode is on.
+    let expected_mode = if !caps.has_symlinks && entry.is_symlink() {
+        0o100644
+    } else if entry.is_symlink() {
+        0o120000
     } else {
-        truncated
+        entry.mode
+    };
+    let disk_mode = if st.mode & 0o170000 == 0o120000 {
+        0o120000
+    } else {
+        st.mode
+    };
+    if caps.trust_filemode {
+        expected_mode == disk_mode
+    } else {
+        (expected_mode & 0o170000) == (disk_mode & 0o170000)
     }
+}
+
+/// Whether a stat-matching entry is racily clean and must still be content-checked. Git treats an
+/// entry as racy when its mtime is at or after the index file's mtime: a same-second rewrite can
+/// hide a content change from the stat fields.
+pub(crate) fn is_racy(entry: &IndexEntry, index_mtime: Option<(i64, i64)>) -> bool {
+    let Some((sec, nsec)) = index_mtime else {
+        return false;
+    };
+    (entry.mtime_sec, entry.mtime_nsec) >= (sec, nsec)
+}
+
+/// Repository config switches that affect the tracked-file comparison.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Caps {
+    pub(crate) trust_filemode: bool,
+    pub(crate) has_symlinks: bool,
+    pub(crate) case_sensitive: bool,
+}
+
+impl Default for Caps {
+    fn default() -> Self {
+        Self {
+            trust_filemode: true,
+            has_symlinks: true,
+            case_sensitive: true,
+        }
+    }
+}
+
+/// Read the filesystem-policy config values from a repository config snapshot.
+pub(crate) fn read_caps(cfg: &git2::Config) -> Caps {
+    let get_bool = |name: &str, default: bool| cfg.get_bool(name).unwrap_or(default);
+    Caps {
+        trust_filemode: get_bool("core.filemode", true),
+        has_symlinks: get_bool("core.symlinks", true),
+        case_sensitive: !get_bool("core.ignorecase", false),
+    }
+}
+
+/// Stat the index file and return its fingerprint and mtime.
+pub(crate) fn index_fingerprint(
+    repo_path: &Path,
+) -> (Option<IndexFingerprint>, Option<(i64, i64)>) {
+    use std::os::unix::fs::MetadataExt;
+    let path = repo_path.join("index");
+    let Ok(md) = std::fs::symlink_metadata(&path) else {
+        return (None, None);
+    };
+    let mtime_sec = md.mtime();
+    let mtime_nsec = md.mtime_nsec();
+    (
+        Some(IndexFingerprint {
+            ctime_sec: md.ctime(),
+            ctime_nsec: md.ctime_nsec(),
+            mtime_sec,
+            mtime_nsec,
+            size: md.size(),
+            ino: md.ino(),
+            dev: md.dev(),
+        }),
+        Some((mtime_sec, mtime_nsec)),
+    )
+}
+
+/// Turn a `rustix` stat into the cache comparison form.
+pub(crate) fn disk_stat_of(st: &rustix::fs::Stat) -> DiskStat {
+    disk_stat(st)
 }

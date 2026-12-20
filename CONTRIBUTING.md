@@ -29,7 +29,7 @@ CI runs the same recipes as separate jobs, not one aggregate: `just lint` once o
 
 The devShell exports `LOCALE_ARCHIVE` on Linux so the proxy tests can run under `C.UTF-8`. On macOS the devShell and the Nix check use the pinned `nixpkgs-26.05-darwin` input because nixpkgs-unstable no longer supports Intel macOS; Linux stays on unstable. That branch is the last release supporting `x86_64-darwin`, so Intel macOS support will need a replacement when it goes away. Both platforms use the same pinned `ble.sh` revision (`nix/blesh.nix`): the Darwin branches ship an older release whose transient-prompt behaviour differs from the OSC tests.
 
-`p11k-gitstatus` is a placeholder for the planned VCS rewrite and is not used by the engine yet. It does not build on macOS, so the engine's dependency on it is gated to non-macOS targets, and `just test`, `just lint`, `just msrv` and the Nix check exclude the crate on macOS. Linux still builds and tests it.
+`p11k-gitstatus` is the in-process git status crate used by the VCS segment. It has no daemon, protocol or command-line interface; it builds on Linux and macOS and is tested with the rest of the workspace.
 
 CI installs Nix 2.35 on macOS because Nix 2.36 has no x86_64-darwin installer. Its `nix develop` resolves `nixpkgs#bashInteractive` from the flake's `nixpkgs` input before starting the shell; that input is unstable, which has no x86_64-darwin, so on Intel macOS it falls back to macOS bash 3.2 and fails to parse the nixpkgs stdenv setup script. The macOS CI steps therefore put the Nix bash 5 from the installer closure first on `PATH` before running `nix develop`. The `nix` job builds the package once on Linux x86_64 and once on Apple Silicon macOS; keeping the package build out of the macOS test jobs keeps their test time down, because Nix rebuilds the release package from scratch. Architecture-specific runtime coverage stays in the test and build matrices.
 
@@ -42,7 +42,7 @@ target/debug/p11k --shell zsh --config path/to/theme.kdl
 
 ## Benchmarks
 
-Two harnesses measure `p11k-gitstatus::RepoCache::build_fields`, the call a prompt makes on every precmd. They are Linux-only until the gitstatus rewrite lands, because the crate is not built on macOS:
+Two harnesses measure `p11k-gitstatus::VcsCache::query`, the call a prompt makes on every precmd:
 
 
 ```bash

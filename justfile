@@ -99,14 +99,14 @@ nix-check:
     nix flake check
 
 # Run the wall-clock benchmark. Quote its numbers with the machine they came from; the machine's
-# load shows up in them. Linux only: p11k-gitstatus is not built on macOS yet.
+# load shows up in them.
 bench:
-    cargo bench -p p11k-gitstatus --bench build_fields_criterion
+    cargo bench -p p11k-gitstatus --bench query_criterion
 
 # Run the instruction-count benchmark. Callgrind counts do not move with the machine, so this is
 # what judges a change. The devShell provides valgrind and the iai-callgrind runner. Linux only.
 bench-iai:
-    cargo bench -p p11k-gitstatus --bench build_fields_iai
+    cargo bench -p p11k-gitstatus --bench query_iai
 
 # Regenerate CHANGELOG.md from the Conventional Commit history. Pass a tag to write that
 # version's section instead of Unreleased: `just changelog v1.0.0`.

@@ -83,12 +83,6 @@ inventory = "0.3"
 [build-dependencies]
 csv = { workspace = true }
 
-# The gitstatus crate is a placeholder for the planned VCS rewrite and the engine does not use it
-# yet. Keep it out of macOS builds until that work lands; `just test` and `just lint` exclude the
-# crate on macOS for the same reason.
-[target.'cfg(not(target_os = "macos"))'.dependencies]
-p11k-gitstatus = { path = "../p11k-gitstatus" }
-
 [dev-dependencies]
 # Integration tests: run the engine binary in a pty and assert the passthrough and the prompt
 # output.

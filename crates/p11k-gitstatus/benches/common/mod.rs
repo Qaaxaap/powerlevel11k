@@ -1,23 +1,20 @@
 //! Fixtures shared by the two benchmark harnesses.
 //!
-//! The repositories live under a fixed name in the temporary directory, so a benchmark run needs
-//! no environment variable and no repository outside this one, and the previous run's directory
-//! is reused instead of leaking. The previous benchmark skeleton was deleted because it depended
-//! on both an environment variable and an uncommitted setup script.
+//! The repositories live under fixed names in the temporary directory, so a benchmark run needs
+//! no environment variable and no repository outside this one. The previous run's directory is
+//! reused instead of leaking.
 
-use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use p11k_gitstatus::options::Options;
-use p11k_gitstatus::repo::RepoCache;
+use p11k_gitstatus::{Query, QueryOptions, QueryOutcome, VcsCache, VcsStatus};
 
 fn git(dir: &Path, args: &[&str]) {
     let output = Command::new("git")
         .args(args)
         .current_dir(dir)
-        // Fixed clock and branch name, so every run builds the same commit: the instruction
-        // counts must not drift with the date or with the host's `init.defaultBranch`.
+        // Fixed clock and branch name, so every run builds the same commit: instruction counts
+        // must not drift with the date or with the host's `init.defaultBranch`.
         .env("GIT_AUTHOR_DATE", "2020-01-01T00:00:00 +0000")
         .env("GIT_COMMITTER_DATE", "2020-01-01T00:00:00 +0000")
         .output()
@@ -58,30 +55,46 @@ fn fixture(dir: &Path, files: usize, dirty: bool) {
     }
 }
 
-/// A repository at a fixed temporary path with a warm cache entry: the first call opened the repo
-/// and scanned it, so the measured calls only pay for `build_fields` itself.
-///
-/// The directory is rebuilt from scratch on every run and stays on disk afterwards. Neither
-/// deleting nor keeping it belongs in the measurement, and `remove_dir_all` on a 5000-file tree
-/// would dominate one.
+/// A repository at a fixed temporary path with a warm cache entry: the first query opened the
+/// repo and scanned it, so measured calls only pay for the status computation itself.
 pub struct Prepared {
-    pub cache: RepoCache,
-    pub path: Vec<u8>,
+    pub cache: VcsCache,
+    pub path: PathBuf,
+    pub options: QueryOptions,
 }
 
 impl Prepared {
     pub fn new(name: &str, files: usize, dirty: bool) -> Prepared {
-        let root = std::env::temp_dir().join(format!("p11k-bench-{name}"));
+        let root = std::env::temp_dir().join(format!("p11k-vcs-bench-{name}"));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("bench directory");
         fixture(&root, files, dirty);
 
-        let mut cache = RepoCache::new(&Options::default());
-        let path = root.as_os_str().as_bytes().to_vec();
-        let _ = cache
-            .get_or_open(&path, false)
-            .expect("repo opens")
-            .build_fields(false);
-        Prepared { cache, path }
+        let options = QueryOptions::default();
+        let mut cache = VcsCache::new();
+        let _ = query(&mut cache, &root, &options);
+        Prepared {
+            cache,
+            path: root,
+            options,
+        }
+    }
+
+    pub fn query(&mut self) -> VcsStatus {
+        query(&mut self.cache, &self.path, &self.options)
+    }
+}
+
+pub fn query(cache: &mut VcsCache, path: &Path, options: &QueryOptions) -> VcsStatus {
+    match cache
+        .query(&Query {
+            cwd: path,
+            options,
+            cancel: &|| false,
+        })
+        .expect("query")
+    {
+        QueryOutcome::Status(status) => *status,
+        QueryOutcome::NotRepository => panic!("benchmark fixture is not a repository"),
     }
 }
