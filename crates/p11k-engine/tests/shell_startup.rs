@@ -24,6 +24,12 @@ fn round_trips_in_every_supported_shell() {
             seen.matches(MARKER).count() >= 2,
             "{shell}: the command did not round-trip; screen: {seen:?}"
         );
+        let ready =
+            session.wait_for_prompt_after(Duration::from_secs(10), |line| line.trim() == MARKER);
+        assert!(
+            ready.lines().any(|line| line.trim_start().starts_with('❯')),
+            "{shell}: the next prompt did not appear; screen: {ready:?}"
+        );
 
         session.send("exit");
         assert!(

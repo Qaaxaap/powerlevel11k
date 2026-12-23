@@ -10,7 +10,8 @@ fn the_engine_exports_its_log_path() {
     session.screen_until("❯", 1, Duration::from_secs(10));
 
     session.send("printf 'PATHMARK:%s\\n' \"$P11K_LOG_FILE\"");
-    let seen = session.screen_until("PATHMARK:/", 1, Duration::from_secs(5));
+    let seen =
+        session.wait_for_prompt_after(Duration::from_secs(10), |line| line.contains("PATHMARK:/"));
     let flat = seen.replace('\n', "");
     assert!(
         flat.contains("PATHMARK:/") && flat.contains("p11k/logs/p11k-engine-"),
@@ -67,14 +68,23 @@ right = []
         );
 
         session.send("cd /tmp");
-        session.send("echo HEADER-CWD");
-        let seen = session.screen_until("HEADER-CWD", 2, Duration::from_secs(5));
+        let seen = session.wait_for_prompt_after(Duration::from_secs(10), |line| {
+            !line.contains('❯') && line.trim().ends_with("/tmp")
+        });
         let header = seen.lines().find(|line| {
             !line.contains("cd /tmp") && !line.contains('❯') && line.trim().ends_with("/tmp")
         });
         assert!(
             header.is_some(),
             "{shell}: the header did not follow cd; screen: {seen:?}"
+        );
+
+        session.send("echo HEADER-CWD");
+        let seen = session
+            .wait_for_prompt_after(Duration::from_secs(10), |line| line.trim() == "HEADER-CWD");
+        assert!(
+            seen.lines().any(|line| line.trim() == "HEADER-CWD"),
+            "{shell}: the command output did not appear; screen: {seen:?}"
         );
 
         session.send("exit");
@@ -151,7 +161,17 @@ right = [[{ text = "RPROMPT" }]]
 
     for shell in ["zsh", "bash", "fish", "pwsh"] {
         let session = Session::start_with_config(shell, CONFIG);
-        let seen = session.screen_until("INPUT>", 1, Duration::from_secs(10));
+        let seen = session.wait_until(Duration::from_secs(10), |seen| {
+            seen.contains("INPUT>")
+                && seen.contains("HEAD-TOP")
+                && seen.contains("HEAD-BOTTOM")
+                && seen.contains("HEAD-RIGHT")
+                && (if matches!(shell, "zsh" | "fish") {
+                    seen.contains("RPROMPT")
+                } else {
+                    !seen.contains("RPROMPT")
+                })
+        });
         assert!(
             !seen.contains("\\n"),
             "{shell}: reserved rows were printed as a literal backslash-n; screen: {seen:?}"
@@ -229,7 +249,14 @@ suffix = "]"
 
     for shell in ["zsh", "bash", "fish", "pwsh"] {
         let session = Session::start_with_config(shell, CONFIG);
-        let seen = session.screen_until("IN>", 1, Duration::from_secs(10));
+        let seen = session.wait_until(Duration::from_secs(10), |seen| {
+            seen.contains("[ IN>")
+                && (if matches!(shell, "zsh" | "fish") {
+                    seen.contains(']')
+                } else {
+                    !seen.contains(']')
+                })
+        });
         assert!(
             seen.contains("[ IN>"),
             "{shell}: missing input prefix; screen: {seen:?}"
@@ -268,7 +295,9 @@ show-ruler = true
 "#;
 
     let session = Session::start_with_config_and_size("zsh", CONFIG, 100, 4);
-    let seen = session.screen_until("ROW-C", 1, Duration::from_secs(10));
+    let seen = session.wait_until(Duration::from_secs(10), |seen| {
+        seen.contains("ROW-C") && seen.lines().any(|line| line.contains('❯'))
+    });
     let history = session.screen_with_history();
     assert!(
         !history.contains('─'),
@@ -323,9 +352,11 @@ right = []
 
     for shell in ["zsh", "bash"] {
         let session = Session::start_with_config(shell, CONFIG);
-        session.screen_until("HEADERMARK", 1, Duration::from_secs(10));
+        session.wait_for_prompt_after(Duration::from_secs(10), |line| line.contains("HEADERMARK"));
         session.send("echo BEFORE-CLEAR");
-        session.screen_until("BEFORE-CLEAR", 2, Duration::from_secs(5));
+        session.wait_for_prompt_after(Duration::from_secs(10), |line| {
+            line.trim() == "BEFORE-CLEAR"
+        });
         session.clear_screen();
         let seen = session.wait_until(Duration::from_secs(2), |seen| {
             seen.contains("HEADERMARK") && seen.contains('❯') && !seen.contains("BEFORE-CLEAR")

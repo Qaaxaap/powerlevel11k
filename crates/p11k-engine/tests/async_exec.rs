@@ -66,7 +66,7 @@ right = []
 
 [segments.__test_async_ttl.behavior]
 delay-ms = 80
-ttl-ms = 350
+ttl-ms = 1000
 text = "TICK"
 "#;
 
@@ -116,7 +116,7 @@ prompt-add-newline = 0
 show-ruler = false
 
 [segments.__test_async.behavior]
-delay-ms = 1500
+delay-ms = 100
 text = "SLOW"
 
 [segments.__test_async_ttl.behavior]
@@ -605,9 +605,9 @@ fn changing_cwd_drops_the_old_async_result() {
         !header.contains(&old_marker),
         "the old cwd result was painted after the cwd changed: {screen:?}"
     );
-    let raw = session.wait_for_raw_output(&raw_path, Duration::from_millis(150), |raw| {
-        raw.contains(&old_marker)
-    });
+    // The old computation and the new one have the same delay; the new result is already on
+    // screen, so a stale result that survived cancellation would have been recorded by now.
+    let raw = std::fs::read_to_string(&raw_path).unwrap_or_default();
     assert!(
         !raw.contains(&old_marker),
         "the old cwd result was emitted at some point after the cwd changed: {raw:?}"
@@ -619,7 +619,10 @@ fn changing_cwd_drops_the_old_async_result() {
 /// through a real prompt with a short TTL timer.
 #[test]
 fn independent_async_segments_do_not_block_each_other() {
-    let session = start("zsh", INDEPENDENT);
+    let gate_dir = tempfile::tempdir().expect("gate tempdir");
+    let gate = gate_dir.path().join("gate");
+    let env = format!("P11K_OSC=633 P11K_TEST_ASYNC_GATE='{}'", gate.display());
+    let session = Session::start_with_config_and_env("zsh", INDEPENDENT, &env);
     let screen = session.wait_until(Duration::from_secs(8), |screen| {
         header_line(screen, "H>").is_some_and(|line| line.contains("FAST#2@"))
     });
@@ -632,6 +635,7 @@ fn independent_async_segments_do_not_block_each_other() {
         !header.contains("SLOW@"),
         "the slow segment should still be pending: {screen:?}"
     );
+    std::fs::write(&gate, "go").expect("release slow gate");
     let screen = session.wait_until(Duration::from_secs(10), |screen| {
         header_line(screen, "H>").is_some_and(|line| line.contains("SLOW@"))
     });
@@ -738,6 +742,7 @@ fn command_accept_paths_suppress_async_timers() {
         };
         let screen = session.wait_until(Duration::from_secs(12), |screen| {
             header_line(screen, "T>").is_some_and(|line| line.contains("TICK#"))
+                && input_line(screen).is_some()
         });
         let first = header_line(&screen, "T>")
             .and_then(|line| line.split("TICK#").nth(1))
@@ -762,7 +767,10 @@ fn command_accept_paths_suppress_async_timers() {
                         .ok()
                 })
         };
-        let screen = session.wait_until(Duration::from_millis(750), |screen| {
+        // The command sleeps 1.2 s and the TTL is 1 s. If the accepted command failed to
+        // suppress the timer, the header changes before `done`; otherwise `done` arrives first
+        // with the header still on the first attempt. No fixed observation window is needed.
+        let screen = session.wait_until(Duration::from_secs(10), |screen| {
             during_attempt(screen).is_some_and(|attempt| attempt != first)
                 || screen.lines().any(|line| line.trim() == done)
         });
@@ -781,15 +789,8 @@ fn command_accept_paths_suppress_async_timers() {
             "{shell}: a TTL timer repainted the header while the command was running: {screen:?}"
         );
         assert!(
-            !screen.lines().any(|line| line.trim() == done),
-            "{shell}: the command finished before the probe point: {screen:?}"
-        );
-        let screen = session.wait_until(Duration::from_secs(10), |screen| {
-            screen.lines().any(|line| line.trim() == done)
-        });
-        assert!(
             screen.lines().any(|line| line.trim() == done),
-            "{shell}: the accepted command did not run: {screen:?}"
+            "{shell}: the command did not finish before the probe ended: {screen:?}"
         );
         let screen = session.wait_until(Duration::from_secs(10), |screen| {
             input_line(screen).is_some_and(|line| line.contains("TICK#"))

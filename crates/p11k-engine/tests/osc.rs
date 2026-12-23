@@ -23,30 +23,7 @@ right = []
 
 /// Extract OSC `proto;...` payloads without the ESC, `]`, `proto;` prefix or terminator.
 fn markers(raw: &str, proto: &str) -> Vec<String> {
-    let prefix = format!("\x1b]{proto};");
-    let bytes = raw.as_bytes();
-    let prefix = prefix.as_bytes();
-    let mut out = Vec::new();
-    let mut index = 0;
-    while index + prefix.len() <= bytes.len() {
-        if &bytes[index..index + prefix.len()] == prefix {
-            let start = index + prefix.len();
-            let mut end = start;
-            while end < bytes.len()
-                && bytes[end] != 0x07
-                && !(bytes[end] == 0x1b && bytes.get(end + 1) == Some(&b'\\'))
-            {
-                end += 1;
-            }
-            if end < bytes.len() {
-                out.push(String::from_utf8_lossy(&bytes[start..end]).into_owned());
-                index = end + 1;
-                continue;
-            }
-        }
-        index += 1;
-    }
-    out
+    osc_payloads(raw, proto)
 }
 
 fn position(markers: &[String], value: &str) -> Option<usize> {
@@ -319,14 +296,23 @@ fn the_transient_line_carries_its_own_prompt_markers() {
             screen.contains("❯ false"),
             "{shell}: the prompt did not fold: {screen:?}"
         );
-        // Wait until the next normal prompt's A/B markers follow D in the recording file.
-        let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
-            raw.rfind("B")
-                .zip(raw.rfind("D;1"))
-                .is_some_and(|(b, d)| b > d)
+        // Wait until the next normal prompt's complete A/B markers follow D;1 in the parsed
+        // wire payloads; a raw byte scan can match a letter in echoed command text.
+        let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(15), |raw| {
+            let found = markers(raw, "633");
+            let Some(d1) = position(&found, "D;1") else {
+                return false;
+            };
+            let tail = &found[d1 + 1..];
+            tail.iter().any(|m| m == "A") && tail.iter().any(|m| m == "B")
         });
         let raw = std::fs::read_to_string(&raw_path).unwrap_or(raw);
         let found = markers(&raw, "633");
+        let d1 = position(&found, "D;1").expect("D;1");
+        assert!(
+            found[d1 + 1..].iter().any(|m| m == "A") && found[d1 + 1..].iter().any(|m| m == "B"),
+            "{shell}: the next prompt A/B markers did not arrive: {found:?}"
+        );
         // The initial prompt predates recording. The transient contributes A/B before E/C; the
         // next prompt contributes A/B after D.
         assert!(
@@ -504,17 +490,23 @@ fn pwsh_exit_status_reports_success_or_failure_only() {
     session.record_output(&raw_path);
     session.wait_until(Duration::from_secs(2), |_| raw_path.exists());
     assert!(raw_path.exists(), "tmux did not start the output recorder");
+    let marker_count = |raw: &str, wanted: &str| {
+        markers(raw, "633")
+            .iter()
+            .filter(|marker| *marker == wanted)
+            .count()
+    };
     session.send("sh -c 'exit 7'");
     let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
-        raw.matches("D;1").count() >= 1 && raw.matches("B").count() >= 1
+        marker_count(raw, "D;1") >= 1 && marker_count(raw, "B") >= 1
     });
     session.send("Get-Item /definitely-not-there");
     let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
-        raw.matches("D;1").count() >= 2 && raw.matches("B").count() >= 2
+        marker_count(raw, "D;1") >= 2 && marker_count(raw, "B") >= 2
     });
     session.send("true");
     let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
-        raw.matches("D;0").count() >= 1 && raw.matches("B").count() >= 3
+        marker_count(raw, "D;0") >= 1 && marker_count(raw, "B") >= 3
     });
     let found = markers(&raw, "633");
     assert_eq!(
@@ -758,9 +750,13 @@ fn violent_resize_after_commands_keeps_one_marker_set() {
             screen.contains("echo 'BURST-OK'")
         });
         let b_before = std::fs::read_to_string(&raw_path)
-            .unwrap_or_default()
-            .matches("B")
-            .count();
+            .map(|raw| {
+                markers(&raw, "633")
+                    .iter()
+                    .filter(|marker| *marker == "B")
+                    .count()
+            })
+            .unwrap_or(0);
         session.resize_burst(&[(40, 24), (100, 24), (55, 24), (90, 24), (60, 24), (100, 24)]);
         let screen = session.wait_until(Duration::from_secs(10), |screen| {
             screen.contains("echo 'BURST-OK'") && screen.contains("IN>")
@@ -772,17 +768,27 @@ fn violent_resize_after_commands_keeps_one_marker_set() {
         // pwsh redraws its prompt after the resize and emits fresh A/B markers; wait for them
         // before submitting so Enter cannot race the redraw on a loaded machine.
         if shell == "pwsh" {
-            let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(5), |raw| {
-                raw.matches("B").count() > b_before
+            let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(10), |raw| {
+                markers(raw, "633")
+                    .iter()
+                    .filter(|marker| *marker == "B")
+                    .count()
+                    > b_before
             });
         }
         session.send_key("Enter");
         let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(10), |raw| {
-            raw.matches("D;0").count() >= 2
-                && raw
-                    .rfind("B")
-                    .zip(raw.rfind("D;0"))
-                    .is_some_and(|(b, d)| b > d)
+            let found = markers(raw, "633");
+            let d0: Vec<usize> = found
+                .iter()
+                .enumerate()
+                .filter(|(_, marker)| *marker == "D;0")
+                .map(|(index, _)| index)
+                .collect();
+            let Some(last) = d0.last() else {
+                return false;
+            };
+            d0.len() >= 2 && found[last + 1..].iter().any(|marker| marker == "B")
         });
         let raw = std::fs::read_to_string(&raw_path).unwrap_or(raw);
         let found = markers(&raw, "633");
@@ -996,14 +1002,18 @@ fn violent_resize_during_a_multiline_command_keeps_continuation_markers() {
         session.send_text("b'");
         session.send_key("Enter");
         let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(10), |raw| {
-            raw.matches("D;0").count() >= 1
-                && raw
-                    .rfind("B")
-                    .zip(raw.rfind("D;0"))
-                    .is_some_and(|(b, d)| b > d)
+            let found = markers(raw, "633");
+            let Some(done) = position(&found, "D;0") else {
+                return false;
+            };
+            found[done + 1..].iter().any(|marker| marker == "B")
         });
         let raw = std::fs::read_to_string(&raw_path).unwrap_or(raw);
         let found = markers(&raw, "633");
+        assert!(
+            position(&found, "D;0").is_some(),
+            "{shell}: the multiline command did not finish: {found:?}"
+        );
         assert_eq!(
             found.iter().filter(|m| m.starts_with("E;")).count(),
             1,
@@ -1228,10 +1238,10 @@ fn fish_multiline_resize_keeps_prompt_markers_paired() {
     );
     session.resize_burst(&[(40, 24), (100, 24), (60, 24), (100, 24)]);
     let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(10), |raw| {
-        raw.matches("B").count() >= 1
+        markers(raw, "633").iter().any(|marker| marker == "B")
     });
     assert!(
-        raw.matches("B").count() >= 1,
+        markers(&raw, "633").iter().any(|marker| marker == "B"),
         "fish: the continuation redraw did not emit B: {raw:?}"
     );
     session.send_text("b'");

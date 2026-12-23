@@ -154,7 +154,10 @@ fn output_then_prompt(history: &str) -> bool {
 /// next prompt when such a terminal grows; only command output and a prompt are guaranteed, so
 /// those are what this test checks.
 fn output_survives_short_grow(shell: &str, start: (u16, u16), short: (u16, u16), grow: (u16, u16)) {
-    let session = Session::start_with_config_and_size(shell, CONFIG, start.0, start.1);
+    // Markers are not emitted without a protocol selection; enable OSC 133 so the grow redraw
+    // can be waited for through parsed prompt markers.
+    let session =
+        Session::start_with_config_env_and_size(shell, CONFIG, "P11K_OSC=133", start.0, start.1);
     let raw_path = session
         .state_home
         .join(format!("raw-short-grow-{shell}-{}-{}", start.0, grow.1));
@@ -196,9 +199,13 @@ fn output_survives_short_grow(shell: &str, start: (u16, u16), short: (u16, u16),
     );
 
     let b_before = std::fs::read_to_string(&raw_path)
-        .unwrap_or_default()
-        .matches('B')
-        .count();
+        .map(|raw| {
+            osc_payloads(&raw, "133")
+                .iter()
+                .filter(|marker| *marker == "B")
+                .count()
+        })
+        .unwrap_or(0);
     session.resize(grow.0, grow.1);
     // Wait for the pane to actually have the grown number of rows before sending input, so
     // `exit` cannot race the resize repaint on a slow machine.
@@ -224,8 +231,12 @@ fn output_survives_short_grow(shell: &str, start: (u16, u16), short: (u16, u16),
     // pwsh redraws its prompt and emits fresh prompt markers after a grow; wait for them so
     // `exit` cannot race PSReadLine's resize redraw on a loaded machine.
     if shell == "pwsh" {
-        let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(5), |raw| {
-            raw.matches('B').count() > b_before
+        let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(10), |raw| {
+            osc_payloads(raw, "133")
+                .iter()
+                .filter(|marker| *marker == "B")
+                .count()
+                > b_before
         });
     }
     session.send("exit");
@@ -492,9 +503,15 @@ fn rapid_resize_keeps_existing_output() {
         let side_margin = 80 - initial;
 
         session.send("echo RAPID-OUTPUT");
-        let seen = session.screen_until("RAPID-OUTPUT", 2, Duration::from_secs(10));
+        let seen = session.wait_until(Duration::from_secs(10), |screen| {
+            let lines: Vec<&str> = screen.lines().collect();
+            let Some(output) = lines.iter().rposition(|line| line.trim() == "RAPID-OUTPUT") else {
+                return false;
+            };
+            lines[output + 1..].iter().any(|line| line.contains("IN>"))
+        });
         assert!(
-            seen.matches("RAPID-OUTPUT").count() >= 2,
+            seen.lines().any(|line| line.trim() == "RAPID-OUTPUT"),
             "{shell}: the command output did not appear; screen: {seen:?}"
         );
         session.send_text("echo buffer");

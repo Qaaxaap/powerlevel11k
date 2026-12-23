@@ -131,6 +131,35 @@ pub(crate) struct Session {
     pub(crate) state_home: PathBuf,
 }
 
+/// Extract OSC `proto;...` payloads from raw pane output, without the ESC, `]`, `proto;` prefix
+/// or terminator. Waiting on parsed payloads avoids matching a letter inside command output.
+pub(crate) fn osc_payloads(raw: &str, proto: &str) -> Vec<String> {
+    let prefix = format!("\x1b]{proto};");
+    let bytes = raw.as_bytes();
+    let prefix = prefix.as_bytes();
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index + prefix.len() <= bytes.len() {
+        if &bytes[index..index + prefix.len()] == prefix {
+            let start = index + prefix.len();
+            let mut end = start;
+            while end < bytes.len()
+                && bytes[end] != 0x07
+                && !(bytes[end] == 0x1b && bytes.get(end + 1) == Some(&b'\\'))
+            {
+                end += 1;
+            }
+            if end < bytes.len() {
+                out.push(String::from_utf8_lossy(&bytes[start..end]).into_owned());
+                index = end + 1;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    out
+}
+
 impl Session {
     /// Start the engine with `--shell <shell>`, or without it when `shell` is `None`.
     ///
@@ -519,6 +548,27 @@ impl Session {
 
     pub(crate) fn screen_until(&self, needle: &str, count: usize, timeout: Duration) -> String {
         screen_until(&self.socket, needle, count, timeout)
+    }
+
+    /// Poll until a line matching `marker` is followed by a fresh prompt line. Seeing command
+    /// output only proves the command ran; the next prompt may still be in its redraw, and input
+    /// sent into that window can lose Enter (pwsh in particular switches PSReadLine back to raw
+    /// mode only when the prompt is ready). This waits for the rendered prompt instead of a
+    /// fixed delay.
+    pub(crate) fn wait_for_prompt_after(
+        &self,
+        timeout: Duration,
+        marker: impl Fn(&str) -> bool,
+    ) -> String {
+        self.wait_until(timeout, |screen| {
+            let lines: Vec<&str> = screen.lines().collect();
+            let Some(position) = lines.iter().rposition(|line| marker(line)) else {
+                return false;
+            };
+            lines[position + 1..]
+                .iter()
+                .any(|line| line.trim_start().starts_with('❯'))
+        })
     }
 
     pub(crate) fn wait_for_exit(&self, timeout: Duration) -> bool {

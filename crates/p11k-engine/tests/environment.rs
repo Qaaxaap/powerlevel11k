@@ -25,7 +25,18 @@ fn last_env_header(screen: &str) -> Option<&str> {
 
 fn wait_for_env(session: &Session, expected: &str) -> String {
     let screen = session.wait_until(Duration::from_secs(10), |screen| {
-        last_env_header(screen).is_some_and(|line| line.contains(expected))
+        let lines: Vec<&str> = screen.lines().collect();
+        let Some(header) = lines
+            .iter()
+            .rposition(|line| line.contains("ENV[") && line.contains(expected))
+        else {
+            return false;
+        };
+        // The new header appears before the editable prompt row; wait for the prompt too so the
+        // next command (or exit) cannot land in the redraw.
+        lines[header + 1..]
+            .iter()
+            .any(|line| line.trim_start().starts_with('❯'))
     });
     assert!(
         last_env_header(&screen).is_some_and(|line| line.contains(expected)),

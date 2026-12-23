@@ -415,7 +415,6 @@ impl AsyncSegmentBehavior for TestAsyncTtlCompiler {
         context: &RenderContext,
         cancel: &CancelToken,
     ) -> Result<Option<SegmentOutput>> {
-        wait_for_gate(context, cancel)?;
         sleep_or_cancel(self.delay, cancel)?;
         let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
         Ok(Some(output_text(format!(
@@ -532,7 +531,6 @@ impl AsyncSegmentBehavior for TestAsyncRecoverCompiler {
         context: &RenderContext,
         cancel: &CancelToken,
     ) -> Result<Option<SegmentOutput>> {
-        wait_for_gate(context, cancel)?;
         sleep_or_cancel(self.delay, cancel)?;
         let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
         if attempt <= self.fail_first {
@@ -648,7 +646,6 @@ impl AsyncSegmentBehavior for TestAsyncLateFailCompiler {
         context: &RenderContext,
         cancel: &CancelToken,
     ) -> Result<Option<SegmentOutput>> {
-        wait_for_gate(context, cancel)?;
         sleep_or_cancel(self.delay, cancel)?;
         let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
         if attempt > self.succeed_first {
