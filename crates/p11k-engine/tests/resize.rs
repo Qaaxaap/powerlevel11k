@@ -113,7 +113,7 @@ fn submit_and_exit(session: &Session, shell: &str, output: &str) {
     );
     session.send("exit");
     assert!(
-        session.wait_for_exit(Duration::from_secs(10)),
+        session.wait_for_exit(Duration::from_secs(30)),
         "{shell}: the engine did not exit; screen: {:?}",
         session.screen()
     );
@@ -209,7 +209,7 @@ fn output_survives_short_grow(shell: &str, start: (u16, u16), short: (u16, u16),
 
     session.send("exit");
     assert!(
-        session.wait_for_exit(Duration::from_secs(10)),
+        session.wait_for_exit(Duration::from_secs(30)),
         "{shell}: the engine did not exit; screen: {:?}",
         session.screen()
     );

@@ -30,6 +30,27 @@ text = "ASYNC"
 loading = "LOADING"
 "#;
 
+/// The same shape with a long enough window that the transient loading header is observable
+/// even while the machine runs other heavy test suites.
+const LOADING: &str = r#"
+version = 1
+
+[layout]
+left = [[{ text = "H>" }, { segment = "__test_async" }]]
+right = []
+prompt-add-newline = 0
+show-ruler = false
+
+[layout.input]
+left = [[{ text = "I>" }, { segment = "__test_async" }]]
+right = []
+
+[segments.__test_async.behavior]
+delay-ms = 4000
+text = "ASYNC"
+loading = "LOADING"
+"#;
+
 const TTL: &str = r#"
 version = 1
 
@@ -188,7 +209,7 @@ fn start(shell: &str, config: &str) -> Session {
 #[test]
 fn async_header_repaints_without_touching_the_input_line() {
     for shell in ["zsh", "bash", "fish", "pwsh", "bash-ble"] {
-        let session = start(shell, BASIC);
+        let session = start(shell, LOADING);
         let screen = session.wait_until(Duration::from_secs(14), |screen| {
             header_line(screen, "H>").is_some_and(|line| line.contains("LOADING"))
                 && input_line(screen).is_some()
@@ -319,8 +340,9 @@ fn ttl_cache_keeps_a_fresh_result_until_the_key_changes() {
     // The TTL segment has delay-ms = 50: if the same-key prompt incorrectly started a new
     // computation, the retained cached value would still read KEEP#1 immediately; wait past the
     // delay and check that the attempt number did not change.
-    std::thread::sleep(Duration::from_millis(250));
-    let screen = session.screen();
+    let screen = session.wait_until(Duration::from_millis(250), |screen| {
+        count(screen) != Some(before)
+    });
     let after = count(&screen).expect("attempt number after settling");
     assert_eq!(
         after, before,
@@ -354,8 +376,9 @@ fn failed_async_segment_is_hidden_and_the_prompt_still_works() {
         screen.contains("F>"),
         "the prompt did not appear: {screen:?}"
     );
-    std::thread::sleep(Duration::from_millis(300));
-    let screen = session.screen();
+    let screen = session.wait_until(Duration::from_millis(300), |screen| {
+        screen.contains("FAILED-TEXT")
+    });
     assert!(
         !screen.contains("FAILED-TEXT"),
         "the engine called render for a failed entry: {screen:?}"
@@ -397,8 +420,9 @@ fn a_failed_segment_recovers_on_the_next_prompt() {
         screen.contains("R>"),
         "the prompt did not appear: {screen:?}"
     );
-    std::thread::sleep(Duration::from_millis(300));
-    let screen = session.screen();
+    let screen = session.wait_until(Duration::from_millis(300), |screen| {
+        screen.contains("RECOVER#")
+    });
     assert!(
         !screen.contains("RECOVER#"),
         "the failed first attempt was shown: {screen:?}"
@@ -547,7 +571,8 @@ fn changing_cwd_drops_the_old_async_result() {
     let session = start("zsh", BASIC);
     let raw_path = session.state_home.join("raw-stale");
     session.record_output(&raw_path);
-    std::thread::sleep(Duration::from_millis(100));
+    session.wait_until(Duration::from_secs(2), |_| raw_path.exists());
+    assert!(raw_path.exists(), "tmux did not start the output recorder");
     let screen = session.wait_until(Duration::from_secs(10), |screen| {
         header_line(screen, "H>").is_some_and(|line| line.contains("LOADING"))
     });
@@ -571,8 +596,9 @@ fn changing_cwd_drops_the_old_async_result() {
         !header.contains(&old_marker),
         "the old cwd result was painted after the cwd changed: {screen:?}"
     );
-    std::thread::sleep(Duration::from_millis(150));
-    let raw = std::fs::read_to_string(&raw_path).unwrap_or_default();
+    let raw = session.wait_for_raw_output(&raw_path, Duration::from_millis(150), |raw| {
+        raw.contains(&old_marker)
+    });
     assert!(
         !raw.contains(&old_marker),
         "the old cwd result was emitted at some point after the cwd changed: {raw:?}"
@@ -622,8 +648,9 @@ fn input_only_async_segment_uses_the_next_prompt_snapshot() {
         !screen.contains("INONLY@"),
         "the input-only async result was painted: {screen:?}"
     );
-    std::thread::sleep(Duration::from_millis(700));
-    let screen = session.screen();
+    let screen = session.wait_until(Duration::from_millis(700), |screen| {
+        screen.contains("INONLY@")
+    });
     assert!(
         !screen.contains("INONLY@"),
         "the input-only async result appeared without a new prompt: {screen:?}"
@@ -715,8 +742,21 @@ fn command_accept_paths_suppress_async_timers() {
             .expect("initial TICK attempt");
         session.send_text(&format!("sleep 1.2; echo {done}"));
         session.send_key("C-o");
-        std::thread::sleep(Duration::from_millis(750));
-        let screen = session.screen();
+        let during_attempt = |screen: &str| -> Option<u64> {
+            header_line(screen, "T>")
+                .and_then(|line| line.split("TICK#").nth(1))
+                .and_then(|rest| {
+                    rest.chars()
+                        .take_while(char::is_ascii_digit)
+                        .collect::<String>()
+                        .parse::<u64>()
+                        .ok()
+                })
+        };
+        let screen = session.wait_until(Duration::from_millis(750), |screen| {
+            during_attempt(screen).is_some_and(|attempt| attempt != first)
+                || screen.lines().any(|line| line.trim() == done)
+        });
         let during = header_line(&screen, "T>")
             .and_then(|line| line.split("TICK#").nth(1))
             .and_then(|rest| {

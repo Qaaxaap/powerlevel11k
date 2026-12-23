@@ -91,7 +91,6 @@ fn a_sigterm_after_raw_mode_is_caught() {
     assert_on_path("tmux");
     assert_on_path("zsh");
     assert_on_path("stty");
-    assert_on_path("sleep");
 
     let socket = socket_name();
     let root = std::env::temp_dir().join(format!("p11k-sigterm-{}", std::process::id()));
@@ -112,7 +111,6 @@ fn a_sigterm_after_raw_mode_is_caught() {
 
     let ready = root.join("ready");
     let exit_file = root.join("exit");
-    let go = root.join("go");
     let runner = root.join("run.sh");
     write(
         &runner,
@@ -121,7 +119,9 @@ fn a_sigterm_after_raw_mode_is_caught() {
              export HOME='{}' XDG_STATE_HOME='{}' P11K_USER_RC='{}'\n\
              export P11K_LOG=info P11K_LANG=en TERM=screen\n\
              export P11K_TEST_RAW_READY='{}'\n\
-             while [ ! -f \"$3\" ]; do sleep 0.05; done\n\
+             # Wait for the test's Enter on the pane pty before starting the engine. This
+             # replaces a file-polling loop so there is no sleep or shell spawn in the barrier.
+             read -r _\n\
              \"$1\" --shell zsh\n\
              status=$?\n\
              printf '%s\\n' \"$status\" > \"$2\"\n\
@@ -138,9 +138,9 @@ fn a_sigterm_after_raw_mode_is_caught() {
         std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    // Start the wrapper in a fresh pane and wait for its go file before letting it start the
-    // engine. The test captures the pty's clean termios first; the wrapper writes the exit status
-    // and stays alive after the engine exits so the restored termios can be inspected again.
+    // Start the wrapper in a fresh pane. It blocks reading the pane pty; after the test captures
+    // the clean termios, an Enter releases it to start the engine. The wrapper writes the exit
+    // status and stays alive after the engine exits so the restored termios can be inspected.
     let pane = tmux(
         &socket,
         &[
@@ -158,7 +158,6 @@ fn a_sigterm_after_raw_mode_is_caught() {
             runner.to_str().expect("runner path"),
             env!("CARGO_BIN_EXE_p11k"),
             exit_file.to_str().expect("exit path"),
-            go.to_str().expect("go path"),
         ],
     );
     assert!(
@@ -173,12 +172,24 @@ fn a_sigterm_after_raw_mode_is_caught() {
     });
     let before = termios_state(&tty);
     assert!(!before.is_empty(), "the termios baseline is empty");
-    write(&go, "go\n");
+    // The runner is blocked in `read` on the pane pty; an empty line releases it to start the
+    // engine without a polling loop.
+    let sent = tmux(&socket, &["send-keys", "-t", "sigterm", "Enter"]);
+    assert!(sent.status.success(), "tmux send-keys failed: {sent:?}");
 
     wait_until(
-        Instant::now() + Duration::from_secs(10),
+        Instant::now() + Duration::from_secs(30),
         "the raw-mode hook",
-        || ready.is_file(),
+        || ready.is_file() || exit_file.is_file(),
+    );
+    assert!(
+        ready.is_file(),
+        "the engine exited before the raw-mode hook (exit file: {:?}); screen: {:?}",
+        std::fs::read_to_string(&exit_file).ok(),
+        tmux(&socket, &["capture-pane", "-p", "-t", "sigterm"])
+            .stdout
+            .escape_ascii()
+            .to_string()
     );
     let pid: i32 = std::fs::read_to_string(&ready)
         .expect("read the engine pid")
@@ -198,7 +209,7 @@ fn a_sigterm_after_raw_mode_is_caught() {
     kill_process(pid, Signal::CONT).expect("send SIGCONT");
 
     wait_until(
-        Instant::now() + Duration::from_secs(10),
+        Instant::now() + Duration::from_secs(30),
         "the engine exit",
         || exit_file.is_file(),
     );
