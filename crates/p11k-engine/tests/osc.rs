@@ -500,18 +500,19 @@ fn pwsh_exit_status_reports_success_or_failure_only() {
     let raw_path = session.state_home.join("raw-pwsh-status");
     session.wait_until(Duration::from_secs(8), wait_for_prompt);
     session.record_output(&raw_path);
-    std::thread::sleep(Duration::from_millis(100));
+    session.wait_until(Duration::from_secs(2), |_| raw_path.exists());
+    assert!(raw_path.exists(), "tmux did not start the output recorder");
     session.send("sh -c 'exit 7'");
     let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
-        raw.matches("D;1").count() >= 1
+        raw.matches("D;1").count() >= 1 && raw.matches("B").count() >= 1
     });
     session.send("Get-Item /definitely-not-there");
     let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
-        raw.matches("D;1").count() >= 2
+        raw.matches("D;1").count() >= 2 && raw.matches("B").count() >= 2
     });
     session.send("true");
     let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
-        raw.matches("D;0").count() >= 1
+        raw.matches("D;0").count() >= 1 && raw.matches("B").count() >= 3
     });
     let found = markers(&raw, "633");
     assert_eq!(
