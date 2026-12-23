@@ -164,6 +164,10 @@ struct RawOid {
     id: [u8; 32],
 }
 
+// SAFETY: the declaration matches libgit2 2.0's `git_repository_hashfile` signature and the
+// vendored static library provides the symbol; the one call site in `hash_worktree_file` passes a
+// live repository handle, valid C strings and a correctly laid-out `git_oid` output.
+//
 // `git_repository_hashfile` is declared in git2/repository.h and exported by the vendored
 // libgit2. `git2-rs` does not wrap it. The argument types are: git_oid* out, git_repository* repo
 // (opaque pointer), const char* path, git_object_t (C int), const char* as_path.
