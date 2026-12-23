@@ -7,9 +7,40 @@
 
 mod common;
 
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use common::*;
+
+/// Every async test runs one or more shell engines; running all of them in parallel
+/// oversubscribes a small VM and can push a prompt acknowledgement past its wait. Serialize
+/// this binary's tests so a busy machine cannot turn a healthy engine into a fallback prompt.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial_guard() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+struct SerialSession {
+    inner: Session,
+    _guard: MutexGuard<'static, ()>,
+}
+
+impl std::ops::Deref for SerialSession {
+    type Target = Session;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+fn serial_session(make: impl FnOnce() -> Session) -> SerialSession {
+    let guard = serial_guard();
+    SerialSession {
+        inner: make(),
+        _guard: guard,
+    }
+}
 
 const BASIC: &str = r#"
 version = 1
@@ -192,16 +223,18 @@ fn input_line(screen: &str) -> Option<&str> {
     header_line(screen, "I>")
 }
 
-fn start(shell: &str, config: &str) -> Session {
+fn start(shell: &str, config: &str) -> SerialSession {
     let env = "P11K_OSC=633";
-    if shell == "bash-ble" {
-        let ble = std::env::var("P11K_TEST_BLESH")
-            .expect("P11K_TEST_BLESH must point at ble.sh (set by the devShell and nix check)");
-        let rc = format!("mkdir -p \"$HOME/.cache\"\nsource '{ble}'\n");
-        Session::start_with_config_env_rc("bash", config, env, &rc)
-    } else {
-        Session::start_with_config_and_env(shell, config, env)
-    }
+    serial_session(|| {
+        if shell == "bash-ble" {
+            let ble = std::env::var("P11K_TEST_BLESH")
+                .expect("P11K_TEST_BLESH must point at ble.sh (set by the devShell and nix check)");
+            let rc = format!("mkdir -p \"$HOME/.cache\"\nsource '{ble}'\n");
+            Session::start_with_config_env_rc("bash", config, env, &rc)
+        } else {
+            Session::start_with_config_and_env(shell, config, env)
+        }
+    })
 }
 
 /// Every shell must show the loading header immediately, keep the typed buffer through the async
@@ -512,7 +545,9 @@ fn returning_to_a_previous_cwd_restores_its_last_known_result() {
     let new_marker = format!("K#3@{}", old_cwd.display());
     let other_marker = format!("K#2@{}", other.display());
 
-    let session = Session::start_with_config_and_env("zsh", KEYED_LAST_KNOWN, "P11K_OSC=633");
+    let session = serial_session(|| {
+        Session::start_with_config_and_env("zsh", KEYED_LAST_KNOWN, "P11K_OSC=633")
+    });
     let screen = session.wait_until(Duration::from_secs(15), |screen| {
         header_line(screen, "K>").is_some_and(|line| line.contains(&old_marker))
     });
@@ -723,10 +758,10 @@ fn command_accept_paths_suppress_async_timers() {
         ("bash", Some("bash_preexec_imported=1\n"), "BASH-DONE"),
     ];
     for (shell, rc, done) in cases {
-        let session = match rc {
+        let session = serial_session(|| match rc {
             Some(rc) => Session::start_with_config_env_rc(shell, TTL, "P11K_OSC=633", rc),
             None => Session::start_with_config_and_env(shell, TTL, "P11K_OSC=633"),
-        };
+        });
         let screen = session.wait_until(Duration::from_secs(12), |screen| {
             header_line(screen, "T>").is_some_and(|line| line.contains("TICK#"))
         });
@@ -814,13 +849,15 @@ env = "P11K_TEST_ENV"
 fn async_key_and_compute_see_the_prompt_environment() {
     // The result includes the full cwd before the environment value. Size the pane before the
     // engine starts so the first header is never clipped and no later resize is needed.
-    let session = Session::start_with_config_env_and_size(
-        "zsh",
-        ENV_KEY,
-        "P11K_OSC=633 P11K_TEST_ENV=initial",
-        220,
-        24,
-    );
+    let session = serial_session(|| {
+        Session::start_with_config_env_and_size(
+            "zsh",
+            ENV_KEY,
+            "P11K_OSC=633 P11K_TEST_ENV=initial",
+            220,
+            24,
+        )
+    });
     let screen = session.wait_until(Duration::from_secs(10), |screen| {
         header_line(screen, "H>").is_some_and(|line| line.contains("P11K_TEST_ENV=initial"))
     });
