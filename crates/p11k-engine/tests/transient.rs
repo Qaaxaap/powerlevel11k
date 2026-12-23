@@ -37,6 +37,13 @@ left = [[{ text = "IN>" }]]
 right = [[{ text = "RP" }]]
 "#;
 
+/// Wait until the first prompt is fully painted: the header alone appears before the input row.
+fn wait_for_prompt(session: &Session, timeout: Duration) -> String {
+    session.wait_until(timeout, |screen| {
+        screen.contains("TOP-MARK") && screen.contains("IN>")
+    })
+}
+
 /// Wait for a command output marker and a fresh input row below it.
 fn wait_for_output_and_input(session: &Session, output: &str, timeout: Duration) -> String {
     session.wait_until(timeout, |screen| {
@@ -108,8 +115,7 @@ fn assert_single_trailing_header(screen: &str, shell: &str) {
 fn transient_folds_to_the_placeholder_for_zsh_fish_and_pwsh() {
     for shell in ["zsh", "fish", "pwsh"] {
         let session = Session::start_with_config(shell, CONFIG_ALWAYS);
-        let initial =
-            session.wait_until(Duration::from_secs(5), |screen| screen.contains("TOP-MARK"));
+        let initial = wait_for_prompt(&session, Duration::from_secs(5));
         assert!(
             initial.contains("IN>"),
             "{shell}: no initial input row: {initial:?}"
@@ -152,7 +158,7 @@ fn transient_folds_to_the_placeholder_for_zsh_fish_and_pwsh() {
 fn same_dir_keeps_the_first_prompt_and_folds_a_later_one() {
     for shell in ["zsh", "fish", "pwsh"] {
         let session = Session::start_with_config(shell, CONFIG_SAME_DIR);
-        session.wait_until(Duration::from_secs(5), |screen| screen.contains("TOP-MARK"));
+        wait_for_prompt(&session, Duration::from_secs(5));
         session.send("printf 'OUT-%s\\n' ONE");
         wait_for_output_and_input(&session, "OUT-ONE", Duration::from_secs(8));
         session.send("printf 'OUT-%s\\n' TWO");
@@ -196,7 +202,7 @@ fn off_and_plain_bash_keep_the_full_prompt() {
     );
     for (shell, config) in [("zsh", base.as_str()), ("bash", CONFIG_ALWAYS)] {
         let session = Session::start_with_config(shell, config);
-        session.wait_until(Duration::from_secs(5), |screen| screen.contains("TOP-MARK"));
+        wait_for_prompt(&session, Duration::from_secs(5));
         session.send("printf 'OUT-%s\\n' KEEP");
         let screen = wait_for_output_and_input(&session, "OUT-KEEP", Duration::from_secs(8));
         let lines: Vec<&str> = screen.lines().collect();
@@ -229,7 +235,7 @@ fn bash_with_ble_folds_the_prompt() {
         .expect("P11K_TEST_BLESH must point at ble.sh (set by the devShell and nix check)");
     let rc = format!("mkdir -p \"$HOME/.cache\"\nsource '{ble}'\n");
     let session = Session::start_with_config_and_rc("bash", CONFIG_ALWAYS, &rc);
-    session.wait_until(Duration::from_secs(8), |screen| screen.contains("TOP-MARK"));
+    wait_for_prompt(&session, Duration::from_secs(8));
     session.send("printf 'OUT-%s\\n' BLE");
     let screen = wait_for_output_and_input(&session, "OUT-BLE", Duration::from_secs(8));
     let lines: Vec<&str> = screen.lines().collect();
@@ -262,7 +268,7 @@ _p11k_test_zle_hook() { print -r -- hooked >> "$HOME/azhw.log" }
 add-zle-hook-widget zle-line-finish _p11k_test_zle_hook
 "#;
     let session = Session::start_with_config_and_rc("zsh", CONFIG_ALWAYS, rc);
-    session.wait_until(Duration::from_secs(5), |screen| screen.contains("TOP-MARK"));
+    wait_for_prompt(&session, Duration::from_secs(5));
     session.send("printf 'OUT-%s\\n' AZHW");
     let screen = wait_for_output_and_input(&session, "OUT-AZHW", Duration::from_secs(8));
     assert!(
@@ -281,7 +287,7 @@ add-zle-hook-widget zle-line-finish _p11k_test_zle_hook
 #[test]
 fn pwsh_resize_does_not_change_the_same_dir_fold_decision() {
     let session = Session::start_with_config("pwsh", CONFIG_SAME_DIR);
-    session.wait_until(Duration::from_secs(8), |screen| screen.contains("TOP-MARK"));
+    wait_for_prompt(&session, Duration::from_secs(8));
     // F12 re-runs the prompt. The first prompt has no previous finished cwd, so same-dir must
     // keep it whole even after this redraw.
     session.resize(60, 20);
@@ -331,7 +337,7 @@ fn zsh_real_plugins_coexist_with_transient() {
     let rc =
         format!("autoload -Uz compinit\ncompinit\nsource '{autocomplete}'\nsource '{syntax}'\n");
     let session = Session::start_with_config_and_rc("zsh", CONFIG_ALWAYS, &rc);
-    session.wait_until(Duration::from_secs(8), |screen| screen.contains("TOP-MARK"));
+    wait_for_prompt(&session, Duration::from_secs(8));
     session.send("printf 'OUT-%s\\n' PLUGIN");
     let screen = wait_for_output_and_input(&session, "OUT-PLUGIN", Duration::from_secs(8));
     assert!(
@@ -348,7 +354,7 @@ fn zsh_real_plugins_coexist_with_transient() {
 fn same_dir_keeps_the_prompt_after_cd_and_folds_the_next_one() {
     for shell in ["zsh", "fish", "pwsh"] {
         let session = Session::start_with_config(shell, CONFIG_SAME_DIR);
-        session.wait_until(Duration::from_secs(5), |screen| screen.contains("TOP-MARK"));
+        wait_for_prompt(&session, Duration::from_secs(5));
         session.send("cd /tmp");
         let screen = session.wait_until(Duration::from_secs(8), |screen| {
             screen
@@ -356,6 +362,7 @@ fn same_dir_keeps_the_prompt_after_cd_and_folds_the_next_one() {
                 .filter(|line| line.contains("TOP-MARK"))
                 .count()
                 >= 2
+                && screen.contains("IN> cd /tmp")
         });
         assert!(
             screen.contains("IN> cd /tmp"),
@@ -382,7 +389,7 @@ fn bash_with_ble_same_dir_folds_only_later_prompts() {
         .expect("P11K_TEST_BLESH must point at ble.sh (set by the devShell and nix check)");
     let rc = format!("mkdir -p \"$HOME/.cache\"\nsource '{ble}'\n");
     let session = Session::start_with_config_and_rc("bash", CONFIG_SAME_DIR, &rc);
-    session.wait_until(Duration::from_secs(8), |screen| screen.contains("TOP-MARK"));
+    wait_for_prompt(&session, Duration::from_secs(8));
     session.send("printf 'OUT-%s\\n' ONE");
     wait_for_output_and_input(&session, "OUT-ONE", Duration::from_secs(8));
     session.send("printf 'OUT-%s\\n' TWO");
