@@ -99,7 +99,12 @@ fn run_commands(session: &Session, proto: &str) -> String {
         let Some(d) = position(&found, "D;0") else {
             return false;
         };
-        found.iter().skip(d + 1).any(|m| m == "A") && found.iter().skip(d + 1).any(|m| m == "B")
+        // OSC 133 carries prompt-start as `A;redraw=0`; OSC 633 uses a bare `A`.
+        found
+            .iter()
+            .skip(d + 1)
+            .any(|m| m == "A" || m.starts_with("A;"))
+            && found.iter().skip(d + 1).any(|m| m == "B")
     });
     std::fs::read_to_string(&raw_path).unwrap_or(raw)
 }
@@ -699,7 +704,7 @@ fn environment_reporting_emits_single_variables() {
 fn no_theme_still_pairs_the_prompt_markers() {
     let session = Session::spawn(Some("zsh"), None, Some("P11K_OSC=633"), false, &[], None);
     let raw_path = session.state_home.join("raw-noconfig");
-    session.wait_until(Duration::from_secs(8), |screen| screen.contains("❯ "));
+    session.wait_until(Duration::from_secs(8), |screen| screen.contains('❯'));
     session.record_output(&raw_path);
     session.send("false");
     let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
