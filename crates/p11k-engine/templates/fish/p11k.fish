@@ -240,6 +240,12 @@ function fish_prompt
     set -g _p11k_markers 0
     set -g _p11k_prompt_text ''
     set -g _p11k_after_command 0
+    # Snapshot the exported shell environment before announcing the prompt. The engine reads it
+    # when it handles `h`; writing it first guarantees the file belongs to this generation. A
+    # shell builtin cannot preserve arbitrary bytes and NUL separators, so use `env` from PATH.
+    if set -q P11K_ENV; and test -n "$P11K_ENV"
+        command env -0 > "$P11K_ENV"
+    end
     set -g _p11k_gen (math $_p11k_gen + 1)
     rm -f "$P11K_ACK"
     printf 'h\t%s\n' "$_p11k_gen" >> "$P11K_ANNOUNCE"

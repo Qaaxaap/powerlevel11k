@@ -1,7 +1,7 @@
 //! Segment registry and rendering interface.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -10,10 +10,13 @@ use std::time::Instant;
 use anyhow::Result;
 use schemars::Schema;
 
+use crate::config::raw::{IconSpec, VcsRemoteIcon};
+use crate::env::EnvironmentSnapshot;
 use crate::shell::Shell;
 
 pub mod dir;
 pub mod text;
+pub mod vcs;
 
 #[cfg(feature = "test-segments")]
 pub mod test_async;
@@ -26,24 +29,52 @@ pub struct RenderContext {
     pub shell: Shell,
     pub columns: u16,
     pub rows: u16,
+    /// The environment exported by the shell for the current prompt. The shell reports it
+    /// before announcing the prompt; when no report is available the engine-start snapshot is
+    /// used as the fallback. `{env:VAR}` and prompt-time segments read this field.
+    pub env: Arc<EnvironmentSnapshot>,
+    /// The environment inherited when the engine started. Segments that need a value that
+    /// cannot change during the session (for example `SSH_CONNECTION`) read this field instead
+    /// of `env`.
+    pub env_static: Arc<EnvironmentSnapshot>,
 }
 
 impl RenderContext {
+    /// Build a context whose prompt environment is the engine-start snapshot. Existing callers
+    /// and unit tests that have no shell report get the startup environment for both fields.
     pub fn new(cwd: impl Into<PathBuf>, shell: Shell, columns: u16, rows: u16) -> Self {
+        let env = EnvironmentSnapshot::engine_static();
+        Self::with_env(cwd, shell, columns, rows, Arc::clone(&env), env)
+    }
+
+    /// Build a context from an explicit prompt-time snapshot and the engine-start snapshot.
+    pub fn with_env(
+        cwd: impl Into<PathBuf>,
+        shell: Shell,
+        columns: u16,
+        rows: u16,
+        env: Arc<EnvironmentSnapshot>,
+        env_static: Arc<EnvironmentSnapshot>,
+    ) -> Self {
         Self {
             cwd: cwd.into(),
             shell,
             columns,
             rows,
+            env,
+            env_static,
         }
     }
 }
 
-/// One run of text with an optional role declared by the segment.
+/// One run of text with an optional role and an optional leading icon. The icon is a name or
+/// custom spec resolved by the renderer with the theme and icon mode; segments never bake glyphs
+/// into cached output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentSpan {
     pub text: String,
     pub role: Option<&'static str>,
+    pub icon: Option<IconSpec>,
 }
 
 /// What a segment contributes to the prompt.
@@ -56,8 +87,11 @@ pub struct SegmentOutput {
     /// Values for the variables this segment declares. A missing value expands to an
     /// empty string, as specified by the template model.
     pub variables: BTreeMap<&'static str, String>,
-    /// Default icon name. A configured icon overrides it.
-    pub icon: Option<&'static str>,
+    /// Default visual icon. A configured presentation icon overrides it.
+    pub icon: Option<IconSpec>,
+    /// When true, the renderer uses `spans` and `icon` even when `content` is configured. The
+    /// VCS loading placeholder uses it so a custom content template cannot hide the loading text.
+    pub placeholder: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +118,25 @@ pub trait Segment: Sync {
 
     /// Parse the `[segments.<name>.behavior]` table.
     fn parse_behavior(&self, value: Option<&serde_json::Value>) -> Result<Behavior>;
+
+    /// Parse a behavior with the theme context it needs for icon validation and VCS remote-icon
+    /// selection. Segments without theme references keep using [`Segment::parse_behavior`].
+    fn parse_behavior_with_context(
+        &self,
+        value: Option<&serde_json::Value>,
+        _context: &BehaviorContext<'_>,
+    ) -> Result<Behavior> {
+        self.parse_behavior(value)
+    }
+}
+
+/// Theme-level inputs available while validating a segment behavior.
+pub struct BehaviorContext<'a> {
+    /// Built-in icon aliases plus custom `[icons]` names.
+    pub known_icons: &'a BTreeSet<String>,
+    /// The resolved `vcs-remote-icons` table: the built-in p10k map when the key was absent, or
+    /// the user's array.
+    pub vcs_remote_icons: &'a [VcsRemoteIcon],
 }
 
 /// The compiled, per-prompt part of a synchronous segment.
@@ -200,6 +253,10 @@ pub struct AsyncEntry {
     pub state: AsyncState,
     /// Last completed result for the current key; retained while a refresh is pending.
     pub completed: Option<SegmentOutput>,
+    /// The last completed computation produced no visible output. This is distinct from "no
+    /// result yet": a hidden result stays hidden while its key refreshes, instead of flashing a
+    /// loading placeholder.
+    pub completed_hidden: bool,
     /// When the last computation for this entry finished, including a failure. TTL policies use
     /// this time; it is also retained while a refresh is pending.
     pub completed_at: Option<Instant>,
@@ -218,6 +275,9 @@ pub struct AsyncView<'a> {
     pub state: Option<AsyncState>,
     /// Last completed output. It is retained while a refresh is pending and cleared on failure.
     pub completed: Option<&'a SegmentOutput>,
+    /// The last completed result was hidden (no output), as opposed to no result existing yet.
+    /// Behaviors use this to keep a known-hidden segment hidden while a refresh is pending.
+    pub completed_hidden: bool,
 }
 
 /// What the engine should do for an asynchronous behavior.
@@ -373,10 +433,12 @@ mod tests {
                 SegmentSpan {
                     text: "plain".to_owned(),
                     role: None,
+                    icon: None,
                 },
                 SegmentSpan {
                     text: "anchor".to_owned(),
                     role: Some("ANCHOR"),
+                    icon: None,
                 },
             ],
             states: vec![
@@ -385,6 +447,7 @@ mod tests {
             ],
             variables: BTreeMap::from([("cwd", "/tmp".to_owned())]),
             icon: None,
+            placeholder: false,
         };
         assert_eq!(output.spans[0].role, None);
         assert_eq!(output.spans[1].role, Some("ANCHOR"));

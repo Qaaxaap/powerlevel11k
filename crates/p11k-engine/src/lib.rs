@@ -4,6 +4,7 @@ mod app;
 mod async_runtime;
 mod cli;
 pub mod config;
+pub mod env;
 mod escape;
 mod i18n;
 pub mod icons;

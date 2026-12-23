@@ -1,4 +1,12 @@
-//! Validation for the simple path glob used by dir classes.
+//! Validation and matching for the simple path glob used by dir classes and VCS workdirs.
+//!
+//! This deliberately is not `globset`/`glob`: the config grammar is part of p10k compatibility
+//! (compile-time `validate` rejects malformed patterns before the shell starts), `~` expands to
+//! the prompt-time home, `**` is only valid as a whole component, and `{`, `}`, `|` are literals
+//! rather than brace alternation. A globset wrapper would need to keep this validator, escape
+//! literal braces and translate classes, so the small DP matcher shares the validator's exact
+//! grammar and is covered by the tests below. The scanner itself is read-only and never runs
+//! user-supplied shell globs.
 
 use anyhow::{Result, bail};
 
@@ -160,6 +168,193 @@ fn invalid(pattern: &str) -> String {
     i18n::t_args("config-pattern-invalid", &[("pattern", pattern)])
 }
 
+/// Match an absolute path against a validated whole-path glob.
+///
+/// A leading `~` component expands to `home` when it is known; `**` matches zero or
+/// more path components, `*` and `?` stay inside one component, and `[...]` classes and
+/// backslash escapes follow [`validate`]. Matching is anchored: the whole path must match.
+/// Relative patterns are matched component-by-component against the absolute path, so `**`
+/// still matches every path.
+pub fn matches(pattern: &str, path: &str, home: Option<&str>) -> bool {
+    let mut pattern_components: Vec<String> = Vec::new();
+    let mut rest = pattern;
+    let expanded_home = pattern == "~" || pattern.starts_with("~/");
+    if expanded_home {
+        let Some(home) = home else {
+            // Without a home directory `~` is an ordinary literal component.
+            return match_components(pattern, path);
+        };
+        pattern_components.extend(path_components(home));
+        rest = pattern.strip_prefix('~').unwrap_or("");
+    }
+    let rest_components: Vec<String> = rest
+        .split('/')
+        .filter(|component| !component.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if rest_components.is_empty() && pattern == "/" {
+        // `/` is the root itself.
+        return path == "/";
+    }
+    if rest_components.is_empty() && expanded_home && rest.is_empty() {
+        return pattern_components == path_components(path);
+    }
+    pattern_components.extend(rest_components);
+    match_components_with(&pattern_components, &path_components(path))
+}
+
+fn path_components(path: &str) -> Vec<String> {
+    path.split('/')
+        .filter(|component| !component.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn match_components(pattern: &str, path: &str) -> bool {
+    let pattern_components: Vec<String> = pattern
+        .split('/')
+        .filter(|component| !component.is_empty())
+        .map(str::to_owned)
+        .collect();
+    match_components_with(&pattern_components, &path_components(path))
+}
+
+fn match_components_with(pattern: &[String], path: &[String]) -> bool {
+    // Dynamic programming over components: `**` matches zero or more components.
+    let (mut previous, mut current) = (vec![false; path.len() + 1], vec![false; path.len() + 1]);
+    previous[0] = true;
+    for component in pattern {
+        current.fill(false);
+        if component == "**" {
+            let mut reachable = false;
+            for index in 0..=path.len() {
+                reachable |= previous[index];
+                current[index] = reachable;
+            }
+        } else {
+            for index in 1..=path.len() {
+                if previous[index - 1] && match_component(component, &path[index - 1]) {
+                    current[index] = true;
+                }
+            }
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    previous[path.len()]
+}
+
+fn match_component(pattern: &str, text: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let text: Vec<char> = text.chars().collect();
+    let mut states = vec![false; text.len() + 1];
+    states[0] = true;
+    let mut index = 0;
+    while index < pattern.len() {
+        let character = pattern[index];
+        let mut next = vec![false; text.len() + 1];
+        match character {
+            '*' => {
+                let mut reachable = false;
+                for position in 0..=text.len() {
+                    reachable |= states[position];
+                    next[position] = reachable;
+                }
+                index += 1;
+            }
+            '?' => {
+                for position in 0..text.len() {
+                    if states[position] {
+                        next[position + 1] = true;
+                    }
+                }
+                index += 1;
+            }
+            '[' => {
+                let (class, end) = parse_class(&pattern, index + 1);
+                for position in 0..text.len() {
+                    if states[position] && class_matches(&class, text[position]) {
+                        next[position + 1] = true;
+                    }
+                }
+                index = end;
+            }
+            '\\' => {
+                index += 1;
+                let literal = pattern.get(index).copied().unwrap_or('\\');
+                for position in 0..text.len() {
+                    if states[position] && text[position] == literal {
+                        next[position + 1] = true;
+                    }
+                }
+                index += 1;
+            }
+            literal => {
+                for position in 0..text.len() {
+                    if states[position] && text[position] == literal {
+                        next[position + 1] = true;
+                    }
+                }
+                index += 1;
+            }
+        }
+        states = next;
+    }
+    states[text.len()]
+}
+
+struct CharClass {
+    negated: bool,
+    ranges: Vec<(char, char)>,
+}
+
+fn parse_class(pattern: &[char], start: usize) -> (CharClass, usize) {
+    let mut index = start;
+    let negated = matches!(pattern.get(index), Some('!') | Some('^'));
+    if negated {
+        index += 1;
+    }
+    let mut ranges = Vec::new();
+    // A leading `]` is a literal member of the class.
+    let mut first = true;
+    while let Some(&character) = pattern.get(index) {
+        if character == ']' && !first {
+            return (CharClass { negated, ranges }, index + 1);
+        }
+        first = false;
+        let start_char = if character == '\\' {
+            index += 1;
+            pattern.get(index).copied().unwrap_or('\\')
+        } else {
+            character
+        };
+        index += 1;
+        if pattern.get(index) == Some(&'-')
+            && pattern.get(index + 1).is_some_and(|next| *next != ']')
+        {
+            index += 1;
+            let end_char = if pattern[index] == '\\' {
+                index += 1;
+                pattern.get(index).copied().unwrap_or('\\')
+            } else {
+                pattern[index]
+            };
+            index += 1;
+            ranges.push((start_char, end_char));
+        } else {
+            ranges.push((start_char, start_char));
+        }
+    }
+    (CharClass { negated, ranges }, pattern.len())
+}
+
+fn class_matches(class: &CharClass, character: char) -> bool {
+    let inside = class
+        .ranges
+        .iter()
+        .any(|(start, end)| *start <= character && character <= *end);
+    inside != class.negated
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,5 +401,41 @@ mod tests {
         for pattern in ["[", "[]", "[!]", "[z-a]", "[я-а]", "a\\"] {
             assert!(validate(pattern).is_err(), "{pattern} must be rejected");
         }
+    }
+    #[test]
+    fn matches_whole_paths_with_stars_and_classes() {
+        let home = Some("/home/u");
+        assert!(matches("~/work/**", "/home/u/work", home));
+        assert!(matches("~/work/**", "/home/u/work/project/src", home));
+        assert!(!matches("~/work/**", "/home/u/work2/project", home));
+        assert!(matches("~", "/home/u", home));
+        assert!(!matches("~", "/home/u/work", home));
+        assert!(matches("**", "/any/where", home));
+        assert!(matches("/", "/", home));
+        assert!(!matches("/", "/tmp", home));
+        assert!(matches("/etc/**", "/etc", home));
+        assert!(matches("/etc/**", "/etc/hosts", home));
+        assert!(!matches("/etc/**", "/etcetera", home));
+        assert!(matches("a/**/b", "a/b", home));
+        assert!(matches("a/**/b", "a/x/y/b", home));
+        assert!(!matches("a/**/b", "a/x/y/c", home));
+        assert!(matches("a/*/b", "a/x/b", home));
+        assert!(!matches("a/*/b", "a/x/y/b", home));
+        assert!(matches("a/?/b", "a/x/b", home));
+        assert!(!matches("a/?/b", "a/xy/b", home));
+        assert!(matches("a/[!x]/b", "a/y/b", home));
+        assert!(!matches("a/[!x]/b", "a/x/b", home));
+        assert!(matches("a/[a-z]/b", "a/m/b", home));
+        assert!(!matches("a/[a-z]/b", "a/M/b", home));
+        assert!(matches("a/\\*/b", "a/*/b", home));
+        assert!(!matches("a/\\*/b", "a/x/b", home));
+        // Braces, parentheses and pipes stay literal.
+        assert!(matches("a/{b,c}", "a/{b,c}", home));
+        assert!(!matches("a/{b,c}", "a/b", home));
+        assert!(matches("a|b", "a|b", home));
+        assert!(matches("literal~", "literal~", home));
+        // A missing home leaves `~` literal.
+        assert!(!matches("~/x", "/home/u/x", None));
+        assert!(matches("~/x", "~/x", None));
     }
 }

@@ -46,16 +46,17 @@ implementation and the generated documentation do not drift.
   implementation is still under survey; `L` means Linux only. Windows is not a
   target.
 - **Data source**: `announce` is a shell prompt/header announcement, `hook` is a
-  shell hook or keymap event, `env` is a prompt-time environment snapshot
-  announced by the shell, `env-static` is inherited at engine start,
+  shell hook or keymap event, `env` is the prompt-time environment snapshot written by
+  the shell before each prompt announcement, `env-static` is inherited at engine start,
   `gitstatus` is the in-process git status scanner for `vcs` (the gitstatusd-compatible
   daemon was removed in the rewrite), `sysinfo` is the `sysinfo` crate, `jiff`
   is date/time formatting, `clock` is the system time and zone, `file` is a
   config or state file, `config` is the theme configuration, `cmd` is an
   external command, `HTTP` is a network request, and `TBD` means a crate or
   platform API survey is still required. The `gitstatus` data source is the in-process
-  `p11k-gitstatus` crate (scanner and cache, no daemon or wire protocol); wiring
-  the `vcs` segment to it and the full target schema are the remaining work.
+  `p11k-gitstatus` crate (scanner and cache, no daemon or wire protocol). The `vcs` segment
+  uses it through the asynchronous runtime; the scanner is read-only and follows `Git` behaviour
+  where the old gitstatusd differed deliberately (see the VCS section of `config.md`).
 
 The header can be repainted at any time without touching the input line. Only
 the input row is limited to data available when the prompt is rendered. This is
@@ -89,7 +90,7 @@ still a normal target.
 
 | Segment | p10k | Status | Header | Input | Shells | Platform | Data source | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `vcs` | same | target | async | snap | all | L/M | gitstatus | git first; `svn`/`hg` backends are deferred; input snapshot uses the last completed result |
+| `vcs` | same | impl | async | snap | all | L/M | gitstatus | in-process scanner; p10k default formatter plus action-family states; `svn`/`hg` backends are not supported; input snapshot uses the last completed result |
 
 ## System
 
@@ -198,20 +199,22 @@ are prompt-time values rather than live timers.
 
 ## Shell data and events
 
-The engine only sees the environment it inherited when it started. Shell
+The engine process keeps the environment it inherited when it started. Shell
 commands such as `export VIRTUAL_ENV=…`, `conda activate`, `nix-shell`,
-`direnv` and `aws sso login` do not update the engine's process environment.
-`env` in this table therefore means a prompt-time snapshot announced by the
-shell; `env-static` means a value that is safe to inherit at engine start, such
-as `SSH_CONNECTION`.
+`direnv` and `aws sso login` change only the shell's environment. The shell
+therefore writes a full exported-environment snapshot before every prompt
+announcement, and the engine reads it when it handles that prompt. `env` in
+this table means that prompt-time snapshot; `env-static` means a value that is
+safe to inherit at engine start, such as `SSH_CONNECTION`. The snapshot format
+and fallback rules are in [protocol.md](protocol.md#environment-snapshot).
 
-The prompt payload needs to carry at least the cwd, exit status, `pipestatus`,
-command duration, jobs, history, user/host, root/remote/sudo state, the vi
-keymap (including the visual region and overwrite state), and the environment
-variables named by the current layout. Keymap and resize are header events; an
-async result is another header event. The old p11k announce channel (`h` for
-header state, `r` for resize, `v` for the vi keymap) is a reference for the event
-model, not a wire-format commitment.
+The prompt payload still needs to carry at least the cwd, exit status,
+`pipestatus`, command duration, jobs, history, user/host, root/remote/sudo
+state and the vi keymap (including the visual region and overwrite state) for
+the remaining segments. Keymap and resize are header events; an async result is
+another header event. The old p11k announce channel (`h` for header state, `r`
+for resize, `v` for the vi keymap) is a reference for the event model, not a
+wire-format commitment.
 
 `prompt_char` uses the keymap, the visual-region flag and the overwrite flag to
 select `OK_VIVIS`/`ERROR_VIVIS` and `OK_VIOWR`/`ERROR_VIOWR`. `VIOWR` is used
@@ -222,12 +225,14 @@ fall back to the base `VIINS` state for the current exit status: `OK_VIINS` or
 `ERROR_VIINS`. The user toggle and the shell capability are separate
 conditions.
 
-The payload contract still has to define how the shell learns which environment
-variables the layout needs (a fixed snapshot or a startup list), escaping for
-tabs, newlines and non-UTF-8 values, the producer for each shell, event ordering
-and coalescing, and invalidation when the cwd or a declared input changes. The
-old p11k announce was tab-separated; a new protocol must add an escaping rule
-rather than copy that format unchanged.
+The environment snapshot uses a full exported map rather than a per-layout
+variable list: the shapes of future segments are not fixed at shell startup, and
+a full map needs no negotiation when the layout changes. It is NUL-separated
+`KEY=VALUE` entries, so newlines, `=` and non-UTF-8 values survive; each shell
+writes it before `h`, and the engine replaces the prompt snapshot on every
+prompt. The remaining payload fields still need their own producer, escaping,
+ordering and invalidation rules; the old p11k announce was tab-separated, so a
+new protocol must not copy that format unchanged.
 
 ## Time and locale
 
@@ -308,8 +313,8 @@ owns workers, the cache, deadlines, cancellation and repaint.
 
 The key describes the computation: every prompt input and behavior setting that affects the
 result, such as cwd, declared environment values, file mtimes and the command path. Equal keys
-reuse the cached result. A changed key invalidates the cached entry, cancels the in-flight
-computation and starts a new one. Terminal width and height are presentation inputs: they must not
+reuse the cached result. A changed key cancels the in-flight computation and starts a new one; the
+previous key's last-known entry stays in the bounded per-key cache. Terminal width and height are presentation inputs: they must not
 affect the key or the computation; formatting and truncation happen during rendering. Repeated
 layout instances that share a behavior share the worker and cache; an instance with a behavior
 override is a separate behavior and gets its own worker and cache.
@@ -318,8 +323,8 @@ At a prompt, the engine asks each behavior for its key and refresh decision. `ke
 cached result, `run` starts a computation, and `run-at` registers a deadline. A TTL segment
 returns `run-at` while its result is still fresh. The event loop wakes at the nearest deadline
 while the prompt is idle and re-plans the due behavior with the current context: the key is
-evaluated again, a changed key invalidates the cache and starts a new computation, and an unchanged
-key asks `refresh` again. The header repaints when the result arrives. A timer never starts a
+evaluated again, a changed key keeps the previous key in the bounded history and starts a new
+computation, and an unchanged key asks `refresh` again. The header repaints when the result arrives. A timer never starts a
 computation while a command runs; the next prompt re-evaluates the refresh decision. A segment
 whose data changes after every command, such as VCS state, returns `run` on every prompt instead.
 Only prompt requests trigger planning in the current implementation; input-changing shell events
@@ -333,7 +338,8 @@ helper can be added without giving the engine a global timer; the engine must no
 interval on every segment.
 
 The key, refresh and render callbacks run on the main thread for every asynchronous segment on
-every prompt; keep their work small and measure the cost when the first real VCS segment lands.
+every prompt; keep their work small. The first real consumer is `vcs`; its scanner work runs on the
+behavior worker and its key is only the cwd plus the prompt-time `GIT_DIR`/`GIT_WORK_TREE`.
 `BehaviorId` is the behavior's allocation address and slots are kept for the process, so the
 runtime assumes one compiled theme; adding config or theme reload requires pruning old slots and
 cache entries (or assigning stable ids) before old behaviors drop.
@@ -376,13 +382,22 @@ returns within the grace is joined, and one still blocked is detached and logged
 ends the process, and external children are the segment's responsibility to kill on cancellation.
 Workers that outlive an abrupt process death need platform child-death handling where available.
 
-A cache entry records `pending`, `ready` or `failed`, the last completed output and when the last
-computation finished. During a refresh, `pending` keeps the previous completed output. The header
-render view exposes `pending` and the last completed output, so a segment can show a loading state
-or keep showing the old result. The input-row view exposes only the last completed result: it is
-empty before the first result and never shows loading. On failure the engine logs the error, clears
-the completed value, hides the segment, and does not call the behavior's render hook; a later
-refresh may retry.
+The cache keeps a bounded last-known result per behavior key (at most 16 keys per behavior, least
+recently used evicted; the current key is never evicted). Each key records `pending`, `ready` or
+`failed`, the last completed output and when the last computation finished. During a refresh,
+`pending` keeps that key's previous completed output. The header render view selects only the
+current key and exposes its pending/ready/failed state and last completed output; a result from a
+different key is never painted. The input-row view exposes only the last completed result for the
+current key: it is empty before the first result and never shows loading. On failure the engine
+logs the error, clears the completed value, hides the segment, and does not call the behavior's
+render hook; a later refresh may retry. A changed key cancels the in-flight computation and starts
+the new one; the old key's entry stays in the history so returning to it shows its last-known
+result under `pending` until the refresh completes. When a key has no completed result, a pending
+segment renders its loading placeholder; with a last-known result it renders the old data with
+`pending`/`LOADING`. Only a pending current key renders `LOADING`; an old key is never selected
+while another key is current. A key whose last completed result was hidden (for example a
+non-repository or a disabled workdir) stays hidden while pending instead of showing a loading
+placeholder.
 
 An asynchronous result is another header event. While the prompt is visible, a changed result
 re-renders the current prompt and repaints the header in place through the existing refresh path;

@@ -39,10 +39,15 @@ fn sleep_or_cancel(delay: Duration, cancel: &CancelToken) -> Result<()> {
 
 fn output_text(text: String) -> SegmentOutput {
     SegmentOutput {
-        spans: vec![SegmentSpan { text, role: None }],
+        spans: vec![SegmentSpan {
+            text,
+            role: None,
+            icon: None,
+        }],
         states: Vec::new(),
         variables: BTreeMap::new(),
         icon: None,
+        placeholder: false,
     }
 }
 
@@ -69,6 +74,11 @@ struct TestAsyncBehavior {
     /// Header text while the first result is pending; the input row never shows it.
     #[serde(default)]
     loading: Option<String>,
+    /// Environment variable named in the key and in the result. Used to verify that the key and
+    /// the worker computation both see the prompt-time snapshot instead of the startup process
+    /// environment.
+    #[serde(default)]
+    env: Option<String>,
 }
 
 impl Segment for TestAsync {
@@ -103,12 +113,14 @@ impl Segment for TestAsync {
                 delay_ms: 0,
                 text: default_text(),
                 loading: None,
+                env: None,
             },
         };
         Ok(Behavior::Async(Arc::new(TestAsyncCompiler {
             delay: Duration::from_millis(behavior.delay_ms),
             text: behavior.text,
             loading: behavior.loading,
+            env: behavior.env,
         })))
     }
 }
@@ -117,17 +129,26 @@ struct TestAsyncCompiler {
     delay: Duration,
     text: String,
     loading: Option<String>,
+    env: Option<String>,
 }
 
 impl TestAsyncCompiler {
     fn key(&self, context: &RenderContext) -> AsyncKey {
-        AsyncKey::new(format!(
+        let mut key = format!(
             "__test_async:{}:{}:{}:{:?}",
             context.cwd.display(),
             self.text,
             self.delay.as_millis(),
             self.loading
-        ))
+        );
+        if let Some(name) = &self.env {
+            key.push_str(&format!(
+                ":env={}={}",
+                name,
+                context.env.get_lossy(name).unwrap_or_default()
+            ));
+        }
+        AsyncKey::new(key)
     }
 }
 
@@ -146,11 +167,15 @@ impl AsyncSegmentBehavior for TestAsyncCompiler {
         cancel: &CancelToken,
     ) -> Result<Option<SegmentOutput>> {
         sleep_or_cancel(self.delay, cancel)?;
-        Ok(Some(output_text(format!(
-            "{}@{}",
-            self.text,
-            context.cwd.display()
-        ))))
+        let mut text = format!("{}@{}", self.text, context.cwd.display());
+        if let Some(name) = &self.env {
+            text.push_str(&format!(
+                "|{}={}",
+                name,
+                context.env.get_lossy(name).unwrap_or_default()
+            ));
+        }
+        Ok(Some(output_text(text)))
     }
 
     fn render(&self, _: &RenderContext, view: AsyncView<'_>) -> Result<Option<SegmentOutput>> {

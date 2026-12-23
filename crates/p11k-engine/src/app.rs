@@ -3,6 +3,7 @@
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clap::Parser;
@@ -20,6 +21,7 @@ use crate::cli::Cli;
 use crate::config;
 use crate::config::compile::CompiledTheme;
 use crate::config::raw::TransientPrompt;
+use crate::env::EnvironmentSnapshot;
 use crate::escape::{ESC, MarkerProtocol};
 use crate::i18n;
 use crate::logging;
@@ -39,6 +41,10 @@ const PWSH_REDRAW_KEY: &[u8] = &[ESC, b'[', b'2', b'4', b'~'];
 
 pub fn run() -> anyhow::Result<()> {
     i18n::init();
+    // Capture the engine-start environment before any session setup. Prompt-time snapshots
+    // replace `env` for each prompt; `env_static` keeps this snapshot for segments that need a
+    // value inherited at engine start.
+    let env_static = EnvironmentSnapshot::engine_static();
     let cli = Cli::parse();
     // A p11k started by an unguarded bootstrap line inside another p11k session sees the marker
     // set by its parent. Degrade to a clean shell instead of nesting again.
@@ -232,6 +238,9 @@ pub fn run() -> anyhow::Result<()> {
     let mut prompt_signal = PromptSignal::new();
     let mut announcements = Announcements::new();
     let mut prompt = PromptRefresh::new();
+    // The environment used by prompt, command and input-row renders. It starts at the
+    // engine-start snapshot and is replaced from the shell's report on every prompt.
+    let mut prompt_env = Arc::clone(&env_static);
     let mut async_runtime = AsyncRuntime::new().map_err(|error| {
         anyhow::anyhow!(i18n::t_args(
             "engine-async-wake-failed",
@@ -344,6 +353,10 @@ pub fn run() -> anyhow::Result<()> {
                     Announcement::Prompt(generation) => generation,
                 };
                 let cwd = child_cwd(child_pid, &mut system, &startup_cwd);
+                // The shell writes its exported environment before this announce. Read it
+                // before creating the render context so this prompt, its async plan and every
+                // later command/input-row render use the same snapshot.
+                prompt_env = load_prompt_environment(session.as_ref().ok(), &env_static);
                 let transient_mode = config
                     .as_ref()
                     .map_or(TransientPrompt::Off, |theme| theme.layout.transient_prompt);
@@ -352,7 +365,14 @@ pub fn run() -> anyhow::Result<()> {
                 let fold = transient_mode.folds(prompt.last_prompt_cwd(), &cwd);
                 prompt.begin_request(generation, &cwd);
                 if let (Some(theme), Some(shell)) = (config.as_ref(), selected_shell) {
-                    let context = RenderContext::new(&cwd, shell, terminal_cols, terminal_rows);
+                    let context = RenderContext::with_env(
+                        &cwd,
+                        shell,
+                        terminal_cols,
+                        terminal_rows,
+                        Arc::clone(&prompt_env),
+                        Arc::clone(&env_static),
+                    );
                     async_runtime.plan(theme, &context);
                 }
                 request_revision = async_runtime.cache().revision();
@@ -362,6 +382,8 @@ pub fn run() -> anyhow::Result<()> {
                     &cwd,
                     terminal_cols,
                     terminal_rows,
+                    &prompt_env,
+                    &env_static,
                     async_runtime.cache(),
                 );
                 let transient_prompt = render::transient_prompt();
@@ -432,6 +454,8 @@ pub fn run() -> anyhow::Result<()> {
                                         cwd,
                                         terminal_cols,
                                         terminal_rows,
+                                        &prompt_env,
+                                        &env_static,
                                         async_runtime.cache(),
                                     )
                                 }) {
@@ -463,6 +487,8 @@ pub fn run() -> anyhow::Result<()> {
                                     shell: selected_shell,
                                     columns: terminal_cols,
                                     rows: terminal_rows,
+                                    env: &prompt_env,
+                                    env_static: &env_static,
                                     osc,
                                     cache: async_runtime.cache(),
                                 };
@@ -478,6 +504,8 @@ pub fn run() -> anyhow::Result<()> {
                                     cwd,
                                     terminal_cols,
                                     terminal_rows,
+                                    &prompt_env,
+                                    &env_static,
                                     async_runtime.cache(),
                                 )
                             }) {
@@ -518,6 +546,8 @@ pub fn run() -> anyhow::Result<()> {
                     shell: selected_shell,
                     columns: terminal_cols,
                     rows: terminal_rows,
+                    env: &prompt_env,
+                    env_static: &env_static,
                     osc,
                     cache: async_runtime.cache(),
                 };
@@ -530,13 +560,22 @@ pub fn run() -> anyhow::Result<()> {
             && let (Some(_), Some(shell), Some(cwd)) =
                 (config.as_ref(), selected_shell, prompt.current_prompt_cwd())
         {
-            let context = RenderContext::new(cwd, shell, terminal_cols, terminal_rows);
+            let context = RenderContext::with_env(
+                cwd,
+                shell,
+                terminal_cols,
+                terminal_rows,
+                Arc::clone(&prompt_env),
+                Arc::clone(&env_static),
+            );
             if async_runtime.fire_due(&context) {
                 let refresh = HeaderRefresh {
                     config: &config,
                     shell: selected_shell,
                     columns: terminal_cols,
                     rows: terminal_rows,
+                    env: &prompt_env,
+                    env_static: &env_static,
                     osc,
                     cache: async_runtime.cache(),
                 };
@@ -621,18 +660,50 @@ fn child_cwd(child_pid: Option<u32>, system: &mut Option<System>, startup_cwd: &
         .unwrap_or_else(|| startup_cwd.to_path_buf())
 }
 
+fn load_prompt_environment(
+    session: Option<&session::SessionDir>,
+    env_static: &Arc<EnvironmentSnapshot>,
+) -> Arc<EnvironmentSnapshot> {
+    let Some(session) = session else {
+        // The session directory could not be created, so no template wrote a snapshot. The
+        // engine already reported that startup failure; the startup environment remains the
+        // only available environment.
+        return Arc::clone(env_static);
+    };
+    match EnvironmentSnapshot::read_file(&session.env_path()) {
+        Ok(snapshot) => Arc::new(snapshot),
+        Err(error) => {
+            // Log only the failure kind: the snapshot contains the user's environment values.
+            log::warn!(
+                "cannot use the shell environment snapshot; using the engine-start environment: {error}"
+            );
+            Arc::clone(env_static)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_current(
     config: &Option<CompiledTheme>,
     shell: Option<shell::Shell>,
     cwd: &Path,
     columns: u16,
     rows: u16,
+    env: &Arc<EnvironmentSnapshot>,
+    env_static: &Arc<EnvironmentSnapshot>,
     cache: &crate::async_runtime::AsyncCache,
 ) -> Option<render::RenderedPrompt> {
     let (Some(config), Some(shell)) = (config.as_ref(), shell) else {
         return None;
     };
-    let context = RenderContext::new(cwd, shell, columns, rows);
+    let context = RenderContext::with_env(
+        cwd,
+        shell,
+        columns,
+        rows,
+        Arc::clone(env),
+        Arc::clone(env_static),
+    );
     match render::render_prompt(config, &context, cache) {
         Ok(rendered) => Some(rendered),
         Err(error) => {
@@ -652,6 +723,8 @@ struct HeaderRefresh<'a> {
     shell: Option<shell::Shell>,
     columns: u16,
     rows: u16,
+    env: &'a Arc<EnvironmentSnapshot>,
+    env_static: &'a Arc<EnvironmentSnapshot>,
     osc: MarkerProtocol,
     cache: &'a crate::async_runtime::AsyncCache,
 }
@@ -672,6 +745,8 @@ fn paint_refreshed_header(
             cwd,
             refresh.columns,
             refresh.rows,
+            refresh.env,
+            refresh.env_static,
             refresh.cache,
         )
     }) {
@@ -821,6 +896,7 @@ mod tests {
         for name in [
             "P11K_ACK",
             "P11K_ANNOUNCE",
+            "P11K_ENV",
             "P11K_ENGINE_SESSION",
             "P11K_LOGIN",
         ] {
@@ -915,5 +991,52 @@ mod tests {
 
         child.kill().expect("kill sleep");
         child.wait().expect("reap sleep");
+    }
+
+    #[test]
+    fn prompt_environment_falls_back_to_engine_static() {
+        let dir = std::env::temp_dir().join(format!(
+            "p11k-app-env-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let session = session::SessionDir::at(dir.clone());
+        let env_static = Arc::new(
+            EnvironmentSnapshot::parse(b"P11K_TEST_ENV=engine-start\0ENGINE_ONLY=1\0")
+                .expect("static snapshot"),
+        );
+
+        // Missing file (before any shell writes it): engine-start environment.
+        let env = load_prompt_environment(Some(&session), &env_static);
+        assert!(Arc::ptr_eq(&env, &env_static));
+        assert_eq!(env.get_str("P11K_TEST_ENV"), Some("engine-start"));
+
+        // Empty precreated file: the shell did not write this prompt's snapshot.
+        std::fs::write(session.env_path(), b"").unwrap();
+        let env = load_prompt_environment(Some(&session), &env_static);
+        assert!(Arc::ptr_eq(&env, &env_static));
+
+        // Malformed file: engine-start environment, no values in the log.
+        std::fs::write(session.env_path(), b"BROKEN\0").unwrap();
+        let env = load_prompt_environment(Some(&session), &env_static);
+        assert!(Arc::ptr_eq(&env, &env_static));
+
+        // Valid file: the prompt snapshot replaces the startup environment, including for a
+        // variable that the prompt removed. `env_static` still carries ENGINE_ONLY.
+        std::fs::write(session.env_path(), b"P11K_TEST_ENV=prompt\0").unwrap();
+        let env = load_prompt_environment(Some(&session), &env_static);
+        assert!(!Arc::ptr_eq(&env, &env_static));
+        assert_eq!(env.get_str("P11K_TEST_ENV"), Some("prompt"));
+        assert_eq!(env.get_str("ENGINE_ONLY"), None);
+        assert_eq!(env_static.get_str("ENGINE_ONLY"), Some("1"));
+
+        // No session directory: the fallback is still the startup environment.
+        let env = load_prompt_environment(None, &env_static);
+        assert!(Arc::ptr_eq(&env, &env_static));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

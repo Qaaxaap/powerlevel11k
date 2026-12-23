@@ -78,7 +78,7 @@ The top-level set is closed:
 | `ruler` | table | no | built-in ruler |
 | `icons` | table of icon names to icon definitions | no | built-in icons |
 | `dir-classes` | array of tables | no | absent (built-in classes) |
-| `vcs-remote-icons` | array of tables | no | empty |
+| `vcs-remote-icons` | array of tables | no | built-in p10k domain map (an explicit array replaces it) |
 
 No other top-level key is legal.
 
@@ -109,6 +109,8 @@ Segment and variable names are case-sensitive and lowercase. State and role name
 {name}             -> segment variable named by the variable grammar
 {env:VAR}          -> environment variable named by the environment grammar
 ```
+
+`{env:VAR}` reads the prompt-time environment snapshot: the shell's exported environment as it stands at the prompt that produced the current header. See Content templates for the lookup and fallback rules.
 
 Scanning is left to right. `{{{name}}}` is `{{` + `{name}` + `}}`, producing a literal `{`, the value, and a literal `}`. A single unmatched `{` or `}` is an error. Variable values are inserted verbatim and are not parsed again, so a value containing braces does not create another placeholder.
 
@@ -397,11 +399,11 @@ Segment names use the identifier grammar `[a-z][a-z0-9_]*`; names starting with 
 | `dir` | implemented | `NOT_WRITABLE`, `NON_EXISTENT`, plus class states | `ANCHOR`, `SHORTENED` | `cwd` | current path | `folder` | yes |
 | `text` | implemented | none | none | `env:*` | empty | none | yes |
 | `context` | planned | `ROOT`, `REMOTE_SUDO`, `REMOTE`, `SUDO`, `DEFAULT` | none | `user`, `host`, `host_short` | `{user}@{host_short}` | none | yes |
-| `vcs` | planned | `CLEAN`, `MODIFIED`, `UNTRACKED`, `LOADING`, `CONFLICTED` | none | `branch`, `staged`, `unstaged`, `untracked`, `conflicted`, `ahead`, `behind`, `stash`, `commit`, `remote` | built-in formatter | `git` | snapshot |
+| `vcs` | implemented | `CLEAN`, `MODIFIED`, `UNTRACKED`, `LOADING`, `CONFLICTED`, `MERGING`, `REBASING`, `REVERTING`, `CHERRY_PICKING`, `BISECTING`, `APPLYING` | `COMMIT`, `BRANCH`, `TAG`, `ACTION`, `REMOTE_BRANCH`, `DIRTY`, `STAGED`, `UNSTAGED`, `UNTRACKED`, `INCOMING`, `OUTGOING`, `STASH` | `workdir`, `branch`, `commit`, `commit_short`, `commit_summary`, `commit_encoding`, `tag`, `action`, `remote`, `remote_name`, `remote_branch`, `remote_url`, `ahead`, `behind`, `push_remote_name`, `push_remote_url`, `push_ahead`, `push_behind`, `stash`, `index_size`, `staged`, `staged_new`, `staged_deleted`, `unstaged`, `unstaged_deleted`, `untracked`, `conflicted`, `skip_worktree`, `assume_unchanged`, `has_staged`, `has_unstaged`, `has_untracked`, `has_conflicted`, `state`, `loading` | built-in p10k formatter | `git` (or remote-icon match) | snapshot |
 | `time` | planned | none | none | `time` | `{time}` | `time` | yes |
 | `prompt_char` | planned | `OK`, `ERROR`, `OK_VIINS`, `OK_VIOWR`, `OK_VICMD`, `OK_VIVIS`, `ERROR_VIINS`, `ERROR_VIOWR`, `ERROR_VICMD`, `ERROR_VIVIS` | none | none | `❯` | none | yes |
 
-`env:*` means that `text` accepts `{env:VAR}` but declares no ordinary variable names. The `vcs` row is snapshot-only because its data can be expensive and the input row is not refreshed while typing. `implemented` here means the module is registered; the full target catalogue marks `dir` as `partial` because shortening, classes and writable rendering are still incomplete.
+`env:*` means that `text` accepts `{env:VAR}` but declares no ordinary variable names. The `vcs` row is snapshot-only because its data can be expensive and the input row is not refreshed while typing; its input row uses the last completed result. `implemented` means the segment module, its behavior fields, default formatter and async integration are present; `dir` remains `partial` because shortening, classes and writable rendering are still incomplete.
 
 The input-row capability is one of `yes`, `snapshot` or `no`. `yes` may be rendered on every prompt. `snapshot` is legal in `layout.input`; for a synchronous snapshot, its data is computed once per prompt and reused by repeated instances. For an asynchronous segment, the input row uses the last completed header result, empty until the first result, and never blocks. The snapshot is invalidated when the cwd or a declared input (environment value, file mtime) changes. A pending or failed computation is never shown in the input row, and a failed segment is hidden in the header too. The input row is not refreshed while typing in this target; per-shell live refresh may be added later. `no` makes a segment illegal in `layout.input`. A segment repeated in one input row is allowed unless its schema says otherwise.
 
@@ -441,17 +443,42 @@ The `vcs` behavior schema:
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `branch-icon` | icon name or `""` | `"git-branch"` | branch glyph |
-| `untracked-icon` | icon name or `""` | `"git-untracked"` | untracked glyph |
 | `commit-icon` | icon name or `""` | `"git-commit"` | commit glyph |
-| `max-num-staged` | integer `-1..` | `1` | `-1` unlimited, `0` hide, `1` icon only, `>1` cap |
+| `untracked-icon` | icon name or `""` | `"git-untracked"` | untracked glyph |
+| `staged-icon` | icon name or `""` | `"git-staged"` | staged glyph |
+| `unstaged-icon` | icon name or `""` | `"git-unstaged"` | unstaged glyph |
+| `dirty-icon` | icon name or `""` | `""` | optional glyph before dirty counts |
+| `tag-icon` | icon name or `""` | `"git-tag"` | tag glyph |
+| `stash-icon` | icon name or `""` | `"git-stash"` | stash glyph |
+| `remote-branch-icon` | icon name or `""` | `"git-remote-branch"` | remote branch indicator |
+| `ahead-icon` | icon name or `""` | `"git-outgoing"` | outgoing changes glyph |
+| `behind-icon` | icon name or `""` | `"git-incoming"` | incoming changes glyph |
+| `loading-icon` | icon name or `""` | `"git-loading"` | loading placeholder glyph |
+| `max-num-staged` | integer `-1..` | `1` | `-1` unlimited, `0` hide, `1` icon only, `>1` icon plus capped count |
 | `max-num-unstaged` | integer `-1..` | `1` | same encoding |
 | `max-num-untracked` | integer `-1..` | `1` | same encoding |
 | `max-num-conflicted` | integer `-1..` | `1` | same encoding |
-| `max-index-size-dirty` | integer `-1..` | `-1` | above this many index files, counts are unknown; `-1` disables |
-| `disabled-workdir-pattern` | path glob | unset | skip repositories whose absolute workdir matches |
-| `backends` | array of enum (`git`, `svn`, `hg`) | `["git"]` | VCS backends |
+| `max-num-ahead` | integer `-1..` | `-1` | incoming/outgoing display cap; `-1` unlimited, `0` hide, `1` icon only |
+| `max-num-behind` | integer `-1..` | `-1` | same encoding |
+| `max-index-size-dirty` | integer `-1..` | `-1` | above this many index entries, unstaged/untracked/conflict presence is unknown; `-1` disables |
+| `max-commit-summary-length` | integer `0..` | `256` | byte bound for `{commit_summary}` |
+| `conflicted-state` | boolean | `true` | select `CONFLICTED` for conflicts; `false` reproduces p10k (`CLEAN` for conflict-only, `MODIFIED` when other changes exist) |
+| `hide-tags` | boolean | `false` | hide tags in the default formatter; `{tag}` stays available |
+| `show-changeset` | boolean | `false` | show the short commit hash before the branch, or always when detached |
+| `changeset-hash-length` | integer `1..=64` | `8` | short hash length |
+| `loading-text` | string | locale's `vcs-loading` (`loading` / `读取中`) | text while pending with no completed result; `""` shows only the loading icon. A first-load placeholder uses this text even when `content` is configured |
+| `recurse-untracked-dirs` | boolean | `false` | count untracked files recursively instead of one entry per untracked directory with content |
+| `shorten-strategy` | enum: `truncate_middle`, `truncate_from_right` | unset | branch shortening strategy; needs both lengths |
+| `shorten-length` | integer `1..` | unset | prefix/suffix length when shortening |
+| `shorten-min-length` | integer `1..` | unset | minimum branch length to shorten |
+| `shorten-delimiter` | string | `"…"` | shortening delimiter |
+| `disabled-workdir-pattern` | path glob | unset | hide the segment when the absolute workdir matches |
 
-`disabled-workdir-pattern` uses the same simple glob grammar as `dir-classes.pattern`, anchored against the absolute workdir path. zsh extended glob alternation is not part of that grammar and is listed as a gap.
+`disabled-workdir-pattern` uses the same simple glob grammar as `dir-classes.pattern`, anchored against the absolute workdir path. zsh extended glob alternation is not part of that grammar and is listed as a gap. `backends` is not a field: only git is supported, and an explicit `backends` table is rejected like any unknown key.
+
+The `vcs` segment registers the `gitstatus` data source, the p10k state set and the six action-family states (`MERGING`, `REBASING`, `REVERTING`, `CHERRY_PICKING`, `BISECTING`, `APPLYING`). The default formatter follows p10k's `_p9k_vcs_render` order: optional commit hash, branch, tag, action (` | action` suppresses remote branch and dirty/ahead/behind/stash), remote branch when it differs from the local branch, staged/unstaged/untracked components, incoming, outgoing and stash. Each component emits a leading-space role span where p10k has a space, including when both icon and count are hidden, so icon-only components still separate their glyphs; `dirty-icon` has no leading space. `show-changeset = true` or a detached HEAD shows the hash; when a hash is required but no commit exists (`show-changeset = true` on an unborn repository), the formatter displays `HEAD`. An unborn branch with a branch name and `show-changeset = false` displays the branch. When a theme content template is configured, it replaces the default formatter and receives every declared variable; custom content never renders for a hidden segment. A pending first result without a last-known result renders the loading placeholder (`loading-text`/`loading-icon`) instead of the content template.
+
+The scanner caps staged, unstaged, untracked and conflicted counts before the formatter sees them; subcounts are `min(raw_subcount, reported_total)`, which is deterministic and independent of worker thread count. `state` is the first state in the state stack: an action family first, then `CONFLICTED` only when conflicts are known present and enabled, then `MODIFIED`/`UNTRACKED`/`CLEAN`; an unknown conflict flag from `max-index-size-dirty` does not select `CONFLICTED`. While loading without a completed result only `LOADING` is emitted. A pending refresh that has a last-known result renders the old data with state `LOADING`. A known hidden result (non-repository or disabled workdir) stays hidden while refreshing instead of showing the loading placeholder. The `vcs` async key contains the cwd and the prompt-time `GIT_DIR`/`GIT_WORK_TREE`; other Git environment variables use the engine process environment. The engine's async cache keeps up to 16 recent keys per behavior so returning to a directory restores its last-known result while the refresh is pending; the scanner's repository cache keeps up to 8 repositories.
 
 `text` and `context` have an empty behavior schema. `time` has one field:
 
@@ -541,7 +568,7 @@ A hidden block does not participate in separator calculation and is skipped when
 The scanner is defined in Template grammar. `content` and `parts` text use it with these rules:
 
 - Variable names are declared by the segment implementation. An unknown name is a compile-time error.
-- `{env:VAR}` accepts any environment variable name; it is not declared per segment. An unset environment variable expands to an empty string. The engine reads its own environment, which it inherits from the shell that started it.
+- `{env:VAR}` accepts any environment variable name; it is not declared per segment. An unset environment variable expands to an empty string. The value comes from the prompt-time environment snapshot reported by the shell before the prompt is rendered, so `export`, `unset` and tool activation in the shell affect the next prompt. When no snapshot is available for a prompt, the engine falls back to the environment it inherited at startup. A value that is not valid UTF-8 is converted lossily for terminal text. Segments that need an engine-start value instead of the shell's current value read `env_static` from the segment render context; `{env:VAR}` always follows the prompt-time snapshot.
 - Every segment variable is optional. A declared variable that has no value at render time expands to an empty string.
 - There is no conditional, default value, date formatting or inline color syntax.
 - A segment that needs formatted data exposes formatted variables, for example `{time}`.
@@ -558,7 +585,7 @@ ascii = "f"
 
 The slots are `nf`, `compat` and `ascii`. An empty slot means that mode has no glyph. An omitted slot falls back to the engine's built-in glyph for that icon name.
 
-The initial built-in icon names are `folder`, `home`, `home-sub`, `etc`, `git`, `git-branch`, `git-untracked`, `git-commit`, `user`, `lock`, `ok`, `error`, `star` and `time`. Their glyphs are engine assets; this document fixes the names, not the code points.
+The built-in icon names are `folder`, `home`, `home-sub`, `etc`, `git`, `user`, `lock`, `ok`, `error`, `star`, `time`, the VCS component aliases `git-branch`, `git-commit`, `git-untracked`, `git-staged`, `git-unstaged`, `git-tag`, `git-stash`, `git-remote-branch`, `git-incoming`, `git-outgoing`, `git-loading`, and the remote-provider aliases `git-archlinux`, `git-azure`, `git-bitbucket`, `git-codeberg`, `git-debian`, `git-freebsd`, `git-freedesktop`, `git-gitea`, `git-github`, `git-gitlab`, `git-gnome`, `git-gnu`, `git-kde`, `git-linux`, `git-sourcehut`. Their glyphs are engine assets; this document fixes the names, not the code points.
 
 `[icons.<name>]` defines a new icon or overrides a built-in one with the same name. An inline table accepts only `nf`, `compat` and `ascii`; any other key is an error. A referenced icon name that is neither built in nor defined in `[icons]` is an error. `dir-classes.icon` and the `vcs` behavior icon fields accept an icon name or `""`; they do not accept an inline table.
 
@@ -852,6 +879,8 @@ icon = "git"
 
 `pattern` is required and must be non-empty. `vcs` lowercases both the remote URL and the pattern, removes embedded credentials, and matches the pattern as a substring of the remaining URL. The first matching array entry wins. An omitted `icon` keeps the segment's default icon; `icon = ""` disables it. An unmatched remote uses the built-in git icon. A custom `[icons.git]` overrides that built-in glyph.
 
+When `vcs-remote-icons` is absent, the built-in p10k domain map is used (`github.com` → `git-github`, `gitlab.com` → `git-gitlab`, `bitbucket.org` → `git-bitbucket`, `codeberg.org` → `git-codeberg`, `gitea.com`/`gitea.io` → `git-gitea`, `sr.ht` → `git-sourcehut`, `dev.azure.com`/`visualstudio.com` → `git-azure`, `archlinux.org`, `debian.org`, `freebsd.org`, `freedesktop.org`, `gnome.org`, `gnu.org`, `kde.org`, `kernel.org`). A present array, including an empty one, replaces that table.
+
 The `vcs` behavior owns the icons and counters inside its content:
 
 ```toml
@@ -862,9 +891,10 @@ commit-icon = "git-commit"
 max-num-staged = 2
 max-num-unstaged = 2
 max-num-untracked = 2
+loading-text = "loading"
 ```
 
-These icon values are icon names in `[icons]`, not the segment's visual identifier. The `vcs` behavior schema defines these initial icon, cap, index-size, workdir-pattern and backend fields; other p10k `VCS_*` fields are not defined yet. They are validated like any other icon name.
+These icon values are icon names in `[icons]` or `""` to hide the glyph, not the segment's visual identifier; they are validated like any other icon name. The `vcs` behavior schema defines the full p10k-compatible field set in the table above. The segment's visual icon is chosen by `vcs-remote-icons` (or the built-in map) unless the segment instance or a state overrides it.
 
 ## Validation and schema
 
@@ -948,17 +978,17 @@ State, role and variable descriptions are added when the documentation and schem
 | `{LEFT,RIGHT}_PROMPT_FIRST_SEGMENT_START_SYMBOL` / `{LEFT,RIGHT}_PROMPT_LAST_SEGMENT_END_SYMBOL` | `separators.left/right.start/end`; the built-in `left.end` and `right.start` fall back to the side's `segment` |
 | `LEFT/RIGHT_{LEFT,RIGHT}_WHITESPACE` | `separators.left/right.{left,right}-space` |
 | `WHITESPACE_BETWEEN_{LEFT,RIGHT}_SEGMENTS` | the default for both `separators.left/right.left-space` and `right-space` |
-| `VCS_GIT_REMOTE_ICONS` | `vcs-remote-icons`; substring patterns, not zsh extended glob |
+| `VCS_GIT_REMOTE_ICONS` | `vcs-remote-icons`; substring patterns, not zsh extended glob; absent uses the built-in p10k map |
 | `SHORTEN_STRATEGY` | `segments.dir.behavior.shorten-strategy` |
 | `SHORTEN_DIR_LENGTH` | `segments.dir.behavior.shorten-dir-length` |
 | `SHORTEN_DELIMITER` | `segments.dir.behavior.shorten-delimiter` |
 | `DIR_SHOW_WRITABLE` | `segments.dir.behavior.show-writable` |
 | `SHORTEN_FOLDER_MARKER` | `segments.dir.behavior.shorten-folder-marker`; simple glob, not zsh extended glob |
 | `VCS_DISABLED_WORKDIR_PATTERN` | `segments.vcs.behavior.disabled-workdir-pattern`; simple glob, not zsh extended glob |
-| `VCS_BACKENDS` | `segments.vcs.behavior.backends`; `git`, `svn` and `hg` are accepted, but only `git` is implemented |
+| `VCS_BACKENDS` | not supported; only git is implemented and a `backends` field is rejected |
 | `DIR_CLASSES` | `dir-classes`; the key's presence, including an empty array, replaces the built-in HOME/HOME_SUBFOLDER/ETC/DEFAULT table |
 | `POWERLEVEL9K_BACKGROUND` | `defaults.bg`; frame backgrounds remain explicit |
-| `VCS_BRANCH_ICON` / `VCS_UNTRACKED_ICON` / `VCS_COMMIT_ICON` | `segments.vcs.behavior.{branch,untracked,commit}-icon`, values reference `[icons]` |
+| `VCS_BRANCH_ICON` / `VCS_UNTRACKED_ICON` / `VCS_COMMIT_ICON` and the other VCS component icons | `segments.vcs.behavior.*-icon`, values reference `[icons]` or `""` |
 | `PROMPT_CHAR_*_CONTENT_EXPANSION` | `segments.prompt_char.states.{OK,ERROR,OK_VIINS,OK_VIOWR,OK_VICMD,OK_VIVIS,ERROR_VIINS,ERROR_VIOWR,ERROR_VICMD,ERROR_VIVIS}.content` covers prompt-time and keymap states |
 | `PROMPT_CHAR_OVERWRITE_STATE` | `segments.prompt_char.behavior.overwrite-state`; default `false` |
 | `TRANSIENT_PROMPT` | `layout.transient-prompt` (`off`, `always`, `same-dir`); the folded line is currently a fixed left-only placeholder, with prompt-char OK/ERROR content to follow |
@@ -996,13 +1026,13 @@ Requires engine/protocol work:
 - `*_SHOW_ON_COMMAND`; it depends on live input-line refresh, which is not part of this target. Keymap-driven `prompt_char` updates are a header event and belong to the header refresh work, not the input-row refresh;
 - transient prompt right column and arbitrary transient prompt templates; the current transient prompt is a fixed left-only placeholder, with p10k-compatible prompt-char states to follow;
 - instant prompt, `p10k display` and asynchronous header repaint;
-- `svn` and `hg` VCS backends; the schema accepts them, but only `git` is implemented;
+- `svn` and `hg` VCS backends; only git is implemented and `backends` is rejected;
 - right-column overlap handling beyond hiding a row's whole right side.
 
 Behavior fields still to be defined by segment modules:
 
 - `DIR_MAX_LENGTH`, `DIR_MIN_COMMAND_COLUMNS(_PCT)` and `DIR_TRUNCATE_BEFORE_MARKER`;
-- the remaining p10k `VCS_*` behavior fields not covered by the `vcs` behavior schema;
+- p10k zsh-only VCS hooks (`VCS_GIT_HOOKS`, custom `VCS_DISABLE_GITSTATUS_FORMATTING` scripts) and the p10k sync-latency setting; p11k uses the declarative default formatter, `content`/`states`/`roles`, and always-async loading with last-known results;
 - `*_SHOW_ON_UPGLOB`; it is a prompt-time filesystem visibility check and does not need live input refresh.
 
 ## Implementation status

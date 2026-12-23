@@ -1014,6 +1014,13 @@
         "v3"
       ],
       "type": "string"
+    },
+    "vcs.ShortenStrategy": {
+      "enum": [
+        "truncate_middle",
+        "truncate_from_right"
+      ],
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1322,6 +1329,309 @@
             }
           },
           "type": "object"
+        },
+        "vcs": {
+          "additionalProperties": false,
+          "properties": {
+            "behavior": {
+              "additionalProperties": false,
+              "properties": {
+                "ahead-icon": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "behind-icon": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "branch-icon": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "changeset-hash-length": {
+                  "format": "uint8",
+                  "maximum": 64,
+                  "minimum": 1,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "commit-icon": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "conflicted-state": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "dirty-icon": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "disabled-workdir-pattern": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "hide-tags": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "loading-icon": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "loading-text": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "max-commit-summary-length": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "max-index-size-dirty": {
+                  "format": "int64",
+                  "minimum": -1,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "max-num-ahead": {
+                  "format": "int64",
+                  "minimum": -1,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "max-num-behind": {
+                  "format": "int64",
+                  "minimum": -1,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "max-num-conflicted": {
+                  "format": "int64",
+                  "minimum": -1,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "max-num-staged": {
+                  "format": "int64",
+                  "minimum": -1,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "max-num-unstaged": {
+                  "format": "int64",
+                  "minimum": -1,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "max-num-untracked": {
+                  "format": "int64",
+                  "minimum": -1,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "recurse-untracked-dirs": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "remote-branch-icon": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "shorten-delimiter": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "shorten-length": {
+                  "format": "uint32",
+                  "minimum": 1,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "shorten-min-length": {
+                  "format": "uint32",
+                  "minimum": 1,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "shorten-strategy": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/vcs.ShortenStrategy"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "show-changeset": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "staged-icon": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "stash-icon": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "tag-icon": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "unstaged-icon": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "untracked-icon": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "title": "VcsBehaviorFile",
+              "type": "object"
+            },
+            "bg": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BgColor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "bold": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "content": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fg": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Color"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "icon": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/IconSpec"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "icon-before-content": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/IconBefore"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "icon-fg": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Color"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "parts": {
+              "$ref": "#/$defs/Parts"
+            },
+            "roles": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Role"
+              },
+              "type": "object"
+            },
+            "states": {
+              "additionalProperties": {
+                "$ref": "#/$defs/State"
+              },
+              "type": "object"
+            }
+          },
+          "type": "object"
         }
       },
       "type": "object"
@@ -1330,10 +1640,14 @@
       "$ref": "#/$defs/SeparatorFile"
     },
     "vcs-remote-icons": {
+      "description": "When the key is absent the built-in p10k domain map is used; a present array, including\nan empty one, replaces it.",
       "items": {
         "$ref": "#/$defs/VcsRemoteIcon"
       },
-      "type": "array"
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "version": {
       "format": "uint32",

@@ -28,8 +28,10 @@ pub struct ThemeFile {
     /// When the key is absent the built-in classes are used; an empty array replaces them.
     #[serde(default)]
     pub dir_classes: Option<Vec<DirClass>>,
+    /// When the key is absent the built-in p10k domain map is used; a present array, including
+    /// an empty one, replaces it.
     #[serde(default)]
-    pub vcs_remote_icons: Vec<VcsRemoteIcon>,
+    pub vcs_remote_icons: Option<Vec<VcsRemoteIcon>>,
 }
 
 impl ThemeFile {

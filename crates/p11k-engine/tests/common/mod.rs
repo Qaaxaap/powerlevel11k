@@ -166,6 +166,22 @@ impl Session {
             &[(CONFIG_REL, config)],
             None,
             Some((cols, rows)),
+            None,
+        )
+    }
+
+    /// Start with a config in an explicit working directory. VCS tests use a temporary repository
+    /// instead of the engine checkout that contains the test binary.
+    pub(crate) fn start_with_config_in(shell: &str, config: &str, cwd: &std::path::Path) -> Self {
+        Self::spawn_with_size(
+            Some(shell),
+            None,
+            None,
+            false,
+            &[(CONFIG_REL, config)],
+            None,
+            None,
+            Some(cwd),
         )
     }
 
@@ -199,6 +215,28 @@ impl Session {
             Some(env),
             false,
             &[(CONFIG_REL, config)],
+            None,
+        )
+    }
+
+    /// Start with a config, environment assignments and a fixed initial pane size. The pane
+    /// must be sized before the first prompt when the assertion needs the whole header: a
+    /// resized window does not guarantee a redraw while no new prompt is announced.
+    pub(crate) fn start_with_config_env_and_size(
+        shell: &str,
+        config: &str,
+        env: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Self {
+        Self::spawn_with_size(
+            Some(shell),
+            None,
+            Some(env),
+            false,
+            &[(CONFIG_REL, config)],
+            None,
+            Some((cols, rows)),
             None,
         )
     }
@@ -269,9 +307,10 @@ impl Session {
         home_files: &[(&str, &str)],
         term: Option<&str>,
     ) -> Self {
-        Self::spawn_with_size(shell, rc, env_override, login, home_files, term, None)
+        Self::spawn_with_size(shell, rc, env_override, login, home_files, term, None, None)
     }
 
+    #[allow(clippy::too_many_arguments)] // Shared test harness; callers wrap it in focused helpers.
     fn spawn_with_size(
         shell: Option<&str>,
         rc: Option<&str>,
@@ -280,12 +319,15 @@ impl Session {
         home_files: &[(&str, &str)],
         term: Option<&str>,
         size: Option<(u16, u16)>,
+        cwd: Option<&std::path::Path>,
     ) -> Self {
         assert_on_path("tmux");
         let socket = socket_name();
         let state_home = std::env::temp_dir().join(format!("p11k-state-{socket}"));
         std::fs::create_dir_all(&state_home).unwrap();
-        let cwd = std::env::current_dir().unwrap();
+        let cwd = cwd
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| std::env::current_dir().unwrap());
 
         let (env, shell_arg) = match shell {
             Some(shell) => {
@@ -349,7 +391,8 @@ impl Session {
             shell_arg,
             login_arg
         );
-        let (cols, rows) = size.unwrap_or_else(default_size);
+        let (cols, rows) = size
+            .unwrap_or_else(|| default_size_for_cwd_width(cwd.to_string_lossy().chars().count()));
         let cols = cols.to_string();
         let rows = rows.to_string();
         let out = tmux(

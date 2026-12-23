@@ -168,13 +168,58 @@ the generation matches its current request. An ack from an older generation stay
 the engine overwrites it or the next prompt removes it before announcing. The ack lines themselves
 are raw values; only the prompt strings carry shell syntax.
 
+## Environment snapshot
+
+`{env:VAR}` and prompt-time segments must see what the shell has exported now, not what the
+engine inherited when p11k started. `P11K_ENV` names a file in the session directory (mode 0600,
+precreated empty by the engine; the directory itself is 0700 and lives under `$XDG_RUNTIME_DIR`
+when available, otherwise in the platform temporary directory). Before writing `h<TAB><generation>`
+to `P11K_ANNOUNCE`, the shell truncates and writes this file with its full exported environment.
+The write finishes before the announce, so the engine reads the snapshot for that generation
+rather than a partial or previous one.
+
+The format is one NUL-terminated `KEY=VALUE` record per variable:
+
+```text
+KEY1=VALUE1\0KEY2=VALUE2\0
+```
+
+A key cannot contain `=` or NUL. A value may contain `=`, newlines and non-UTF-8 bytes; only NUL
+is impossible in a Unix environment entry. Duplicate keys keep the last entry, and entry order is
+unspecified. zsh, bash and fish run `env -0` from PATH with the file as stdout (resolved through
+the shell's PATH so sandboxed or Nix environments without `/usr/bin/env` work). pwsh resolves `env`
+from PATH and copies raw standard-output bytes into the file, because text redirection would
+re-encode NUL separators and non-UTF-8 values. A shell builtin does not preserve arbitrary bytes
+across all four shells; zsh, bash and fish cannot hold NUL in a variable, and PowerShell's
+environment provider is text.
+
+The engine reads and parses the file when it handles `Prompt(generation)`, before planning
+asynchronous segments or creating that prompt's `RenderContext`. The parsed snapshot is shared by
+the header, the input row, the async plan and every async worker job for that prompt. Renders for
+a running command and for the next input row keep the last prompt snapshot until the next prompt
+replaces it.
+
+An empty file is not a valid snapshot. A missing, unreadable, empty or malformed file makes the
+engine log the failure reason (never a key or value) and use the environment inherited at engine
+start for that prompt. Supported shells always write the file; the fallback covers a failed write
+or a session without templates. If a user unsets `P11K_ENV`, the shell skips the write and the
+previous file remains; the engine cannot distinguish that stale snapshot from a current one.
+
+The snapshot is the full exported shell environment at the prompt. It includes the p11k session
+variables that remain exported at that point (`P11K_ACK`, `P11K_ANNOUNCE`, `P11K_ENV`,
+`P11K_ENGINE_SESSION`, ...); the templates still unset `P11K_ENGINE`, `P11K_OSC` and the VS Code
+injection variables before the snapshot, as they did before. The snapshot stays in the session
+directory, is removed with it on a clean exit, and never appears on the terminal. A crash leaves
+it in the runtime or temporary directory, which the OS clears at logout or reboot.
+
 ## Announce
 
 The shell increments a per-session generation for each prompt and writes `h<TAB><generation>` to
-the `P11K_ANNOUNCE` FIFO. The engine renders the prompt for that generation and writes an ack with
-the same generation. The shell ignores an ack whose generation does not match its current request
-and keeps waiting; it removes stale ack files before announcing. Unknown lines are ignored so a
-newer shell can add messages without breaking an older engine.
+the `P11K_ANNOUNCE` FIFO. Before that write it writes the environment snapshot for the same prompt
+(see Environment snapshot). The engine renders the prompt for that generation and writes an ack
+with the same generation. The shell ignores an ack whose generation does not match its current
+request and keeps waiting; it removes stale ack files before announcing. Unknown lines are ignored
+so a newer shell can add messages without breaking an older engine.
 
 Two lifecycle events share the FIFO:
 
@@ -241,8 +286,8 @@ markers, and `C`/`D` follow from the same preexec/postexec hooks as a normal pro
 ## Order
 
 ```text
-shell increments the generation and announces prompt state
-→ engine renders header and input row for that generation
+shell writes the exported-environment snapshot, increments the generation and announces prompt state
+→ engine reads the snapshot, renders header and input row for that generation
 → engine writes the ack with the same generation
 → shell accepts the matching ack and installs the prompt strings
 → shell prints the reserved rows, the prompt-ready signal with the generation, the input row and B
@@ -440,6 +485,11 @@ marks and reports the environment through `EnvSingle*`. Environment reporting st
 carry an empty nonce field and `P;Cwd` omits it; without the nonce VS Code treats those values as
 untrusted. With the nonce present it is attached to `E`, `P;Cwd` and `EnvSingle*`, and the
 variable is consumed before user commands run.
+
+The prompt-time environment snapshot (`P11K_ENV`) is independent of VS Code's `EnvSingle*`
+reporting. `EnvSingle*` still appears only when `VSCODE_SHELL_ENV_REPORTING` names variables; the
+engine uses `P11K_ENV` for `{env:VAR}` and the other prompt-time environment consumers in every
+terminal.
 
 Known limit: the prompt-ready signal (`OSC 1337 ; p11k ; p ; gen`) and shell integration markers are
 separate protocols. The engine removes the p11k signal from the forwarded stream; OSC 133/633

@@ -97,11 +97,13 @@ impl SegmentBehavior for DirBehavior {
             spans: vec![SegmentSpan {
                 text: context.cwd.display().to_string(),
                 role: None,
+                icon: None,
             }],
             // The full dir renderer will report writable, class and shortening states.
             states: Vec::new(),
             variables: BTreeMap::from([("cwd", context.cwd.display().to_string())]),
-            icon: Some("folder"),
+            icon: Some(crate::config::raw::IconSpec::Name("folder".to_owned())),
+            placeholder: false,
         }))
     }
 }
@@ -248,6 +250,9 @@ mod tests {
         // State detection belongs to the full dir renderer.
         assert!(output.states.is_empty());
         assert_eq!(output.variables["cwd"], "/tmp/project");
-        assert_eq!(output.icon, Some("folder"));
+        assert_eq!(
+            output.icon,
+            Some(crate::config::raw::IconSpec::Name("folder".to_owned()))
+        );
     }
 }

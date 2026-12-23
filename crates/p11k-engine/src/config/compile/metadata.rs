@@ -60,7 +60,7 @@ pub(super) fn validate_icon(icon: &IconSpec, known: &BTreeSet<String>) -> Result
         && !name.is_empty()
     {
         ensure!(
-            valid_icon_name(name),
+            crate::icons::valid_name(name),
             "{}",
             i18n::t_args("config-icon-name-invalid", &[("icon", name)])
         );
@@ -146,7 +146,7 @@ pub(super) fn known_icons(icons: &BTreeMap<String, Icon>) -> Result<BTreeSet<Str
         .collect();
     for name in icons.keys() {
         ensure!(
-            valid_icon_name(name),
+            crate::icons::valid_name(name),
             "{}",
             i18n::t_args("config-icon-name-invalid", &[("icon", name)])
         );
@@ -171,7 +171,7 @@ fn validate_dir_class_icon(class: &DirClass, icons: &BTreeSet<String>) -> Result
         && !icon.is_empty()
     {
         ensure!(
-            valid_icon_name(icon),
+            crate::icons::valid_name(icon),
             "{}",
             i18n::t_args("config-icon-name-invalid", &[("icon", icon)])
         );
@@ -201,7 +201,7 @@ fn validate_vcs_icon(entry: &VcsRemoteIcon, known: &BTreeSet<String>) -> Result<
         && !icon.is_empty()
     {
         ensure!(
-            valid_icon_name(icon),
+            crate::icons::valid_name(icon),
             "{}",
             i18n::t_args("config-icon-name-invalid", &[("icon", icon)])
         );
@@ -228,8 +228,48 @@ fn valid_role_name(name: &str) -> bool {
     valid_state_name(name)
 }
 
-fn valid_icon_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_lowercase())
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn known() -> BTreeSet<String> {
+        ["git", "git-github", "folder"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn vcs_remote_icons_validate_pattern_and_icon_names() {
+        let icons = known();
+        let entry = |pattern: &str, icon: Option<&str>| VcsRemoteIcon {
+            pattern: pattern.to_owned(),
+            icon: icon.map(str::to_owned),
+        };
+        assert!(validate_vcs_icons(&[entry("github.com", Some("git-github"))], &icons).is_ok());
+        assert!(validate_vcs_icons(&[entry("gitlab.com", None)], &icons).is_ok());
+        assert!(validate_vcs_icons(&[entry("gitlab.com", Some(""))], &icons).is_ok());
+
+        let empty = validate_vcs_icons(&[entry("", None)], &icons).unwrap_err();
+        assert!(empty.to_string().contains("vcs-remote-icons[0]"), "{empty}");
+        let bad_name = validate_vcs_icons(&[entry("x", Some("Bad Icon"))], &icons).unwrap_err();
+        assert!(
+            bad_name.to_string().contains("vcs-remote-icons[0]"),
+            "{bad_name}"
+        );
+        let unknown = validate_vcs_icons(&[entry("x", Some("git-unknown"))], &icons).unwrap_err();
+        assert!(
+            unknown.to_string().contains("vcs-remote-icons[0]"),
+            "{unknown}"
+        );
+        let second = validate_vcs_icons(
+            &[entry("ok", None), entry("x", Some("git-unknown"))],
+            &icons,
+        )
+        .unwrap_err();
+        assert!(
+            second.to_string().contains("vcs-remote-icons[1]"),
+            "{second}"
+        );
+    }
 }

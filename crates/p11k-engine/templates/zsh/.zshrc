@@ -165,6 +165,12 @@ _p11k_prompt() {
   _p11k_markers=0
   _p11k_prompt_text=''
   unset P11K_ENGINE
+  # Snapshot the exported shell environment before announcing the prompt. The engine reads it
+  # when it handles `h`; writing it first guarantees the file belongs to this generation. A
+  # shell builtin cannot preserve arbitrary bytes and NUL separators, so use `env` from PATH.
+  if [[ -n "${P11K_ENV:-}" ]]; then
+    command env -0 > "$P11K_ENV"
+  fi
   _p11k_gen=$((_p11k_gen + 1))
   rm -f "$P11K_ACK"
   print -r -- "h"$'\t'"$_p11k_gen" >> "$P11K_ANNOUNCE"

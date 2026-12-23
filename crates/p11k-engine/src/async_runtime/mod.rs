@@ -157,7 +157,6 @@ impl AsyncRuntime {
                     slot.job = None;
                     slot.deadline = None;
                 }
-                self.cache.remove(id);
                 let _ = self.start_job(id, key, context);
                 continue;
             }
@@ -242,7 +241,6 @@ impl AsyncRuntime {
                     slot.job = None;
                     slot.deadline = None;
                 }
-                self.cache.remove(id);
                 changed |= self.start_job(id, key, context);
                 continue;
             }
@@ -347,7 +345,7 @@ impl AsyncRuntime {
             slot.deadline = None;
             job_id
         };
-        self.cache.set_pending(id);
+        self.cache.set_pending(id, key.clone());
         let cancel = self
             .slots
             .get(&id)
@@ -385,7 +383,7 @@ impl AsyncRuntime {
                             slot.cancel = None;
                             slot.deadline = None;
                         }
-                        self.cache.set_failed(id);
+                        self.cache.set_failed(id, job.key.clone());
                         return true;
                     }
                 }
@@ -441,6 +439,7 @@ impl AsyncRuntime {
         let entry = match result {
             Ok(output) => AsyncEntry {
                 state: AsyncState::Ready,
+                completed_hidden: output.is_none(),
                 completed: output,
                 completed_at: Some(now),
             },
@@ -449,6 +448,7 @@ impl AsyncRuntime {
                 AsyncEntry {
                     state: AsyncState::Failed,
                     completed: None,
+                    completed_hidden: false,
                     completed_at: Some(now),
                 }
             }
@@ -462,7 +462,7 @@ impl AsyncRuntime {
                 .map(|context| slot.behavior.refresh(context, Some(&entry)))
                 .unwrap_or(Refresh::Keep)
         };
-        self.cache.set(behavior, entry);
+        self.cache.set(behavior, key, entry);
         if let Some(slot) = self.slots.get_mut(&behavior) {
             slot.deadline = match refresh {
                 Refresh::RunAt(deadline) if deadline > now => Some(deadline),

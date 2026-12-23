@@ -47,6 +47,7 @@ pub(crate) fn render_item(
         .segments
         .get(&item.segment)
         .ok_or_else(|| anyhow!("compiled theme has no segment {:?}", item.segment))?;
+    let is_async = matches!(&item.behavior, Behavior::Async(_));
     let rendered = match &item.behavior {
         Behavior::Sync(behavior) => behavior.render(context),
         Behavior::Async(behavior) => {
@@ -62,7 +63,22 @@ pub(crate) fn render_item(
         }
     };
     let output = match rendered {
-        Ok(output) => output.unwrap_or_default(),
+        Ok(Some(output)) => output,
+        Ok(None) if is_async => {
+            // An asynchronous segment that returns no output is hidden as a whole. A configured
+            // content template must not render empty variables for a non-repository, a disabled
+            // workdir, a failed computation or a hidden test segment, and instance icon/parts
+            // must not leak through. Synchronous segments may return None while their layout
+            // text/parts still render, so this rule is limited to asynchronous behaviors.
+            let empty = crate::segments::SegmentOutput::default();
+            let resolved = presentation::resolve(item, segment, &empty, &theme.defaults);
+            return Ok(Block {
+                spans: Vec::new(),
+                base: resolved.style,
+                joined: item.joined,
+            });
+        }
+        Ok(None) => crate::segments::SegmentOutput::default(),
         Err(error) => {
             log::warn!("segment {} failed: {error:#}", item.segment);
             crate::segments::SegmentOutput::default()
@@ -71,7 +87,7 @@ pub(crate) fn render_item(
     let resolved = presentation::resolve(item, segment, &output, &theme.defaults);
     let base = resolved.style.clone();
 
-    let content = render_content(theme, item, segment, &output, &resolved);
+    let content = render_content(theme, item, segment, &output, &resolved, &context.env, mode);
     let icon = resolved
         .icon
         .as_ref()
@@ -86,13 +102,21 @@ pub(crate) fn render_item(
                 },
             )
         });
-    let left = render_part(resolved.parts.left.as_ref(), &output.variables);
-    let right = render_part(resolved.parts.right.as_ref(), &output.variables);
+    let left = render_part(
+        resolved.parts.left.as_ref(),
+        &output.variables,
+        &context.env,
+    );
+    let right = render_part(
+        resolved.parts.right.as_ref(),
+        &output.variables,
+        &context.env,
+    );
     let has_content = content.iter().any(|span| !span.text.is_empty());
     let has_icon = icon.is_some();
     let middle = if has_icon && has_content {
         match resolved.parts.middle.as_ref() {
-            Some(part) => render_part(Some(part), &output.variables),
+            Some(part) => render_part(Some(part), &output.variables, &context.env),
             None => Some((" ".to_owned(), base.clone())),
         }
     } else {
@@ -189,15 +213,22 @@ fn push(spans: &mut Vec<StyledSpan>, text: String, style: ResolvedStyle) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_content(
     theme: &CompiledTheme,
     item: &CompiledItem,
     segment: &CompiledSegment,
     output: &crate::segments::SegmentOutput,
     resolved: &presentation::ResolvedPresentation,
+    env: &crate::env::EnvironmentSnapshot,
+    mode: IconMode,
 ) -> Vec<StyledSpan> {
-    if let Some(template) = &resolved.content {
-        let text = sanitize_text(&template::render(template, &output.variables));
+    // Configured content replaces the segment's spans. A loading placeholder bypasses it: a
+    // template has no conditional syntax and would otherwise hide the loading text entirely.
+    if let Some(template) = &resolved.content
+        && !output.placeholder
+    {
+        let text = sanitize_text(&template::render(template, &output.variables, env));
         return (!text.is_empty())
             .then(|| StyledSpan {
                 text,
@@ -206,29 +237,32 @@ fn render_content(
             .into_iter()
             .collect();
     }
-    output
-        .spans
-        .iter()
-        .filter(|span| !span.text.is_empty())
-        .map(|span| StyledSpan {
-            text: sanitize_text(&span.text),
-            style: presentation::resolve_style(
-                &item.presentation,
-                &segment.presentation,
-                &output.states,
-                span.role,
-                &theme.defaults,
-            ),
-        })
-        .collect()
+    let mut spans = Vec::new();
+    for span in &output.spans {
+        let style = presentation::resolve_style(
+            &item.presentation,
+            &segment.presentation,
+            &output.states,
+            span.role,
+            &theme.defaults,
+        );
+        if let Some(icon) = &span.icon
+            && let Some(glyph) = icon_text(theme, icon, mode)
+        {
+            push(&mut spans, glyph, style.clone());
+        }
+        push(&mut spans, span.text.clone(), style);
+    }
+    spans
 }
 
 fn render_part(
     part: Option<&ResolvedPart>,
     variables: &BTreeMap<&'static str, String>,
+    env: &crate::env::EnvironmentSnapshot,
 ) -> Option<(String, ResolvedStyle)> {
     let part = part?;
-    let text = sanitize_text(&template::render(&part.text, variables));
+    let text = sanitize_text(&template::render(&part.text, variables, env));
     if text.is_empty() {
         return None;
     }
@@ -542,5 +576,52 @@ mod tests {
         let right = blocks(&theme, IconMode::Nerdfont, true);
         assert_eq!(texts(&right), "/tmp  \u{f115}");
         assert!(right.visible());
+    }
+
+    #[test]
+    fn env_template_reads_the_prompt_snapshot_and_context_keeps_static() {
+        use std::sync::Arc;
+
+        use crate::env::EnvironmentSnapshot;
+
+        let theme = compile(
+            r#"
+                version = 1
+
+                [layout]
+                left = [[{ text = "E:{env:P11K_TEST_ENV}" }]]
+                right = []
+            "#,
+        );
+        let prompt = Arc::new(
+            EnvironmentSnapshot::parse(b"P11K_TEST_ENV=prompt-value\0").expect("prompt snapshot"),
+        );
+        let static_env = Arc::new(
+            EnvironmentSnapshot::parse(b"P11K_TEST_ENV=static-value\0").expect("static snapshot"),
+        );
+        let context = RenderContext::with_env(
+            "/tmp",
+            crate::shell::Shell::Zsh,
+            100,
+            24,
+            Arc::clone(&prompt),
+            Arc::clone(&static_env),
+        );
+        let block = render_item(
+            &theme,
+            &theme.layout.left[0][0],
+            &context,
+            &AsyncCache::default(),
+            AsyncTarget::Header,
+            IconMode::Nerdfont,
+            false,
+        )
+        .expect("item renders");
+        assert_eq!(texts(&block), "E:prompt-value");
+        assert_eq!(context.env.get_str("P11K_TEST_ENV"), Some("prompt-value"));
+        assert_eq!(
+            context.env_static.get_str("P11K_TEST_ENV"),
+            Some("static-value")
+        );
     }
 }

@@ -461,6 +461,83 @@ fn a_late_failure_clears_the_completed_result() {
     );
 }
 
+const KEYED_LAST_KNOWN: &str = r#"
+version = 1
+
+[layout]
+left = [[{ text = "K>" }, { segment = "__test_async_ttl" }]]
+right = []
+prompt-add-newline = 0
+show-ruler = false
+
+[segments.__test_async_ttl.behavior]
+delay-ms = 3000
+ttl-ms = 60000
+text = "K"
+"#;
+
+/// Returning to a previously seen cwd restores that key's last completed result while the
+/// refresh is pending, then replaces it with the new computation's result. A key with no
+/// remembered result stays empty while pending.
+#[test]
+fn returning_to_a_previous_cwd_restores_its_last_known_result() {
+    let other = tempfile::tempdir().expect("temporary directory");
+    let other = std::fs::canonicalize(other.path()).expect("canonical other cwd");
+    let old_cwd = std::env::current_dir().expect("test cwd");
+    let old_marker = format!("K#1@{}", old_cwd.display());
+    let new_marker = format!("K#3@{}", old_cwd.display());
+    let other_marker = format!("K#2@{}", other.display());
+
+    let session = Session::start_with_config_and_env("zsh", KEYED_LAST_KNOWN, "P11K_OSC=633");
+    let screen = session.wait_until(Duration::from_secs(15), |screen| {
+        header_line(screen, "K>").is_some_and(|line| line.contains(&old_marker))
+    });
+    assert!(
+        header_line(&screen, "K>").is_some_and(|line| line.contains(&old_marker)),
+        "the first cwd result did not load: {screen:?}"
+    );
+
+    session.send(&format!("cd '{}'", other.display()));
+    let screen = session.wait_until(Duration::from_secs(15), |screen| {
+        header_line(screen, "K>").is_some_and(|line| line.contains(&other_marker))
+    });
+    assert!(
+        header_line(&screen, "K>").is_some_and(|line| line.contains(&other_marker)),
+        "the other cwd result did not load: {screen:?}"
+    );
+
+    // Returning to the first cwd shows its remembered result before the 1-second refresh
+    // finishes. Without the per-key last-known entry, only the new result could appear.
+    session.send(&format!("cd '{}'", old_cwd.display()));
+    let screen = session.wait_until(Duration::from_secs(15), |screen| {
+        header_line(screen, "K>").is_some_and(|line| line.contains(&old_marker))
+    });
+    assert!(
+        header_line(&screen, "K>").is_some_and(|line| line.contains(&old_marker)),
+        "the remembered result for the previous cwd was not restored: {screen:?}"
+    );
+    let screen = session.wait_until(Duration::from_secs(15), |screen| {
+        header_line(screen, "K>").is_some_and(|line| line.contains(&new_marker))
+    });
+    assert!(
+        header_line(&screen, "K>").is_some_and(|line| line.contains(&new_marker)),
+        "the refresh result did not replace the remembered result: {screen:?}"
+    );
+    assert!(
+        !header_line(&screen, "K>")
+            .unwrap_or("")
+            .contains(&old_marker),
+        "the stale result stayed after the refresh completed: {screen:?}"
+    );
+
+    session.send("exit");
+    assert!(
+        session.wait_for_exit(Duration::from_secs(10)),
+        "the engine did not exit; screen: {:?}",
+        session.screen()
+    );
+}
+
 /// Changing the cwd while a computation is in flight drops the old result and the new prompt
 /// shows only the result for its own directory.
 #[test]
@@ -673,4 +750,75 @@ fn command_accept_paths_suppress_async_timers() {
             "{shell}: the next prompt did not use the timer result: {screen:?}"
         );
     }
+}
+
+const ENV_KEY: &str = r#"
+version = 1
+
+[layout]
+left = [[{ text = "H>" }, { segment = "__test_async" }]]
+right = []
+prompt-add-newline = 0
+show-ruler = false
+
+[segments.__test_async.behavior]
+delay-ms = 30
+text = "ASYNCENV"
+env = "P11K_TEST_ENV"
+"#;
+
+/// The async key and the worker computation both read the prompt-time environment snapshot:
+/// an export changes the key, recomputes, and the header shows the new value; an unset clears it
+/// even though the engine started with a value.
+#[test]
+fn async_key_and_compute_see_the_prompt_environment() {
+    // The result includes the full cwd before the environment value. Size the pane before the
+    // engine starts so the first header is never clipped and no later resize is needed.
+    let session = Session::start_with_config_env_and_size(
+        "zsh",
+        ENV_KEY,
+        "P11K_OSC=633 P11K_TEST_ENV=initial",
+        220,
+        24,
+    );
+    let screen = session.wait_until(Duration::from_secs(10), |screen| {
+        header_line(screen, "H>").is_some_and(|line| line.contains("P11K_TEST_ENV=initial"))
+    });
+    assert!(
+        header_line(&screen, "H>").is_some_and(|line| line.contains("P11K_TEST_ENV=initial")),
+        "the async result did not use the initial prompt snapshot; screen: {screen:?}"
+    );
+
+    session.send("export P11K_TEST_ENV=changed");
+    let screen = session.wait_until(Duration::from_secs(10), |screen| {
+        header_line(screen, "H>").is_some_and(|line| line.contains("P11K_TEST_ENV=changed"))
+    });
+    assert!(
+        header_line(&screen, "H>").is_some_and(|line| line.contains("P11K_TEST_ENV=changed")),
+        "the async result did not recompute from the changed prompt snapshot; screen: {screen:?}"
+    );
+
+    session.send("unset P11K_TEST_ENV");
+    let screen = session.wait_until(Duration::from_secs(10), |screen| {
+        header_line(screen, "H>").is_some_and(|line| {
+            line.contains("P11K_TEST_ENV=")
+                && !line.contains("P11K_TEST_ENV=initial")
+                && !line.contains("P11K_TEST_ENV=changed")
+        })
+    });
+    assert!(
+        header_line(&screen, "H>").is_some_and(|line| {
+            line.contains("P11K_TEST_ENV=")
+                && !line.contains("P11K_TEST_ENV=initial")
+                && !line.contains("P11K_TEST_ENV=changed")
+        }),
+        "the async result kept the startup value after unset; screen: {screen:?}"
+    );
+
+    session.send("exit");
+    assert!(
+        session.wait_for_exit(Duration::from_secs(10)),
+        "the engine did not exit; screen: {:?}",
+        session.screen()
+    );
 }

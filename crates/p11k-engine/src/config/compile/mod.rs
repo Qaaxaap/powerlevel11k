@@ -6,7 +6,7 @@ use anyhow::Result;
 
 use super::raw::{Presentation, ThemeFile};
 use crate::i18n;
-use crate::segments::{self, Segment};
+use crate::segments::{self, BehaviorContext, Segment};
 
 mod behavior;
 mod layout;
@@ -33,7 +33,17 @@ impl ThemeFile {
         let metadata = build_metadata(&self.dir_classes, registry)?;
         let icons = known_icons(&self.icons)?;
         validate_dir_classes(&self.dir_classes, &icons)?;
-        validate_vcs_icons(&self.vcs_remote_icons, &icons)?;
+        // A present `vcs-remote-icons` array replaces the built-in p10k domain map; an absent
+        // key keeps the built-in map, matching `dir-classes` replacement semantics.
+        let remote_icons = self
+            .vcs_remote_icons
+            .clone()
+            .unwrap_or_else(segments::vcs::builtin_vcs_remote_icons);
+        validate_vcs_icons(&remote_icons, &icons)?;
+        let behavior_context = BehaviorContext {
+            known_icons: &icons,
+            vcs_remote_icons: &remote_icons,
+        };
         let definition_behaviors: BTreeMap<String, Option<serde_json::Value>> = self
             .segments
             .iter()
@@ -48,7 +58,12 @@ impl ThemeFile {
             })?;
             let path = format!("segments.{name}");
             let presentation = compile_presentation(name, &path, raw_presentation, meta, &icons)?;
-            let behavior = compile_behavior(segment, raw_presentation.behavior.as_ref(), &path)?;
+            let behavior = compile_behavior(
+                segment,
+                raw_presentation.behavior.as_ref(),
+                &path,
+                &behavior_context,
+            )?;
             compiled.insert(
                 name.clone(),
                 CompiledSegment {
@@ -72,7 +87,7 @@ impl ThemeFile {
             let path = format!("segments.{name}");
             let presentation =
                 compile_presentation(&name, &path, &Presentation::default(), meta, &icons)?;
-            let behavior = compile_behavior(segment, None, &path)?;
+            let behavior = compile_behavior(segment, None, &path, &behavior_context)?;
             compiled.insert(
                 name,
                 CompiledSegment {
@@ -89,6 +104,7 @@ impl ThemeFile {
         let context = CompileContext {
             metadata: &metadata,
             icons: &icons,
+            vcs_remote_icons: &remote_icons,
             segments: &compiled,
             behaviors: &definition_behaviors,
         };
@@ -103,7 +119,7 @@ impl ThemeFile {
             ruler: self.ruler,
             icons: self.icons,
             dir_classes: self.dir_classes,
-            vcs_remote_icons: self.vcs_remote_icons,
+            vcs_remote_icons: remote_icons,
         })
     }
 }

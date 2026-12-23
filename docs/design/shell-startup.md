@@ -4,7 +4,7 @@ p11k starts the inner shell from a per-session template directory. The templates
 
 ## Template directory
 
-The templates are embedded with `include_str!` and written to the state directory at `p11k/run-<pid>/` at startup (`$XDG_STATE_HOME` when set and absolute, otherwise `~/.local/state` on Linux or `~/Library/Application Support` on macOS). They have to exist on disk: zsh's `ZDOTDIR` is a directory of fixed file names, and bash's `--rcfile` needs a file path.
+The templates are embedded with `include_str!` and written to a private session directory at startup. The directory is created by `tempfile` with mode 0700 under `$XDG_RUNTIME_DIR` when that is a valid, accessible runtime directory (checked by the `xdg` crate), and otherwise in the platform temporary directory (a per-user `$TMPDIR` on macOS; `$TMPDIR` or `/tmp` on Linux). The name is random (`p11k-...`), so several engines never collide. The directory holds the shell templates, the `announce` FIFO, `ack` and the environment snapshot (`env`, mode 0600). The templates have to exist on disk: zsh's `ZDOTDIR` is a directory of fixed file names, and bash's `--rcfile` needs a file path. The state directory (`$XDG_STATE_HOME/p11k/`, or the platform default) is used only for logs.
 
 The templates are grouped by shell:
 
@@ -79,6 +79,7 @@ Login: `pwsh -Login` has to be the first argument. On Linux it runs `/etc/profil
 | `P11K_FISH_INIT` | fish init-command path, read by fish |
 | `P11K_PWSH_INIT` | pwsh startup script path, read by pwsh |
 | `P11K_ENGINE` | recursion marker, cleared by the prompt hook |
+| `P11K_ENV` | exported-environment snapshot written before each prompt (`ack`, `announce` and `env` are the session files) |
 | `P11K_LOG_FILE` | session log path |
 
 ## Limits
@@ -87,8 +88,8 @@ Login: `pwsh -Login` has to be the first argument. On Linux it runs `/etc/profil
 - A user `.zshenv` or `.zprofile` that exports `ZDOTDIR` is overwritten while the engine template switches directories. The engine restores the outer value, not the value the user file set.
 - `-l` applies to the four supported shells. An unknown `SHELL`, or the `/bin/sh` fallback, ignores it.
 - A recursive launch falls back to `$SHELL` without startup files and prints the guarded bootstrap form. The clean shell also drops `ENV`, so an sh startup file cannot start p11k again.
-- A clean exit removes the session directory; the next start removes `run-<pid>` directories whose process is gone. A crash leaves one behind.
-- A session without the templates keeps `P11K_ENGINE` set: an unknown or unusable `SHELL`, a read-only state directory, or a login bash whose profile did not source `P11K_RC`. A manual `p11k` in such a shell is treated as recursive.
+- A clean exit removes the session directory. A crash leaves it for the runtime or temporary directory's own cleanup (`XDG_RUNTIME_DIR` is cleared at logout; `$TMPDIR` is cleared by the OS); there is no state-directory residue.
+- A session without the templates keeps `P11K_ENGINE` set: an unknown or unusable `SHELL`, an unusable runtime and temporary directory, or a login bash whose profile did not source `P11K_RC`. A manual `p11k` in such a shell is treated as recursive.
 
 ## Tests
 

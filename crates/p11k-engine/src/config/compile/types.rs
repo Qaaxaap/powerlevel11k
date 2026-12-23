@@ -106,6 +106,7 @@ pub(super) struct Metadata {
 pub(super) struct CompileContext<'a> {
     pub(super) metadata: &'a BTreeMap<String, Metadata>,
     pub(super) icons: &'a BTreeSet<String>,
+    pub(super) vcs_remote_icons: &'a [VcsRemoteIcon],
     pub(super) segments: &'a BTreeMap<String, CompiledSegment>,
     pub(super) behaviors: &'a BTreeMap<String, Option<serde_json::Value>>,
 }

@@ -1,15 +1,16 @@
 use anyhow::{Context, Result};
 
 use super::behavior_error;
-use crate::segments::{Behavior, Segment};
+use crate::segments::{Behavior, BehaviorContext, Segment};
 
 pub(super) fn compile_behavior(
     segment: &dyn Segment,
     behavior: Option<&serde_json::Value>,
     path: &str,
+    context: &BehaviorContext<'_>,
 ) -> Result<Behavior> {
     segment
-        .parse_behavior(behavior)
+        .parse_behavior_with_context(behavior, context)
         .map_err(|error| behavior_error(segment.name(), error))
         .with_context(|| format!("{path}.behavior"))
 }

@@ -256,7 +256,7 @@ pub struct Presentation {
     pub behavior: Option<serde_json::Value>,
 }
 
-#[derive(Clone, Debug, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(untagged)]
 pub enum IconSpec {
     Name(String),
@@ -429,7 +429,7 @@ pub struct RulerFile {
     pub fg: Option<Color>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Icon {
     pub nf: Option<String>,
@@ -445,7 +445,7 @@ pub struct DirClass {
     pub icon: Option<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct VcsRemoteIcon {
     pub pattern: String,

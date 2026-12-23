@@ -69,10 +69,12 @@ impl SegmentBehavior for TestBehavior {
             spans: vec![SegmentSpan {
                 text: format!("{}{}", self.content, self.suffix),
                 role: None,
+                icon: None,
             }],
             states: Vec::new(),
             variables: std::collections::BTreeMap::new(),
             icon: None,
+            placeholder: false,
         }))
     }
 }

@@ -24,7 +24,7 @@ fn parses_the_full_spec_fixture() {
     assert!(dir.behavior.is_some());
 
     assert_eq!(theme.dir_classes.as_deref().map(<[_]>::len), Some(1));
-    assert_eq!(theme.vcs_remote_icons.len(), 1);
+    assert_eq!(theme.vcs_remote_icons.as_deref().map(<[_]>::len), Some(1));
 }
 
 #[test]

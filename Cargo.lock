@@ -1212,6 +1212,7 @@ dependencies = [
  "libc",
  "log",
  "log4rs",
+ "p11k-gitstatus",
  "percent-encoding",
  "portable-pty",
  "rustix",
@@ -1225,12 +1226,14 @@ dependencies = [
  "syn 2.0.119",
  "sys-locale",
  "sysinfo",
+ "tempfile",
  "termini",
  "toml",
  "unicode-segmentation",
  "unicode-width",
  "wait-timeout",
  "walkdir",
+ "xdg",
 ]
 
 [[package]]
@@ -2334,6 +2337,12 @@ dependencies = [
  "libc",
  "rustix",
 ]
+
+[[package]]
+name = "xdg"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2fb433233f2df9344722454bc7e96465c9d03bff9d77c248f9e7523fe79585b5"
 
 [[package]]
 name = "xshell"

@@ -5,9 +5,31 @@ use std::time::Duration;
 use common::*;
 
 #[test]
-fn a_clean_exit_removes_the_run_directory() {
+fn a_clean_exit_removes_the_session_directory() {
     let session = Session::start(Some("zsh"));
-    session.screen_until("❯", 1, Duration::from_secs(10));
+    let prompt = session.screen_until("❯", 1, Duration::from_secs(10));
+    assert!(
+        prompt.contains('❯'),
+        "the zsh prompt did not appear: {prompt:?}"
+    );
+
+    session.send("echo P11K_ENV_MARK=$P11K_ENV");
+    let screen = session.screen_until("P11K_ENV_MARK=/", 1, Duration::from_secs(10));
+    let path = screen
+        .lines()
+        .find_map(|line| {
+            let (_, rest) = line.split_once("P11K_ENV_MARK=")?;
+            let rest = rest.trim();
+            rest.starts_with('/').then(|| rest.to_owned())
+        })
+        .expect("the shell reported P11K_ENV");
+    let env_path = std::path::Path::new(&path);
+    let dir = env_path.parent().expect("parent of P11K_ENV");
+    assert!(
+        dir.is_dir(),
+        "the session directory should exist while the engine runs: {}",
+        dir.display()
+    );
 
     session.send("exit");
     assert!(
@@ -15,19 +37,18 @@ fn a_clean_exit_removes_the_run_directory() {
         "the engine did not exit; screen: {:?}",
         session.screen()
     );
-
-    let state = session.state_home.join("p11k");
-    let runs = std::fs::read_dir(&state)
-        .expect("read the state directory")
-        .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with("run-"))
-        .count();
-    assert_eq!(runs, 0, "a clean exit left a run directory behind");
+    assert!(
+        !dir.exists(),
+        "a clean exit left the session directory behind: {}",
+        dir.display()
+    );
 }
 
 #[test]
-fn an_unwritable_state_dir_still_starts_a_shell() {
-    let session = Session::start_with_env("XDG_STATE_HOME=/proc");
+fn an_unusable_session_directory_still_starts_a_shell() {
+    // XDG_RUNTIME_DIR is rejected by the runtime-directory check and TMPDIR cannot hold the
+    // fallback session directory. The engine must report the fallback and start a clean shell.
+    let session = Session::start_with_env("TMPDIR=/proc XDG_RUNTIME_DIR=/proc");
 
     // The warning is printed before the fallback shell starts. Wait for all of it before typing:
     // input that arrives first can share its line and wrap the message at the pane edge.
@@ -38,7 +59,7 @@ fn an_unwritable_state_dir_still_starts_a_shell() {
         warning
             .replace('\n', "")
             .contains("without the p11k prompt"),
-        "an unwritable state directory should explain the fallback; screen: {warning:?}"
+        "an unusable session directory should explain the fallback; screen: {warning:?}"
     );
 
     session.send(&format!("echo {MARKER}"));

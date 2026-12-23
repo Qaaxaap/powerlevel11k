@@ -21,10 +21,12 @@ fn output(text: &str) -> Option<SegmentOutput> {
         spans: vec![SegmentSpan {
             text: text.to_owned(),
             role: None,
+            icon: None,
         }],
         states: Vec::new(),
         variables: BTreeMap::new(),
         icon: None,
+        placeholder: false,
     })
 }
 

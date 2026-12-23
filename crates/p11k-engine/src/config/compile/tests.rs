@@ -310,6 +310,7 @@ fn rejects_a_segment_that_cannot_render_in_the_input_row() {
     let context = CompileContext {
         metadata: &metadata,
         icons: &icons,
+        vcs_remote_icons: &[],
         segments: &segments,
         behaviors: &behaviors,
     };
@@ -342,6 +343,7 @@ fn reports_a_missing_registry_entry_as_internal() {
     let context = CompileContext {
         metadata: &metadata,
         icons: &icons,
+        vcs_remote_icons: &[],
         segments: &segments,
         behaviors: &behaviors,
     };
@@ -375,6 +377,7 @@ fn reports_a_missing_compiled_segment_as_internal() {
     let context = CompileContext {
         metadata: &metadata,
         icons: &icons,
+        vcs_remote_icons: &[],
         segments: &segments,
         behaviors: &behaviors,
     };
@@ -402,6 +405,7 @@ fn reports_an_unknown_segment_as_a_config_error() {
     let context = CompileContext {
         metadata: &metadata,
         icons: &icons,
+        vcs_remote_icons: &[],
         segments: &segments,
         behaviors: &behaviors,
     };

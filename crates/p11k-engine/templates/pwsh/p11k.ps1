@@ -88,6 +88,32 @@ function _P11kWriteProps {
     [Console]::Out.Write($global:P11kMarkIsWindows)
 }
 
+# Write the shell's full exported environment for the engine's prompt-time snapshot. The
+# process pipe is read as raw bytes: PowerShell text redirection would re-encode the NUL
+# separators and non-UTF-8 values. The file is precreated with mode 0600 by the engine.
+function _P11kWriteShellEnv {
+    if (-not $env:P11K_ENV) { return }
+    # Resolve env from PATH: sandboxed and Nix environments may not provide /usr/bin/env.
+    $envCommand = Get-Command env -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = $envCommand.Source
+    $startInfo.Arguments = '-0'
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.UseShellExecute = $false
+    $process = [System.Diagnostics.Process]::Start($startInfo)
+    try {
+        $buffer = [System.IO.MemoryStream]::new()
+        $process.StandardOutput.BaseStream.CopyTo($buffer)
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0) {
+            throw "env -0 exited with code $($process.ExitCode)"
+        }
+        [System.IO.File]::WriteAllBytes($env:P11K_ENV, $buffer.ToArray())
+    } finally {
+        $process.Dispose()
+    }
+}
+
 function _P11kWriteEnv {
     if ($global:P11kOsc -ne '633' -or $global:P11kEnvVars.Count -eq 0) { return }
     $start = "EnvSingleStart;1;$($global:P11kNonce)"
@@ -129,6 +155,15 @@ function prompt {
     $P11kRedraw = $global:P11kRedraw
     $global:P11kRedraw = $false
     $P11kAck = $env:P11K_ACK
+    # Snapshot the exported shell environment before announcing the prompt. The engine reads it
+    # when it handles `h`; writing it first guarantees the file belongs to this generation.
+    # A failed snapshot must not stop the handshake: the engine falls back to its startup
+    # environment, and the error stays visible on stderr.
+    try {
+        _P11kWriteShellEnv
+    } catch {
+        [Console]::Error.WriteLine("p11k: cannot write the environment snapshot: $($_.Exception.Message)")
+    }
     $global:P11kGen = [int]$global:P11kGen + 1
     if ([IO.File]::Exists($P11kAck)) { [IO.File]::Delete($P11kAck) }
     [IO.File]::AppendAllText($env:P11K_ANNOUNCE, "h`t$($global:P11kGen)`n")

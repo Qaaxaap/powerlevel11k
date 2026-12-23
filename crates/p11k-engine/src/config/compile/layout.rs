@@ -8,7 +8,7 @@ use super::types::{
 };
 use super::{internal_error, unknown_segment};
 use crate::i18n;
-use crate::segments::{self, InputRow};
+use crate::segments::{self, BehaviorContext, InputRow};
 use std::collections::BTreeSet;
 
 pub(super) fn compile_layout(
@@ -149,6 +149,10 @@ fn compile_segment_item(
     let behavior = if raw.behavior.is_none() || is_empty_behavior(raw.behavior.as_ref()) {
         resolved.compiled.behavior.clone()
     } else {
+        let behavior_context = BehaviorContext {
+            known_icons: context.icons,
+            vcs_remote_icons: context.vcs_remote_icons,
+        };
         compile_behavior(
             resolved.segment,
             merged_behavior(
@@ -157,6 +161,7 @@ fn compile_segment_item(
             )
             .as_ref(),
             path,
+            &behavior_context,
         )?
     };
     Ok(CompiledItem {
@@ -178,6 +183,10 @@ fn compile_text_item(
     let behavior = if item.behavior.is_none() || is_empty_behavior(item.behavior.as_ref()) {
         resolved.compiled.behavior.clone()
     } else {
+        let behavior_context = BehaviorContext {
+            known_icons: context.icons,
+            vcs_remote_icons: context.vcs_remote_icons,
+        };
         compile_behavior(
             resolved.segment,
             merged_behavior(
@@ -186,6 +195,7 @@ fn compile_text_item(
             )
             .as_ref(),
             path,
+            &behavior_context,
         )?
     };
     Ok(CompiledItem {

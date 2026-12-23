@@ -28,6 +28,29 @@ aliases![
     ("git-branch", "VCS_BRANCH_ICON"),
     ("git-untracked", "VCS_UNTRACKED_ICON"),
     ("git-commit", "VCS_COMMIT_ICON"),
+    ("git-staged", "VCS_STAGED_ICON"),
+    ("git-unstaged", "VCS_UNSTAGED_ICON"),
+    ("git-tag", "VCS_TAG_ICON"),
+    ("git-stash", "VCS_STASH_ICON"),
+    ("git-remote-branch", "VCS_REMOTE_BRANCH_ICON"),
+    ("git-incoming", "VCS_INCOMING_CHANGES_ICON"),
+    ("git-outgoing", "VCS_OUTGOING_CHANGES_ICON"),
+    ("git-loading", "VCS_LOADING_ICON"),
+    ("git-archlinux", "VCS_GIT_ARCHLINUX_ICON"),
+    ("git-azure", "VCS_GIT_AZURE_ICON"),
+    ("git-bitbucket", "VCS_GIT_BITBUCKET_ICON"),
+    ("git-codeberg", "VCS_GIT_CODEBERG_ICON"),
+    ("git-debian", "VCS_GIT_DEBIAN_ICON"),
+    ("git-freebsd", "VCS_GIT_FREEBSD_ICON"),
+    ("git-freedesktop", "VCS_GIT_FREEDESKTOP_ICON"),
+    ("git-gitea", "VCS_GIT_GITEA_ICON"),
+    ("git-github", "VCS_GIT_GITHUB_ICON"),
+    ("git-gitlab", "VCS_GIT_GITLAB_ICON"),
+    ("git-gnome", "VCS_GIT_GNOME_ICON"),
+    ("git-gnu", "VCS_GIT_GNU_ICON"),
+    ("git-kde", "VCS_GIT_KDE_ICON"),
+    ("git-linux", "VCS_GIT_LINUX_ICON"),
+    ("git-sourcehut", "VCS_GIT_SOURCEHUT_ICON"),
     ("user", "USER_ICON"),
     ("lock", "LOCK_ICON"),
     ("ok", "OK_ICON"),
@@ -35,6 +58,14 @@ aliases![
     ("star", "STAR_ICON"),
     ("time", "TIME_ICON"),
 ];
+
+/// Whether `name` follows the configuration icon-name grammar. Callers additionally check the
+/// name against the built-in aliases and custom `[icons]` entries.
+pub(crate) fn valid_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
 
 pub fn lookup(name: &str) -> Option<Glyphs> {
     let key = ALIASES

@@ -202,7 +202,7 @@ pub(crate) fn resolve(
     };
     let icon = pick(&levels, icon_field)
         .cloned()
-        .or_else(|| output.icon.map(|icon| IconSpec::Name(icon.to_owned())));
+        .or_else(|| output.icon.clone());
     let icon_fg = pick(&levels, icon_fg_field)
         .cloned()
         .unwrap_or_else(|| style.fg.clone());
@@ -648,6 +648,7 @@ mod tests {
             spans: vec![SegmentSpan {
                 text: "cwd".to_owned(),
                 role: None,
+                icon: None,
             }],
             ..SegmentOutput::default()
         };

@@ -3,16 +3,17 @@
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
+use crate::protocol::PromptAck;
 use rustix::fs::{CWD, Mode, OFlags, openat};
 use rustix::io::Errno;
-use rustix::process::{Pid, test_kill_process};
 
-use crate::i18n;
-use crate::protocol::PromptAck;
-
-/// A per-session template directory. A clean exit removes it; a crash leaves it behind.
+/// A per-session template directory. It lives in a private temporary directory: under
+/// `$XDG_RUNTIME_DIR` when that is a valid XDG runtime directory, otherwise in the platform
+/// temporary directory. `tempfile::TempDir` creates it with mode 0700 and removes it on drop;
+/// a crash leaves it for the runtime/temporary directory's own cleanup.
 pub struct SessionDir {
     dir: PathBuf,
+    _temp: Option<tempfile::TempDir>,
 }
 
 /// The announce FIFO opened for the engine's poll loop.
@@ -60,9 +61,16 @@ impl SessionDir {
         self.dir.join("announce")
     }
 
+    /// The exported-environment snapshot the shell writes before announcing each prompt. The
+    /// engine precreates it empty with mode 0600; a shell overwrites it with `KEY=VALUE\0`
+    /// entries, and an empty file at read time means the shell did not write one.
+    pub fn env_path(&self) -> PathBuf {
+        self.dir.join("env")
+    }
+
     #[cfg(test)]
     pub(crate) fn at(dir: PathBuf) -> Self {
-        Self { dir }
+        Self { dir, _temp: None }
     }
 
     /// Write the prompt ack atomically so the shell never reads a partial shape.
@@ -77,40 +85,74 @@ impl SessionDir {
     }
 }
 
-impl Drop for SessionDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
 pub fn session_dir() -> anyhow::Result<SessionDir> {
-    let state = crate::paths::state_dir()
-        .ok_or_else(|| anyhow::anyhow!(i18n::t("engine-state-dir-unavailable")))?;
-    session_dir_in(&state.join("p11k"))
+    let dirs = xdg::BaseDirectories::new();
+    let runtime = dirs.get_runtime_directory().ok();
+    let temp = choose_session_tempdir(runtime.map(|path| path.as_path()))?;
+    prepare_session(temp).map_err(Into::into)
 }
 
-fn session_dir_in(base: &Path) -> anyhow::Result<SessionDir> {
-    std::fs::create_dir_all(base)?;
-    remove_stale_runs(base);
-    let dir = base.join(format!("run-{}", std::process::id()));
-    match std::fs::create_dir(&dir) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            std::fs::remove_dir_all(&dir)?;
-            std::fs::create_dir(&dir)?;
+/// Pick the private temporary directory for one session. `XDG_RUNTIME_DIR` is used when
+/// `xdg` accepts it (it must be an accessible, non-group/world-accessible directory); when it
+/// is absent or unusable, `tempfile` falls back to the platform temporary directory (a per-user
+/// `$TMPDIR` on macOS, `/tmp` or `$TMPDIR` on Linux). The returned directory is 0700 and is
+/// removed when dropped.
+fn choose_session_tempdir(runtime: Option<&Path>) -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("p11k-");
+    // `tempfile` creates directories with the process umask by default; the session directory
+    // holds templates, the ack file and the environment snapshot, so ask for owner-only access.
+    builder.permissions(std::fs::Permissions::from_mode(0o700));
+    if let Some(runtime) = runtime {
+        match builder.tempdir_in(runtime) {
+            Ok(dir) => return Ok(dir),
+            Err(error) => {
+                log::warn!(
+                    "cannot create a session directory in the runtime directory; using the temporary directory: {error}"
+                );
+            }
         }
-        Err(error) => return Err(error.into()),
     }
-    if let Err(error) = install_templates(&dir) {
-        let _ = std::fs::remove_dir_all(&dir);
-        return Err(error.into());
-    }
-    let announce = dir.join("announce");
-    if let Err(error) = make_fifo(&announce) {
-        let _ = std::fs::remove_dir_all(&dir);
-        return Err(error.into());
-    }
-    Ok(SessionDir { dir })
+    builder.tempdir()
+}
+
+fn prepare_session(temp: tempfile::TempDir) -> std::io::Result<SessionDir> {
+    let dir = temp.path().to_path_buf();
+    install_templates(&dir)?;
+    make_fifo(&dir.join("announce"))?;
+    make_env_file(&dir.join("env"))?;
+    Ok(SessionDir {
+        dir,
+        _temp: Some(temp),
+    })
+}
+
+#[cfg(test)]
+fn session_dir_in(base: &Path) -> std::io::Result<SessionDir> {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::create_dir_all(base)?;
+    let temp = tempfile::Builder::new()
+        .prefix("p11k-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(base)?;
+    prepare_session(temp)
+}
+
+/// Precreate the environment snapshot file with mode 0600 so the shell's redirection keeps that
+/// mode when it truncates the file on each prompt. An empty file is the fallback marker when a
+/// shell cannot write the snapshot.
+fn make_env_file(path: &Path) -> std::io::Result<()> {
+    rustix::fs::openat(
+        CWD,
+        path,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )
+    .map_err(std::io::Error::from)?;
+    Ok(())
 }
 
 /// Create the announce FIFO with mode 0600. `rustix::fs::mkfifoat` is not available on Apple;
@@ -135,39 +177,6 @@ fn make_fifo(path: &Path) -> std::io::Result<()> {
 #[cfg(not(target_os = "macos"))]
 fn make_fifo(path: &Path) -> std::io::Result<()> {
     rustix::fs::mkfifoat(CWD, path, Mode::from_raw_mode(0o600)).map_err(Into::into)
-}
-
-/// Remove `run-<pid>` directories whose process is gone. A live pid keeps its directory: another
-/// engine may own it.
-fn remove_stale_runs(base: &Path) {
-    let Ok(entries) = std::fs::read_dir(base) else {
-        return;
-    };
-    let own = std::process::id();
-    for entry in entries.flatten() {
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.strip_prefix("run-"))
-            .and_then(|rest| rest.parse::<i32>().ok())
-            .filter(|pid| *pid > 0)
-            .and_then(Pid::from_raw)
-        else {
-            continue;
-        };
-        if pid.as_raw_pid() as u32 == own {
-            continue;
-        }
-        // `test_kill_process` sends signal 0. SRCH means no such process; any other error
-        // (EPERM) means it exists but is not ours to signal, so keep its directory.
-        match test_kill_process(pid) {
-            Ok(()) => continue,
-            Err(Errno::SRCH) => {
-                let _ = std::fs::remove_dir_all(entry.path());
-            }
-            Err(_) => continue,
-        }
-    }
 }
 
 fn install_templates(dir: &Path) -> std::io::Result<()> {
@@ -207,76 +216,91 @@ fn install_templates(dir: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 
-    fn temp_base(name: &str) -> PathBuf {
-        let base = std::env::temp_dir().join(format!("p11k-shell-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        base
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777
     }
 
     #[test]
-    fn stale_run_directories_are_removed() {
-        let base = temp_base("stale");
-        std::fs::create_dir_all(&base).unwrap();
-        let dead = base.join("run-999999999");
-        std::fs::create_dir(&dead).unwrap();
-
-        let session = session_dir_in(&base).unwrap();
-        assert!(!dead.exists(), "a run directory without a process is stale");
-        let own = session.path().to_path_buf();
-        assert!(own.is_dir());
-
+    fn session_directory_is_private_and_cleaned_up() {
+        let base = tempfile::tempdir().expect("base");
+        let session = session_dir_in(base.path()).expect("session");
+        let dir = session.path().to_path_buf();
+        assert!(dir.is_dir());
+        assert_eq!(mode(&dir), 0o700, "session directory is private");
+        assert!(dir.starts_with(base.path()));
+        let env = session.env_path();
+        let metadata = std::fs::metadata(&env).expect("snapshot file exists");
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        assert_eq!(metadata.len(), 0);
+        let announce = std::fs::symlink_metadata(session.announce_path()).expect("announce");
+        assert!(announce.file_type().is_fifo(), "announce is a FIFO");
+        assert!(dir.join(".zshrc").is_file());
+        assert!(dir.join("bash.rc").is_file());
+        assert!(dir.join("fish/p11k.fish").is_file());
+        assert!(dir.join("pwsh.ps1").is_file());
         drop(session);
-        assert!(!own.exists(), "a clean exit removes its run directory");
-        let _ = std::fs::remove_dir_all(&base);
+        assert!(!dir.exists(), "dropping the session removes its directory");
     }
 
     #[test]
-    fn live_run_directories_are_kept() {
-        let base = temp_base("live");
-        std::fs::create_dir_all(&base).unwrap();
-        let mut child = std::process::Command::new("sleep")
-            .arg("30")
-            .spawn()
-            .expect("spawn sleep");
-        let live = base.join(format!("run-{}", child.id()));
-        std::fs::create_dir(&live).unwrap();
-
-        let session = session_dir_in(&base).unwrap();
-        let kept = live.is_dir();
-        let _ = child.kill();
-        let _ = child.wait();
-        assert!(kept, "a live pid keeps its run directory");
-
-        drop(session);
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn an_existing_run_directory_is_replaced() {
-        let base = temp_base("replace");
-        std::fs::create_dir_all(&base).unwrap();
-        let own = base.join(format!("run-{}", std::process::id()));
-        std::fs::create_dir(&own).unwrap();
-        std::fs::write(own.join("old"), "old").unwrap();
-
-        let session = session_dir_in(&base).unwrap();
+    fn runtime_directory_is_used_when_available() {
+        let runtime = tempfile::tempdir().expect("runtime");
+        std::fs::set_permissions(runtime.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("runtime mode");
+        let dir = choose_session_tempdir(Some(runtime.path())).expect("session tempdir");
+        assert_eq!(dir.path().parent(), Some(runtime.path()));
+        assert_eq!(mode(dir.path()), 0o700);
         assert!(
-            !own.join("old").exists(),
-            "a stale directory for a reused pid is replaced"
+            dir.path()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("p11k-")
         );
+        let path = dir.path().to_path_buf();
+        drop(dir);
+        assert!(!path.exists());
+    }
 
-        drop(session);
-        let _ = std::fs::remove_dir_all(&base);
+    #[test]
+    fn missing_runtime_directory_falls_back_to_the_temporary_directory() {
+        let dir = choose_session_tempdir(None).expect("session tempdir");
+        assert_eq!(mode(dir.path()), 0o700);
+        let parent = dir.path().parent().expect("parent");
+        assert_eq!(
+            std::fs::canonicalize(parent).unwrap(),
+            std::fs::canonicalize(std::env::temp_dir()).unwrap()
+        );
+    }
+
+    #[test]
+    fn an_unusable_runtime_directory_falls_back_to_the_temporary_directory() {
+        let runtime = tempfile::tempdir().expect("runtime");
+        std::fs::set_permissions(runtime.path(), std::fs::Permissions::from_mode(0o500))
+            .expect("runtime mode");
+        // The directory is not writable; creation inside it fails and the temporary directory is
+        // used instead. (Running as root would bypass the mode; skip that case.)
+        // SAFETY: `geteuid` has no preconditions and does not dereference pointers.
+        if unsafe { libc::geteuid() } != 0 {
+            let dir = choose_session_tempdir(Some(runtime.path())).expect("session tempdir");
+            assert_ne!(dir.path().parent(), Some(runtime.path()));
+            assert_eq!(mode(dir.path()), 0o700);
+        }
+        let _ = std::fs::set_permissions(runtime.path(), std::fs::Permissions::from_mode(0o700));
     }
 
     #[test]
     fn the_ack_file_contains_the_prompt_shape() {
         use crate::protocol::PromptAck;
 
-        let base = temp_base("ack");
-        std::fs::create_dir_all(&base).unwrap();
-        let session = SessionDir::at(base.clone());
+        let base = tempfile::tempdir().expect("base");
+        let session = SessionDir::at(base.path().to_path_buf());
         let ack = PromptAck {
             header_rows: 4,
             fold: false,
@@ -290,19 +314,18 @@ mod tests {
         };
         session.write_ack(&ack).expect("write the ack");
         assert_eq!(
-            std::fs::read_to_string(base.join("ack")).unwrap(),
+            std::fs::read_to_string(base.path().join("ack")).unwrap(),
             "4\n0\n1\n❯ \ngit \n2\n7\n❯ \n❯ \n"
         );
-        assert!(!base.join("ack.tmp").exists());
+        assert!(!base.path().join("ack.tmp").exists());
     }
 
     #[test]
     fn an_invalid_ack_leaves_the_previous_ack_file_in_place() {
         use crate::protocol::PromptAck;
 
-        let base = temp_base("ack-invalid");
-        std::fs::create_dir_all(&base).unwrap();
-        let session = SessionDir::at(base.clone());
+        let base = tempfile::tempdir().expect("base");
+        let session = SessionDir::at(base.path().to_path_buf());
         let valid = PromptAck {
             header_rows: 2,
             fold: false,
@@ -321,23 +344,9 @@ mod tests {
         };
         assert!(session.write_ack(&invalid).is_err());
         assert_eq!(
-            std::fs::read_to_string(base.join("ack")).unwrap(),
+            std::fs::read_to_string(base.path().join("ack")).unwrap(),
             "2\n0\n1\n❯ \n\n1\n3\n❯ \n❯ \n"
         );
-        assert!(!base.join("ack.tmp").exists());
-    }
-
-    #[test]
-    fn a_negative_run_name_is_ignored() {
-        let base = temp_base("negative");
-        std::fs::create_dir_all(&base).unwrap();
-        let invalid = base.join("run--1");
-        std::fs::create_dir(&invalid).unwrap();
-
-        let session = session_dir_in(&base).unwrap();
-        assert!(invalid.is_dir(), "a negative pid must not be signalled");
-
-        drop(session);
-        let _ = std::fs::remove_dir_all(&base);
+        assert!(!base.path().join("ack.tmp").exists());
     }
 }
