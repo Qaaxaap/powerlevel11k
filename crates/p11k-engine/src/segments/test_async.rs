@@ -37,6 +37,28 @@ fn sleep_or_cancel(delay: Duration, cancel: &CancelToken) -> Result<()> {
     }
 }
 
+/// Wait for `P11K_TEST_ASYNC_GATE` when a test wants to hold the result until it has observed
+/// the loading state. This is a test-only barrier; cancellation still stops the wait.
+fn wait_for_gate(context: &RenderContext, cancel: &CancelToken) -> Result<()> {
+    let Some(gate) = context
+        .env
+        .get("P11K_TEST_ASYNC_GATE")
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(());
+    };
+    let gate = std::path::PathBuf::from(gate);
+    loop {
+        if cancel.is_cancelled() {
+            bail!("cancelled");
+        }
+        if gate.exists() {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn output_text(text: String) -> SegmentOutput {
     SegmentOutput {
         spans: vec![SegmentSpan {
@@ -166,6 +188,7 @@ impl AsyncSegmentBehavior for TestAsyncCompiler {
         context: &RenderContext,
         cancel: &CancelToken,
     ) -> Result<Option<SegmentOutput>> {
+        wait_for_gate(context, cancel)?;
         sleep_or_cancel(self.delay, cancel)?;
         let mut text = format!("{}@{}", self.text, context.cwd.display());
         if let Some(name) = &self.env {
@@ -392,6 +415,7 @@ impl AsyncSegmentBehavior for TestAsyncTtlCompiler {
         context: &RenderContext,
         cancel: &CancelToken,
     ) -> Result<Option<SegmentOutput>> {
+        wait_for_gate(context, cancel)?;
         sleep_or_cancel(self.delay, cancel)?;
         let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
         Ok(Some(output_text(format!(
@@ -508,6 +532,7 @@ impl AsyncSegmentBehavior for TestAsyncRecoverCompiler {
         context: &RenderContext,
         cancel: &CancelToken,
     ) -> Result<Option<SegmentOutput>> {
+        wait_for_gate(context, cancel)?;
         sleep_or_cancel(self.delay, cancel)?;
         let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
         if attempt <= self.fail_first {
@@ -623,6 +648,7 @@ impl AsyncSegmentBehavior for TestAsyncLateFailCompiler {
         context: &RenderContext,
         cancel: &CancelToken,
     ) -> Result<Option<SegmentOutput>> {
+        wait_for_gate(context, cancel)?;
         sleep_or_cancel(self.delay, cancel)?;
         let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
         if attempt > self.succeed_first {

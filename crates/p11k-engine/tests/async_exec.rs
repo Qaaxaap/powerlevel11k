@@ -30,8 +30,8 @@ text = "ASYNC"
 loading = "LOADING"
 "#;
 
-/// The same shape with a long enough window that the transient loading header is observable
-/// even while the machine runs other heavy test suites.
+/// The same shape with the result held behind `P11K_TEST_ASYNC_GATE`. The test observes the
+/// loading state, then releases the gate; no wall-clock delay is involved.
 const LOADING: &str = r#"
 version = 1
 
@@ -46,7 +46,7 @@ left = [[{ text = "I>" }, { segment = "__test_async" }]]
 right = []
 
 [segments.__test_async.behavior]
-delay-ms = 4000
+delay-ms = 0
 text = "ASYNC"
 loading = "LOADING"
 "#;
@@ -193,14 +193,18 @@ fn input_line(screen: &str) -> Option<&str> {
 }
 
 fn start(shell: &str, config: &str) -> Session {
-    let env = "P11K_OSC=633";
+    start_with_env(shell, config, "")
+}
+
+fn start_with_env(shell: &str, config: &str, extra_env: &str) -> Session {
+    let env = format!("P11K_OSC=633 {extra_env}");
     if shell == "bash-ble" {
         let ble = std::env::var("P11K_TEST_BLESH")
             .expect("P11K_TEST_BLESH must point at ble.sh (set by the devShell and nix check)");
         let rc = format!("mkdir -p \"$HOME/.cache\"\nsource '{ble}'\n");
-        Session::start_with_config_env_rc("bash", config, env, &rc)
+        Session::start_with_config_env_rc("bash", config, &env, &rc)
     } else {
-        Session::start_with_config_and_env(shell, config, env)
+        Session::start_with_config_and_env(shell, config, &env)
     }
 }
 
@@ -209,7 +213,11 @@ fn start(shell: &str, config: &str) -> Session {
 #[test]
 fn async_header_repaints_without_touching_the_input_line() {
     for shell in ["zsh", "bash", "fish", "pwsh", "bash-ble"] {
-        let session = start(shell, LOADING);
+        // Hold the computation behind a gate until the loading header has been observed.
+        let gate_dir = tempfile::tempdir().expect("gate tempdir");
+        let gate = gate_dir.path().join("gate");
+        let gate_env = format!("P11K_TEST_ASYNC_GATE='{}'", gate.display());
+        let session = start_with_env(shell, LOADING, &gate_env);
         let screen = session.wait_until(Duration::from_secs(14), |screen| {
             header_line(screen, "H>").is_some_and(|line| line.contains("LOADING"))
                 && input_line(screen).is_some()
@@ -236,6 +244,7 @@ fn async_header_repaints_without_touching_the_input_line() {
             input_line(&screen).is_some_and(|line| line.contains("echo typed")),
             "{shell}: the typed buffer was not preserved before the result; screen: {screen:?}"
         );
+        std::fs::write(&gate, "go").expect("release async gate");
         let screen = session.wait_until(Duration::from_secs(8), |screen| {
             header_line(screen, "H>").is_some_and(|line| line.contains("ASYNC@"))
         });
@@ -530,7 +539,7 @@ fn returning_to_a_previous_cwd_restores_its_last_known_result() {
         "the other cwd result did not load: {screen:?}"
     );
 
-    // Returning to the first cwd shows its remembered result before the 1-second refresh
+    // Returning to the first cwd shows its remembered result before the 3-second refresh
     // finishes. Without the per-key last-known entry, only the new result could appear.
     session.send(&format!("cd '{}'", old_cwd.display()));
     let screen = session.wait_until(Duration::from_secs(15), |screen| {
