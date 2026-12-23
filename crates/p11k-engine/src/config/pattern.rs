@@ -155,13 +155,15 @@ pub fn matches(pattern: &str, path: &str, home: Option<&str>) -> bool {
     if check_component_layout(&raw_parts).is_err() {
         return false;
     }
+    let expand_home = pattern == "~" || pattern.starts_with("~/");
     let parts: Vec<String> = raw_parts
         .into_iter()
         .filter(|component| !component.is_empty())
         .collect();
     let mut out = Vec::with_capacity(parts.len());
     for (index, part) in parts.iter().enumerate() {
-        if index == 0
+        if expand_home
+            && index == 0
             && part == "~"
             && let Some(home) = home
         {
@@ -331,34 +333,43 @@ fn translate_class(spec: ClassSpec) -> Option<String> {
     if !rest.is_empty() {
         body.extend(rest);
     }
-    if bang {
-        if spec.negated {
-            if body.is_empty() {
-                // `glob` rejects an empty negated class and `[!!]`; excluding `/` and `!` is
-                // equivalent for a path component, because components never contain `/`.
-                return Some("[!/!]".to_owned());
+    if spec.negated {
+        if body.is_empty() {
+            // `glob` rejects an empty negated class and `[!!]`. Excluding `/` (never present in
+            // a path component) alongside the remaining literals is equivalent on components.
+            let mut members = String::new();
+            if hyphen {
+                members.push('-');
             }
-            body.push('!');
-        } else if body.is_empty() && !hyphen {
-            // A single literal `!` is outside a class: that character is literal in glob.
-            return Some("!".to_owned());
-        } else {
-            if body.is_empty() {
-                body.push('-');
+            members.push('/');
+            if bang {
+                members.push('!');
             }
+            return Some(format!("[!{members}]"));
+        }
+        if bang {
             body.push('!');
         }
+        if hyphen {
+            body.push('-');
+        }
+        return Some(format!("[!{body}]"));
+    }
+    if body.is_empty() {
+        return match (bang, hyphen) {
+            (true, true) => Some("[-!]".to_owned()),
+            (true, false) => Some("!".to_owned()),
+            (false, true) => Some("[-]".to_owned()),
+            (false, false) => None,
+        };
+    }
+    if bang {
+        body.push('!');
     }
     if hyphen {
         body.push('-');
     }
-    if body.is_empty() {
-        None
-    } else if spec.negated {
-        Some(format!("[!{body}]"))
-    } else {
-        Some(format!("[{body}]"))
-    }
+    Some(format!("[{body}]"))
 }
 
 /// Split a range around the positional characters in `glob` classes. Extracted characters join
@@ -504,6 +515,19 @@ mod tests {
         assert!(matches("a/[]a]/b", "a/]/b", home));
         assert!(matches("a/[!]]/b", "a/q/b", home));
         assert!(!matches("a/[!]]/b", "a/]/b", home));
+        // Negated classes containing `!` and/or `-` must exclude both; `/` is never a component
+        // character, so it is used as a filler member for glob's non-empty negated class.
+        assert!(!matches("a/[!-!]/b", "a/-/b", home));
+        assert!(!matches("a/[!-!]/b", "a/!/b", home));
+        assert!(matches("a/[!-!]/b", "a/x/b", home));
+        assert!(!matches("a/[!!-]/b", "a/!/b", home));
+        assert!(!matches("a/[!!-]/b", "a/-/b", home));
+        assert!(matches("a/[!!-]/b", "a/x/b", home));
+        assert!(!matches("a/[!-]/b", "a/-/b", home));
+        assert!(matches("a/[!-]/b", "a/!/b", home));
+        // `~` expands only at the very start of the pattern, not after a leading slash.
+        assert!(!matches("/~", "/home/u", home));
+        assert!(matches("/~", "/~", home));
     }
 
     #[test]

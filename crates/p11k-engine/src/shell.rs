@@ -309,12 +309,59 @@ fn zsh_user_zdotdir_from(
 }
 
 /// Whether a directory is one of p11k's own runtime/template directories rather than a user
-/// ZDOTDIR. Both nested p11k generations write a recognizable `.zshrc` marker there.
+/// ZDOTDIR. Both nested p11k generations write a recognizable `.zshrc` marker there. Stale
+/// directories that have already been removed are recognized by p11k's naming schemes.
 fn is_p11k_session_dir(path: &Path) -> bool {
-    std::fs::read_to_string(path.join(".zshrc")).is_ok_and(|contents| {
-        contents.starts_with("# p11k shell layer:")
-            || contents.starts_with("# p11k engine bootstrap")
-    })
+    if has_p11k_template_marker(path) {
+        return true;
+    }
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    // Legacy sessions live in `<state>/p11k/run-<pid>`.
+    if parent.file_name().and_then(|name| name.to_str()) == Some("p11k")
+        && name
+            .strip_prefix("run-")
+            .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return true;
+    }
+    // New sessions are `tempfile` directories named `p11k-*` under the runtime or temp dir.
+    if name.starts_with("p11k-") {
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+        if parent == std::env::temp_dir() || runtime.as_deref() == Some(parent) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Read only a bounded prefix of `.zshrc` and require a regular file first, so a FIFO, device or
+/// huge file at a user ZDOTDIR path cannot block startup.
+fn has_p11k_template_marker(path: &Path) -> bool {
+    let zshrc = path.join(".zshrc");
+    let Ok(metadata) = std::fs::metadata(&zshrc) else {
+        return false;
+    };
+    if !metadata.is_file() || metadata.len() > 64 * 1024 {
+        return false;
+    }
+    let Ok(mut file) = std::fs::File::open(&zshrc) else {
+        return false;
+    };
+    let mut prefix = [0u8; 64];
+    let mut read = 0;
+    while read < prefix.len() {
+        match std::io::Read::read(&mut file, &mut prefix[read..]) {
+            Ok(0) | Err(_) => break,
+            Ok(count) => read += count,
+        }
+    }
+    let prefix = &prefix[..read];
+    prefix.starts_with(b"# p11k shell layer:") || prefix.starts_with(b"# p11k engine bootstrap")
 }
 
 /// Start the selected shell without the templates. Used when the state directory cannot hold
@@ -474,6 +521,19 @@ mod tests {
                 Some(run.clone()),
                 None,
                 Some(run),
+                true,
+                Some(home.clone())
+            ),
+            Some(home.clone())
+        );
+        // A removed legacy run directory has no .zshrc marker left; its naming scheme is enough
+        // to keep it out of the user's ZDOTDIR slot.
+        assert_eq!(
+            zsh_user_zdotdir_from(
+                Some(PathBuf::from("/tmp/p11k/other-run")),
+                Some(PathBuf::from("/tmp/p11k/third-run")),
+                None,
+                Some(PathBuf::from("/home/user/.local/state/p11k/run-4242")),
                 true,
                 Some(home.clone())
             ),

@@ -91,6 +91,7 @@ fn a_sigterm_after_raw_mode_is_caught() {
     assert_on_path("tmux");
     assert_on_path("zsh");
     assert_on_path("stty");
+    assert_on_path("sleep");
 
     let socket = socket_name();
     let root = std::env::temp_dir().join(format!("p11k-sigterm-{}", std::process::id()));

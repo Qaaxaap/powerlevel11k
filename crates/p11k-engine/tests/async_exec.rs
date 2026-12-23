@@ -565,7 +565,7 @@ fn returning_to_a_previous_cwd_restores_its_last_known_result() {
         "the other cwd result did not load: {screen:?}"
     );
 
-    // Returning to the first cwd shows its remembered result before the 1-second refresh
+    // Returning to the first cwd shows its remembered result before the 3-second refresh
     // finishes. Without the per-key last-known entry, only the new result could appear.
     session.send(&format!("cd '{}'", old_cwd.display()));
     let screen = session.wait_until(Duration::from_secs(15), |screen| {
@@ -710,8 +710,9 @@ fn input_only_async_segment_uses_the_next_prompt_snapshot() {
 /// prompt is editable.
 #[test]
 fn a_fast_fallback_command_keeps_the_next_prompt_editable() {
-    let session =
-        Session::start_with_config_env_rc("bash", TTL, "P11K_OSC=633", "bash_preexec_imported=1\n");
+    let session = serial_session(|| {
+        Session::start_with_config_env_rc("bash", TTL, "P11K_OSC=633", "bash_preexec_imported=1\n")
+    });
     let screen = session.wait_until(Duration::from_secs(10), |screen| {
         header_line(screen, "T>").is_some_and(|line| line.contains("TICK#"))
     });

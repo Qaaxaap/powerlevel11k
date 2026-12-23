@@ -192,11 +192,17 @@ fn output_survives_short_grow(shell: &str, start: (u16, u16), short: (u16, u16),
     );
 
     session.resize(grow.0, grow.1);
+    // Wait for the pane to actually have the grown number of rows before sending input, so
+    // `exit` cannot race the resize repaint on a slow machine.
     let seen = session.wait_until(Duration::from_secs(10), |screen| {
-        screen.contains("OUT-1") && screen.contains("IN>")
+        screen.contains("OUT-1")
+            && screen.contains("IN>")
+            && screen.lines().count() >= usize::from(grow.1)
     });
     assert!(
-        seen.contains("OUT-1") && seen.contains("IN>"),
+        seen.contains("OUT-1")
+            && seen.contains("IN>")
+            && seen.lines().count() >= usize::from(grow.1),
         "{shell}: the prompt or command output vanished after growing; screen: {seen:?}"
     );
     let history = session.screen_with_history();
