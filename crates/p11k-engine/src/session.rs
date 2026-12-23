@@ -155,26 +155,7 @@ fn make_env_file(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Create the announce FIFO with mode 0600. `rustix::fs::mkfifoat` is not available on Apple;
-/// `libc::mkfifoat` exists there and takes the same mode. The Linux path keeps the safe rustix
-/// wrapper.
-#[cfg(target_os = "macos")]
-fn make_fifo(path: &Path) -> std::io::Result<()> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-
-    let path = CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL"))?;
-    // SAFETY: `path` is a valid NUL-terminated string; `AT_FDCWD` is a valid directory fd. The
-    // call has no output pointers.
-    if unsafe { libc::mkfifoat(libc::AT_FDCWD, path.as_ptr(), 0o600 as libc::mode_t) } == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
+/// Create the announce FIFO with mode 0600.
 fn make_fifo(path: &Path) -> std::io::Result<()> {
     rustix::fs::mkfifoat(CWD, path, Mode::from_raw_mode(0o600)).map_err(Into::into)
 }
