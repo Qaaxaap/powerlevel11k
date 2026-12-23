@@ -107,7 +107,8 @@ right = []
 "#;
 
     let session = Session::start_with_config("zsh", CONFIG);
-    let seen = session.screen_until("TEXTMARK:", 1, Duration::from_secs(10));
+    let seen =
+        session.wait_for_prompt_after(Duration::from_secs(10), |line| line.contains("TEXTMARK:"));
     assert!(
         seen.contains("TEXTMARK:"),
         "the header did not render the text item; screen: {seen:?}"
@@ -408,6 +409,8 @@ left = [[{{ text = "$(touch {})" }}]]
         &[(CONFIG_REL, &config)],
         None,
     );
+    // This config replaces the input row with the literal theme text, so there is no `❯`
+    // prompt row to wait for; the literal input row itself is the readiness signal.
     let seen = session.screen_until("$(touch", 1, Duration::from_secs(10));
     assert!(
         seen.contains("$(touch"),

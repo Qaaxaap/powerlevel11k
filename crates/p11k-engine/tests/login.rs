@@ -22,6 +22,15 @@ fn login_shell_reads_profile_login_and_logout() {
         "the login shell did not prompt; screen: {seen:?}"
     );
 
+    // Round-trip one command so pwsh has switched PSReadLine back to raw mode before `exit`;
+    // a prompt on screen alone can precede the line editor accepting Enter.
+    session.send("echo LOGIN-READY");
+    let ready =
+        session.wait_for_prompt_after(Duration::from_secs(10), |line| line.contains("LOGIN-READY"));
+    assert!(
+        ready.lines().any(|line| line.trim_start().starts_with('❯')),
+        "the login shell did not return to a prompt; screen: {ready:?}"
+    );
     session.send("exit");
     assert!(
         session.wait_for_exit(Duration::from_secs(10)),
@@ -59,6 +68,15 @@ fn login_bash_loads_the_engine_rc_from_the_profile() {
         "the login bash did not load the engine prompt; screen: {seen:?}"
     );
 
+    // Round-trip one command so pwsh has switched PSReadLine back to raw mode before `exit`;
+    // a prompt on screen alone can precede the line editor accepting Enter.
+    session.send("echo LOGIN-READY");
+    let ready =
+        session.wait_for_prompt_after(Duration::from_secs(10), |line| line.contains("LOGIN-READY"));
+    assert!(
+        ready.lines().any(|line| line.trim_start().starts_with('❯')),
+        "the login shell did not return to a prompt; screen: {ready:?}"
+    );
     session.send("exit");
     assert!(
         session.wait_for_exit(Duration::from_secs(10)),
@@ -89,6 +107,15 @@ fn login_pwsh_runs_the_unix_profile() {
         "the login pwsh did not load the engine prompt; screen: {seen:?}"
     );
 
+    // Round-trip one command so pwsh has switched PSReadLine back to raw mode before `exit`;
+    // a prompt on screen alone can precede the line editor accepting Enter.
+    session.send("echo LOGIN-READY");
+    let ready =
+        session.wait_for_prompt_after(Duration::from_secs(10), |line| line.contains("LOGIN-READY"));
+    assert!(
+        ready.lines().any(|line| line.trim_start().starts_with('❯')),
+        "the login shell did not return to a prompt; screen: {ready:?}"
+    );
     session.send("exit");
     assert!(
         session.wait_for_exit(Duration::from_secs(10)),
@@ -121,6 +148,15 @@ fn login_fish_loads_the_user_config_and_the_prompt() {
         "the login fish did not load the engine prompt; screen: {seen:?}"
     );
 
+    // Round-trip one command so pwsh has switched PSReadLine back to raw mode before `exit`;
+    // a prompt on screen alone can precede the line editor accepting Enter.
+    session.send("echo LOGIN-READY");
+    let ready =
+        session.wait_for_prompt_after(Duration::from_secs(10), |line| line.contains("LOGIN-READY"));
+    assert!(
+        ready.lines().any(|line| line.trim_start().starts_with('❯')),
+        "the login shell did not return to a prompt; screen: {ready:?}"
+    );
     session.send("exit");
     assert!(
         session.wait_for_exit(Duration::from_secs(10)),

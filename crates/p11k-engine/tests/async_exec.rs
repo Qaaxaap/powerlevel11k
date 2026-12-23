@@ -605,9 +605,16 @@ fn changing_cwd_drops_the_old_async_result() {
         !header.contains(&old_marker),
         "the old cwd result was painted after the cwd changed: {screen:?}"
     );
-    // The old computation and the new one have the same delay; the new result is already on
-    // screen, so a stale result that survived cancellation would have been recorded by now.
-    let raw = std::fs::read_to_string(&raw_path).unwrap_or_default();
+    // The raw recorder is a second path from the screen; wait for the new result there too.
+    // Raw output is monotonic, so once the new marker is recorded any earlier stale marker
+    // would already be in the file.
+    let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(10), |raw| {
+        raw.contains(&marker)
+    });
+    assert!(
+        raw.contains(&marker),
+        "the new cwd result did not reach the raw recorder: {raw:?}"
+    );
     assert!(
         !raw.contains(&old_marker),
         "the old cwd result was emitted at some point after the cwd changed: {raw:?}"

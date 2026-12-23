@@ -14,7 +14,13 @@ fn a_clean_exit_removes_the_session_directory() {
     );
 
     session.send("echo P11K_ENV_MARK=$P11K_ENV");
-    let screen = session.screen_until("P11K_ENV_MARK=/", 1, Duration::from_secs(10));
+    let screen = session.wait_for_prompt_after(Duration::from_secs(10), |line| {
+        line.contains("P11K_ENV_MARK=/")
+    });
+    assert!(
+        screen.contains("P11K_ENV_MARK=/"),
+        "the shell did not report P11K_ENV: {screen:?}"
+    );
     let path = screen
         .lines()
         .find_map(|line| {

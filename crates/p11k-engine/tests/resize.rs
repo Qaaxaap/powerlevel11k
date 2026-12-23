@@ -231,13 +231,21 @@ fn output_survives_short_grow(shell: &str, start: (u16, u16), short: (u16, u16),
     // pwsh redraws its prompt and emits fresh prompt markers after a grow; wait for them so
     // `exit` cannot race PSReadLine's resize redraw on a loaded machine.
     if shell == "pwsh" {
-        let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(10), |raw| {
+        let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(10), |raw| {
             osc_payloads(raw, "133")
                 .iter()
                 .filter(|marker| *marker == "B")
                 .count()
                 > b_before
         });
+        assert!(
+            osc_payloads(&raw, "133")
+                .iter()
+                .filter(|marker| *marker == "B")
+                .count()
+                > b_before,
+            "{shell}: the grow redraw did not emit a new prompt marker: {raw:?}"
+        );
     }
     session.send("exit");
     assert!(

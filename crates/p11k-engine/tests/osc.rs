@@ -53,13 +53,26 @@ fn run_commands(session: &Session, proto: &str) -> String {
     });
     session.record_output(&raw_path);
     session.send("false");
-    session.wait_until(Duration::from_secs(8), |screen| {
-        screen
-            .lines()
-            .filter(|line| line.contains("TOP-MARK"))
-            .count()
-            >= 2
+    let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
+        let found = markers(raw, proto);
+        let Some(d1) = position(&found, "D;1") else {
+            return false;
+        };
+        let tail = &found[d1 + 1..];
+        tail.iter().any(|m| m == "A" || m.starts_with("A;")) && tail.iter().any(|m| m == "B")
     });
+    assert!(
+        markers(&raw, proto).iter().any(|marker| marker == "D;1"),
+        "the first command did not finish: {raw:?}"
+    );
+    // ble.sh clears the previous prompt, so the visible TOP-MARK count is not a reliable
+    // "second prompt" signal; the raw A/B markers prove the new prompt, and the screen wait
+    // confirms its header and input row are painted before the next command.
+    let seen = session.wait_until(Duration::from_secs(8), |screen| prompts_ready(screen, 1));
+    assert!(
+        prompts_ready(&seen, 1),
+        "the prompt after `false` was not ready: {seen:?}"
+    );
     session.send("echo 'a;b\\c'");
     let screen = session.wait_until(Duration::from_secs(8), |screen| screen.contains("a;b\\c"));
     assert!(
@@ -380,6 +393,22 @@ fn wait_for_prompt(screen: &str) -> bool {
     screen.contains("TOP-MARK") && screen.contains("IN>")
 }
 
+/// The nth prompt has painted its header and the input row below it. Waiting for TOP-MARK alone
+/// can return while the prompt is still being drawn, before pwsh's PSReadLine accepts Enter.
+fn prompts_ready(screen: &str, count: usize) -> bool {
+    let lines: Vec<&str> = screen.lines().collect();
+    let headers: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.contains("TOP-MARK"))
+        .map(|(index, _)| index)
+        .collect();
+    headers.len() >= count
+        && headers
+            .last()
+            .is_some_and(|header| lines[header + 1..].iter().any(|line| line.contains("IN>")))
+}
+
 #[test]
 fn bash_user_prompt_command_keeps_exit_status() {
     for ble in [false, true] {
@@ -497,17 +526,40 @@ fn pwsh_exit_status_reports_success_or_failure_only() {
             .count()
     };
     session.send("sh -c 'exit 7'");
-    let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
+    let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
         marker_count(raw, "D;1") >= 1 && marker_count(raw, "B") >= 1
     });
+    assert!(
+        marker_count(&raw, "D;1") >= 1,
+        "the native failure did not report: {raw:?}"
+    );
+    let seen = session.wait_until(Duration::from_secs(8), |screen| prompts_ready(screen, 2));
+    assert!(
+        prompts_ready(&seen, 2),
+        "the prompt after the native failure was not ready: {seen:?}"
+    );
     session.send("Get-Item /definitely-not-there");
-    let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
+    let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
         marker_count(raw, "D;1") >= 2 && marker_count(raw, "B") >= 2
     });
+    assert!(
+        marker_count(&raw, "D;1") >= 2,
+        "the failed cmdlet did not report: {raw:?}"
+    );
+    let seen = session.wait_until(Duration::from_secs(8), |screen| prompts_ready(screen, 3));
+    assert!(
+        prompts_ready(&seen, 3),
+        "the prompt after the failed cmdlet was not ready: {seen:?}"
+    );
     session.send("true");
     let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
         marker_count(raw, "D;0") >= 1 && marker_count(raw, "B") >= 3
     });
+    let seen = session.wait_until(Duration::from_secs(8), |screen| prompts_ready(screen, 4));
+    assert!(
+        prompts_ready(&seen, 4),
+        "the prompt after `true` was not ready: {seen:?}"
+    );
     let found = markers(&raw, "633");
     assert_eq!(
         found.iter().filter(|m| **m == "D;1").count(),
@@ -737,14 +789,41 @@ fn violent_resize_after_commands_keeps_one_marker_set() {
         session.wait_until(Duration::from_secs(8), wait_for_prompt);
         session.record_output(&raw_path);
         session.send("false");
-        let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
-            raw.matches("D;1").count() >= 1
+        let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
+            let found = markers(raw, "633");
+            let Some(d1) = position(&found, "D;1") else {
+                return false;
+            };
+            found[d1 + 1..].iter().any(|marker| marker == "B")
         });
+        assert!(
+            markers(&raw, "633").iter().any(|marker| marker == "D;1"),
+            "{shell}: `false` did not finish: {raw:?}"
+        );
+        let seen = session.wait_until(Duration::from_secs(8), |screen| prompts_ready(screen, 2));
+        assert!(
+            prompts_ready(&seen, 2),
+            "{shell}: the prompt after `false` was not ready: {seen:?}"
+        );
         session.send("echo 'FIRST-OK'");
-        let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
-            raw.matches("D;0").count() >= 1
+        let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
+            let found = markers(raw, "633");
+            let Some(d0) = position(&found, "D;0") else {
+                return false;
+            };
+            found[d0 + 1..].iter().any(|marker| marker == "B")
         });
-        session.wait_until(Duration::from_secs(8), |screen| screen.contains("FIRST-OK"));
+        assert!(
+            markers(&raw, "633").iter().any(|marker| marker == "D;0"),
+            "{shell}: FIRST-OK did not finish: {raw:?}"
+        );
+        let seen = session.wait_until(Duration::from_secs(8), |screen| {
+            prompts_ready(screen, 3) && screen.contains("FIRST-OK")
+        });
+        assert!(
+            prompts_ready(&seen, 3) && seen.contains("FIRST-OK"),
+            "{shell}: the prompt after FIRST-OK was not ready: {seen:?}"
+        );
         session.send_text("echo 'BURST-OK'");
         session.wait_until(Duration::from_secs(5), |screen| {
             screen.contains("echo 'BURST-OK'")
@@ -768,13 +847,21 @@ fn violent_resize_after_commands_keeps_one_marker_set() {
         // pwsh redraws its prompt after the resize and emits fresh A/B markers; wait for them
         // before submitting so Enter cannot race the redraw on a loaded machine.
         if shell == "pwsh" {
-            let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(10), |raw| {
+            let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(10), |raw| {
                 markers(raw, "633")
                     .iter()
                     .filter(|marker| *marker == "B")
                     .count()
                     > b_before
             });
+            assert!(
+                markers(&raw, "633")
+                    .iter()
+                    .filter(|marker| *marker == "B")
+                    .count()
+                    > b_before,
+                "{shell}: the resize redraw did not emit a new B marker: {raw:?}"
+            );
         }
         session.send_key("Enter");
         let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(10), |raw| {
