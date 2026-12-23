@@ -288,6 +288,16 @@ fn zsh_user_zdotdir_from(
     // injection it must load the user's real .zshrc instead of the wrapper that would install a
     // second integration. Without VSCODE_INJECTION an explicit ZDOTDIR stays authoritative.
     if vscode_injection && let Some(path) = user_zdotdir {
+        // VS Code/Codium records its original ZDOTDIR in USER_ZDOTDIR. When an outer p11k
+        // session was started under VSCodium, that value can be the outer session's own run
+        // directory; sourcing it in the nested shell would run the outer p11k template instead
+        // of the user's rc. Treat a session directory as leaked state and use the home directory.
+        let leaked_session = outer_session.as_ref() == Some(&path)
+            || inherited.as_ref() == Some(&path)
+            || is_p11k_session_dir(&path);
+        if leaked_session {
+            return p11k_zdotdir.or(home);
+        }
         return Some(path);
     }
     if let Some(path) = inherited
@@ -296,6 +306,15 @@ fn zsh_user_zdotdir_from(
         return Some(path);
     }
     p11k_zdotdir.or(user_zdotdir).or(home)
+}
+
+/// Whether a directory is one of p11k's own runtime/template directories rather than a user
+/// ZDOTDIR. Both nested p11k generations write a recognizable `.zshrc` marker there.
+fn is_p11k_session_dir(path: &Path) -> bool {
+    std::fs::read_to_string(path.join(".zshrc")).is_ok_and(|contents| {
+        contents.starts_with("# p11k shell layer:")
+            || contents.starts_with("# p11k engine bootstrap")
+    })
 }
 
 /// Start the selected shell without the templates. Used when the state directory cannot hold
@@ -421,7 +440,7 @@ mod tests {
         );
         assert_eq!(
             zsh_user_zdotdir_from(
-                Some(run),
+                Some(run.clone()),
                 Some(user_zdotdir.clone()),
                 None,
                 None,
@@ -446,6 +465,38 @@ mod tests {
                 Some(home.clone())
             ),
             Some(user_zdotdir.clone())
+        );
+        // A nested p11k under VSCodium: VSCodium records the outer p11k run directory as
+        // USER_ZDOTDIR. That directory must not become the nested shell's user rc.
+        assert_eq!(
+            zsh_user_zdotdir_from(
+                Some(run.clone()),
+                Some(run.clone()),
+                None,
+                Some(run),
+                true,
+                Some(home.clone())
+            ),
+            Some(home.clone())
+        );
+        // The outer run directory stored in USER_ZDOTDIR can also be a different stale p11k
+        // session directory left by an earlier legacy engine; its marker also falls back to home.
+        let stale = tempfile::tempdir().unwrap();
+        std::fs::write(
+            stale.path().join(".zshrc"),
+            "# p11k engine bootstrap -- protocol layer + user config.\n",
+        )
+        .unwrap();
+        assert_eq!(
+            zsh_user_zdotdir_from(
+                Some(PathBuf::from("/tmp/p11k/other-run")),
+                Some(PathBuf::from("/tmp/p11k/third-run")),
+                None,
+                Some(stale.path().to_path_buf()),
+                true,
+                Some(home.clone())
+            ),
+            Some(home.clone())
         );
         // An explicit ZDOTDIR stays authoritative outside VS Code's injection, even when
         // USER_ZDOTDIR leaked from an outer VS Code terminal.
