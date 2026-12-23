@@ -82,6 +82,7 @@ sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 wait-timeout = { workspace = true }
 walkdir = { workspace = true }
 inventory = "0.3"
+glob = "0.3.4"
 
 [build-dependencies]
 csv = { workspace = true }

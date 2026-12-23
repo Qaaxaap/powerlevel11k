@@ -1,14 +1,16 @@
 //! Validation and matching for the simple path glob used by dir classes and VCS workdirs.
 //!
-//! This deliberately is not `globset`/`glob`: the config grammar is part of p10k compatibility
-//! (compile-time `validate` rejects malformed patterns before the shell starts), `~` expands to
-//! the prompt-time home, `**` is only valid as a whole component, and `{`, `}`, `|` are literals
-//! rather than brace alternation. A globset wrapper would need to keep this validator, escape
-//! literal braces and translate classes, so the small DP matcher shares the validator's exact
-//! grammar and is covered by the tests below. The scanner itself is read-only and never runs
-//! user-supplied shell globs.
+//! Matching is done by the maintained `glob` crate (rust-lang/glob, zero dependencies). A thin
+//! translator maps the config grammar to `glob` syntax: `~` is expanded to the prompt-time home,
+//! a backslash escape becomes an escaped literal, `^` negation becomes `!`, and classes are
+//! emitted with the positional characters (`!`, `]`, `-`) in safe slots. Patterns are matched
+//! component-wise against the absolute path (so relative patterns and trailing `**` also match
+//! the base directory). No pattern matching logic is implemented here.
 
-use anyhow::{Result, bail};
+use std::collections::BTreeSet;
+
+use anyhow::{Result, anyhow, bail};
+use glob::{MatchOptions, Pattern};
 
 use crate::i18n;
 
@@ -24,23 +26,22 @@ pub fn validate(pattern: &str) -> Result<()> {
     if pattern == "/" {
         return Ok(());
     }
-
-    for (index, component) in components(pattern)?.iter().enumerate() {
-        if component.is_empty() {
-            if index != 0 {
-                bail!("{}", invalid(pattern));
-            }
-            continue;
-        }
-        validate_component(component).map_err(|_| anyhow::anyhow!(invalid(pattern)))?;
-    }
+    let invalid = || anyhow!("{}", invalid_pattern(pattern));
+    let parts = components(pattern).map_err(|_| invalid())?;
+    check_component_layout(&parts).map_err(|_| invalid())?;
+    let translated = translate_parts(&parts, None).ok_or_else(invalid)?;
+    Pattern::new(&translated).map_err(|_| invalid())?;
     Ok(())
 }
 
+fn invalid_pattern(pattern: &str) -> String {
+    i18n::t_args("config-pattern-invalid", &[("pattern", pattern)])
+}
+
 /// Split a pattern on unescaped `/` outside character classes. A class is consumed with the
-/// same rules as `validate_class`: an optional leading `!`/`^` negates, a leading `]` is literal,
-/// and a backslash escapes the next member. This is the single scanner shared by validation and
-/// matching so both agree on where components and classes end.
+/// config grammar: an optional leading `!`/`^` negates, a leading `]` is literal, and a
+/// backslash escapes the next member. This is the only scanner; validation and matching share it
+/// so they agree on component and class boundaries.
 fn components(pattern: &str) -> Result<Vec<String>> {
     let mut components = Vec::new();
     let mut current = String::new();
@@ -49,7 +50,7 @@ fn components(pattern: &str) -> Result<Vec<String>> {
         match character {
             '\\' => {
                 let Some(next) = chars.next() else {
-                    bail!("{}", invalid(pattern));
+                    bail!("{}", invalid_pattern(pattern));
                 };
                 current.push('\\');
                 current.push(next);
@@ -62,13 +63,13 @@ fn components(pattern: &str) -> Result<Vec<String>> {
                 let mut body = 0usize;
                 loop {
                     let Some(next) = chars.next() else {
-                        bail!("{}", invalid(pattern));
+                        bail!("{}", invalid_pattern(pattern));
                     };
                     current.push(next);
                     match next {
                         '\\' => {
                             let Some(escaped) = chars.next() else {
-                                bail!("{}", invalid(pattern));
+                                bail!("{}", invalid_pattern(pattern));
                             };
                             current.push(escaped);
                             body += 1;
@@ -86,282 +87,315 @@ fn components(pattern: &str) -> Result<Vec<String>> {
     Ok(components)
 }
 
-fn validate_component(component: &str) -> Result<()> {
-    if component == "**" {
-        return Ok(());
-    }
-
-    let mut chars = component.chars().peekable();
-    let mut stars = 0;
-    while let Some(character) = chars.next() {
-        match character {
-            '*' => {
-                stars += 1;
-                if stars > 1 {
-                    bail!("two stars must form a whole component");
-                }
-            }
-            '?' => stars = 0,
-            '\\' => {
-                stars = 0;
-                if chars.next().is_none() {
-                    bail!("invalid escape");
-                }
-            }
-            '[' => {
-                stars = 0;
-                validate_class(&mut chars)?;
-            }
-            other => {
-                stars = 0;
-                // Other characters are literals in this glob.
-                let _ = other;
-            }
+fn check_component_layout(parts: &[String]) -> Result<()> {
+    for (index, component) in parts.iter().enumerate() {
+        if component.is_empty() && index != 0 {
+            bail!("empty path component");
         }
     }
     Ok(())
 }
 
-fn validate_class(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Result<()> {
-    let mut body: Vec<(char, bool)> = Vec::new();
-    let mut first = true;
-    let mut negated = false;
-    let mut closed = false;
-    while let Some(character) = chars.next() {
-        if first && (character == '!' || character == '^') {
-            negated = true;
-            first = false;
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Part {
+    Recursive,
+    Glob(String),
+}
+
+fn join_parts(parts: &[Part]) -> String {
+    parts
+        .iter()
+        .map(|part| match part {
+            Part::Recursive => "**",
+            Part::Glob(glob) => glob,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Translate parsed pattern components to `glob` syntax. `home` is expanded only in the leading
+/// `~` component and only when it is known; `~user` stays literal.
+fn translate_parts(parts: &[String], home: Option<&str>) -> Option<String> {
+    let mut out = Vec::with_capacity(parts.len());
+    for (index, part) in parts.iter().enumerate() {
+        if index == 0
+            && part == "~"
+            && let Some(home) = home
+        {
+            for component in home.split('/').filter(|component| !component.is_empty()) {
+                out.push(Part::Glob(Pattern::escape(component)));
+            }
             continue;
         }
-        first = false;
-        if character == ']' && !body.is_empty() {
-            closed = true;
-            break;
-        }
-        if character == '\\' {
-            let Some(escaped) = chars.next() else {
-                bail!("invalid escape");
-            };
-            body.push((escaped, true));
+        if part == "**" {
+            out.push(Part::Recursive);
         } else {
-            body.push((character, false));
+            out.push(Part::Glob(translate_component(part)?));
         }
     }
-    if !closed || (body.is_empty() && !negated) || (negated && body.is_empty()) {
-        bail!("invalid class");
-    }
-    validate_ranges(&body)?;
-    Ok(())
-}
-
-fn validate_ranges(body: &[(char, bool)]) -> Result<()> {
-    let mut index = 0;
-    while index + 2 < body.len() {
-        if body[index + 1] == ('-', false) {
-            if body[index + 2].0 < body[index].0 {
-                bail!("reversed range");
-            }
-            index += 3;
-        } else {
-            index += 1;
-        }
-    }
-    Ok(())
-}
-
-fn invalid(pattern: &str) -> String {
-    i18n::t_args("config-pattern-invalid", &[("pattern", pattern)])
+    Some(join_parts(&out))
 }
 
 /// Match an absolute path against a validated whole-path glob.
 ///
-/// A leading `~` component expands to `home` when it is known; `**` matches zero or
-/// more path components, `*` and `?` stay inside one component, and `[...]` classes and
-/// backslash escapes follow [`validate`]. Matching is anchored: the whole path must match.
-/// Relative patterns are matched component-by-component against the absolute path, so `**`
-/// still matches every path.
+/// A leading `~` component expands to `home` when it is known; `**` matches zero or more path
+/// components, `*` and `?` stay inside one component, and `[...]` classes and backslash escapes
+/// follow [`validate`]. Matching is anchored on components: relative patterns align with absolute
+/// paths, and a trailing `**` also matches its base directory.
 pub fn matches(pattern: &str, path: &str, home: Option<&str>) -> bool {
+    if pattern.is_empty() {
+        return false;
+    }
     if pattern == "/" {
-        // `/` is the root itself.
         return path == "/";
     }
-    let mut pattern_components: Vec<String> = Vec::new();
-    let mut rest = pattern;
-    let expanded_home = pattern == "~" || pattern.starts_with("~/");
-    if expanded_home {
-        let Some(home) = home else {
-            // Without a home directory `~` is an ordinary literal path prefix.
-            return match_components(pattern, path);
-        };
-        pattern_components.extend(path_components(home));
-        rest = pattern.strip_prefix('~').unwrap_or("");
-    }
-    let Ok(rest_components) = components(rest) else {
+    let Ok(raw_parts) = components(pattern) else {
         return false;
     };
-    let rest_components: Vec<String> = rest_components
+    if check_component_layout(&raw_parts).is_err() {
+        return false;
+    }
+    let parts: Vec<String> = raw_parts
         .into_iter()
         .filter(|component| !component.is_empty())
         .collect();
-    if rest_components.is_empty() && expanded_home && rest.is_empty() {
-        return pattern_components == path_components(path);
-    }
-    pattern_components.extend(rest_components);
-    match_components_with(&pattern_components, &path_components(path))
-}
-
-fn path_components(path: &str) -> Vec<String> {
-    path.split('/')
-        .filter(|component| !component.is_empty())
-        .map(str::to_owned)
-        .collect()
-}
-
-fn match_components(pattern: &str, path: &str) -> bool {
-    let Ok(pattern_components) = components(pattern) else {
-        return false;
-    };
-    let pattern_components: Vec<String> = pattern_components
-        .into_iter()
-        .filter(|component| !component.is_empty())
-        .collect();
-    match_components_with(&pattern_components, &path_components(path))
-}
-
-fn match_components_with(pattern: &[String], path: &[String]) -> bool {
-    // Dynamic programming over components: `**` matches zero or more components.
-    let (mut previous, mut current) = (vec![false; path.len() + 1], vec![false; path.len() + 1]);
-    previous[0] = true;
-    for component in pattern {
-        current.fill(false);
-        if component == "**" {
-            let mut reachable = false;
-            for index in 0..=path.len() {
-                reachable |= previous[index];
-                current[index] = reachable;
+    let mut out = Vec::with_capacity(parts.len());
+    for (index, part) in parts.iter().enumerate() {
+        if index == 0
+            && part == "~"
+            && let Some(home) = home
+        {
+            for component in home.split('/').filter(|component| !component.is_empty()) {
+                out.push(Part::Glob(Pattern::escape(component)));
             }
-        } else {
-            for index in 1..=path.len() {
-                if previous[index - 1] && match_component(component, &path[index - 1]) {
-                    current[index] = true;
-                }
-            }
+            continue;
         }
-        std::mem::swap(&mut previous, &mut current);
+        if part == "**" {
+            out.push(Part::Recursive);
+        } else {
+            let Some(translated) = translate_component(part) else {
+                return false;
+            };
+            out.push(Part::Glob(translated));
+        }
     }
-    previous[path.len()]
+    let path_parts: Vec<&str> = path
+        .split('/')
+        .filter(|component| !component.is_empty())
+        .collect();
+    if path_parts.is_empty() {
+        return out.is_empty() || out.iter().all(|part| matches!(part, Part::Recursive));
+    }
+    let target = path_parts.join("/");
+    let options = MatchOptions {
+        case_sensitive: true,
+        require_literal_separator: true,
+        require_literal_leading_dot: false,
+    };
+    let mut query_parts = out.clone();
+    loop {
+        let query = join_parts(&query_parts);
+        if let Ok(glob) = Pattern::new(&query)
+            && glob.matches_with(&target, options)
+        {
+            return true;
+        }
+        if matches!(query_parts.last(), Some(Part::Recursive)) {
+            query_parts.pop();
+        } else {
+            return false;
+        }
+    }
 }
 
-fn match_component(pattern: &str, text: &str) -> bool {
-    let pattern: Vec<char> = pattern.chars().collect();
-    let text: Vec<char> = text.chars().collect();
-    let mut states = vec![false; text.len() + 1];
-    states[0] = true;
+/// Translate one component (never `**`) to `glob` syntax.
+fn translate_component(component: &str) -> Option<String> {
+    let chars: Vec<char> = component.chars().collect();
+    let mut out = String::with_capacity(component.len());
     let mut index = 0;
-    while index < pattern.len() {
-        let character = pattern[index];
-        let mut next = vec![false; text.len() + 1];
-        match character {
-            '*' => {
-                let mut reachable = false;
-                for position in 0..=text.len() {
-                    reachable |= states[position];
-                    next[position] = reachable;
-                }
-                index += 1;
-            }
-            '?' => {
-                for position in 0..text.len() {
-                    if states[position] {
-                        next[position + 1] = true;
-                    }
-                }
-                index += 1;
+    while index < chars.len() {
+        match chars[index] {
+            '\\' => {
+                let escaped = *chars.get(index + 1)?;
+                index += 2;
+                out.push_str(&escape_glob_literal(escaped));
             }
             '[' => {
-                let (class, end) = parse_class(&pattern, index + 1);
-                for position in 0..text.len() {
-                    if states[position] && class_matches(&class, text[position]) {
-                        next[position + 1] = true;
-                    }
-                }
-                index = end;
+                let (spec, next) = parse_class(&chars, index + 1)?;
+                out.push_str(&translate_class(spec)?);
+                index = next;
             }
-            '\\' => {
-                index += 1;
-                let literal = pattern.get(index).copied().unwrap_or('\\');
-                for position in 0..text.len() {
-                    if states[position] && text[position] == literal {
-                        next[position + 1] = true;
-                    }
-                }
+            '*' | '?' => {
+                out.push(chars[index]);
                 index += 1;
             }
-            literal => {
-                for position in 0..text.len() {
-                    if states[position] && text[position] == literal {
-                        next[position + 1] = true;
-                    }
-                }
+            other => {
+                out.push(other);
                 index += 1;
             }
         }
-        states = next;
     }
-    states[text.len()]
+    Some(out)
 }
 
-struct CharClass {
+/// A literal character outside a character class. `glob` has no backslash escape, so its
+/// metacharacters become one-character classes.
+fn escape_glob_literal(character: char) -> String {
+    match character {
+        '?' => "[?]".to_owned(),
+        '*' => "[*]".to_owned(),
+        '[' => "[[]".to_owned(),
+        ']' => "[]]".to_owned(),
+        '\\' => "[\\]".to_owned(),
+        '/' => "[/]".to_owned(),
+        other => other.to_string(),
+    }
+}
+
+#[derive(Debug)]
+struct ClassSpec {
     negated: bool,
+    /// `(start, end)` pairs; a literal is `(character, character)`.
     ranges: Vec<(char, char)>,
 }
 
-fn parse_class(pattern: &[char], start: usize) -> (CharClass, usize) {
-    let mut index = start;
-    let negated = matches!(pattern.get(index), Some('!') | Some('^'));
+/// Parse the config class grammar starting after `[`.
+fn parse_class(chars: &[char], mut index: usize) -> Option<(ClassSpec, usize)> {
+    let negated = matches!(chars.get(index), Some('!' | '^'));
     if negated {
         index += 1;
     }
     let mut ranges = Vec::new();
-    // A leading `]` is a literal member of the class.
     let mut first = true;
-    while let Some(&character) = pattern.get(index) {
+    while index < chars.len() {
+        let character = chars[index];
         if character == ']' && !first {
-            return (CharClass { negated, ranges }, index + 1);
+            return Some((ClassSpec { negated, ranges }, index + 1));
         }
         first = false;
-        let start_char = if character == '\\' {
+        let start = if character == '\\' {
             index += 1;
-            pattern.get(index).copied().unwrap_or('\\')
+            *chars.get(index)?
         } else {
             character
         };
         index += 1;
-        if pattern.get(index) == Some(&'-')
-            && pattern.get(index + 1).is_some_and(|next| *next != ']')
-        {
+        if chars.get(index) == Some(&'-') && chars.get(index + 1).is_some_and(|next| *next != ']') {
             index += 1;
-            let end_char = if pattern[index] == '\\' {
+            let end = if chars.get(index) == Some(&'\\') {
                 index += 1;
-                pattern.get(index).copied().unwrap_or('\\')
+                *chars.get(index)?
             } else {
-                pattern[index]
+                *chars.get(index)?
             };
             index += 1;
-            ranges.push((start_char, end_char));
+            if end < start {
+                return None;
+            }
+            ranges.push((start, end));
         } else {
-            ranges.push((start_char, start_char));
+            ranges.push((start, start));
         }
     }
-    (CharClass { negated, ranges }, pattern.len())
+    None
 }
 
-fn class_matches(class: &CharClass, character: char) -> bool {
-    let inside = class
-        .ranges
-        .iter()
-        .any(|(start, end)| *start <= character && character <= *end);
-    inside != class.negated
+/// Emit one config class in `glob` class syntax. Ranges are split around the positional
+/// characters `!`, `]` and `-` into safe ranges plus literals; `]` is emitted first, `-` last,
+/// and a literal `!` is kept out of the first position (or emitted outside the class when it is
+/// the only member).
+fn translate_class(spec: ClassSpec) -> Option<String> {
+    let mut literals = BTreeSet::new();
+    let mut ranges = Vec::new();
+    for (start, end) in spec.ranges {
+        split_range(start, end, &mut literals, &mut ranges);
+    }
+    ranges.sort_unstable();
+    ranges.dedup();
+    let mut body = String::new();
+    if literals.remove(&']') {
+        // A leading `]` is a literal class member in glob and in the config grammar.
+        body.push(']');
+    }
+    for (start, end) in ranges {
+        body.push(start);
+        if start != end {
+            body.push('-');
+            body.push(end);
+        }
+    }
+    let bang = literals.remove(&'!');
+    let hyphen = literals.remove(&'-');
+    let mut rest: Vec<char> = literals.into_iter().collect();
+    rest.sort_unstable();
+    if !rest.is_empty() {
+        body.extend(rest);
+    }
+    if bang {
+        if spec.negated {
+            if body.is_empty() {
+                // `glob` rejects an empty negated class and `[!!]`; excluding `/` and `!` is
+                // equivalent for a path component, because components never contain `/`.
+                return Some("[!/!]".to_owned());
+            }
+            body.push('!');
+        } else if body.is_empty() && !hyphen {
+            // A single literal `!` is outside a class: that character is literal in glob.
+            return Some("!".to_owned());
+        } else {
+            if body.is_empty() {
+                body.push('-');
+            }
+            body.push('!');
+        }
+    }
+    if hyphen {
+        body.push('-');
+    }
+    if body.is_empty() {
+        None
+    } else if spec.negated {
+        Some(format!("[!{body}]"))
+    } else {
+        Some(format!("[{body}]"))
+    }
+}
+
+/// Split a range around the positional characters in `glob` classes. Extracted characters join
+/// the literal set; the remaining ranges have safe endpoints.
+fn split_range(
+    start: char,
+    end: char,
+    literals: &mut BTreeSet<char>,
+    ranges: &mut Vec<(char, char)>,
+) {
+    let mut segments = vec![(start as u32, end as u32)];
+    for special in ['!' as u32, ']' as u32, '-' as u32] {
+        let mut next = Vec::new();
+        for (low, high) in segments {
+            if special < low || special > high {
+                next.push((low, high));
+            } else {
+                if low < special {
+                    next.push((low, special - 1));
+                }
+                next.push((special, special));
+                if special < high {
+                    next.push((special + 1, high));
+                }
+            }
+        }
+        segments = next;
+    }
+    for (low, high) in segments {
+        let low = char::from_u32(low).expect("class range scalar");
+        let high = char::from_u32(high).expect("class range scalar");
+        if low == high {
+            literals.insert(low);
+        } else {
+            ranges.push((low, high));
+        }
+    }
 }
 
 #[cfg(test)]
