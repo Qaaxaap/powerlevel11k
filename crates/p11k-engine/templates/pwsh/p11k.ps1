@@ -174,7 +174,8 @@ function prompt {
     $P11kLeft = '❯ '
     $global:P11kFold = $false
     $global:P11kTransientPrompt = ''
-    while ($P11kWait -lt 400) {
+    # Allow about five seconds on a loaded machine; normal prompts leave as soon as the ack is readable.
+    while ($P11kWait -lt 1000) {
         if ([IO.File]::Exists($P11kAck)) {
             $P11kAckLines = @(Get-Content -LiteralPath $P11kAck)
             if ($P11kAckLines.Length -ge 9 -and ([string]$P11kAckLines[6]) -eq ([string]$global:P11kGen)) {

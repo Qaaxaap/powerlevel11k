@@ -186,7 +186,8 @@ _p11k_prompt() {
   local _left=$'❯ '
   local _right=''
   local _indent=1
-  while (( _wait < 400 )); do
+  # Allow about five seconds on a loaded machine; normal prompts leave as soon as the ack is readable.
+  while (( _wait < 1000 )); do
     if [[ -f "$P11K_ACK" ]]; then
       local -a _ack=("${(@f)$(<"$P11K_ACK")}")
       if [[ "${_ack[7]:-}" == "$_p11k_gen" ]]; then

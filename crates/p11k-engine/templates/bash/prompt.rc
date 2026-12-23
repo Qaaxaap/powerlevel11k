@@ -377,7 +377,8 @@ _p11k_prompt() {
   local _wait=0
   local _acked=0
   local _left=$'❯ '
-  while (( _wait < 400 )); do
+  # Allow about five seconds on a loaded machine; normal prompts leave as soon as the ack is readable.
+  while (( _wait < 1000 )); do
     if [[ -f "$P11K_ACK" ]]; then
       local -a _ack
       mapfile -t _ack < "$P11K_ACK"

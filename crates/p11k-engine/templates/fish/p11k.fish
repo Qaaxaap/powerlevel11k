@@ -150,7 +150,8 @@ printf 'e\t1\n' >> $P11K_ANNOUNCE
 function _p11k_read_ack
     set -l _expected $argv[1]
     set -l _wait 0
-    while test $_wait -lt 400
+    # Allow about five seconds on a loaded machine; normal prompts leave as soon as the ack is readable.
+    while test $_wait -lt 1000
         if test -f "$P11K_ACK"
             set -l _ack
             while read -l _line
