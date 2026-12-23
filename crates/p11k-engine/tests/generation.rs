@@ -49,11 +49,14 @@ fn zsh_ignores_an_ack_from_another_generation() {
                 // A stale ack from an older prompt arrives first. The shell must leave it in
                 // place, notice the generation mismatch, and keep waiting for generation 1.
                 write_ack(&ack_writer, "5\n0\n1\nWRONG\n\n1\n999\n");
-                std::thread::sleep(Duration::from_millis(150));
-                assert!(
-                    ack_writer.exists(),
-                    "the shell deleted the stale ack before the matching ack arrived"
-                );
+                let deadline = Instant::now() + Duration::from_millis(150);
+                while Instant::now() < deadline {
+                    assert!(
+                        ack_writer.exists(),
+                        "the shell deleted the stale ack before the matching ack arrived"
+                    );
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 write_ack(&ack_writer, "2\n0\n1\nRIGHT\n\n1\n1\n");
                 return;
             }

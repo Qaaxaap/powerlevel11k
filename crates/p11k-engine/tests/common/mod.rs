@@ -263,6 +263,17 @@ impl Session {
             "tmux pipe-pane failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+        // The `cat >>` redirection creates the file when tmux starts the pipe; wait for that
+        // before the test sends the next command, so no output is lost to a fixed sleep.
+        let start = Instant::now();
+        while !path.exists() {
+            assert!(
+                start.elapsed() < Duration::from_secs(2),
+                "tmux pipe-pane did not open {}",
+                path.display()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Poll the raw output file until `predicate` accepts its bytes or the timeout expires.

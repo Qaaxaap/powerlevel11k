@@ -75,7 +75,6 @@ fn run_commands(session: &Session, proto: &str) -> String {
         screen.contains("TOP-MARK") && screen.contains("IN>")
     });
     session.record_output(&raw_path);
-    std::thread::sleep(Duration::from_millis(100));
     session.send("false");
     session.wait_until(Duration::from_secs(8), |screen| {
         screen
@@ -308,7 +307,6 @@ fn the_transient_line_carries_its_own_prompt_markers() {
             screen.contains("TOP-MARK") && screen.contains("IN>")
         });
         session.record_output(&raw_path);
-        std::thread::sleep(Duration::from_millis(100));
         session.send("false");
         let screen =
             session.wait_until(Duration::from_secs(8), |screen| screen.contains("❯ false"));
@@ -316,10 +314,12 @@ fn the_transient_line_carries_its_own_prompt_markers() {
             screen.contains("❯ false"),
             "{shell}: the prompt did not fold: {screen:?}"
         );
-        let raw = session
-            .wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| raw.contains("D;1"));
-        // Let the next normal prompt's A/B markers reach the recording file.
-        std::thread::sleep(Duration::from_millis(300));
+        // Wait until the next normal prompt's A/B markers follow D in the recording file.
+        let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
+            raw.rfind("B")
+                .zip(raw.rfind("D;1"))
+                .is_some_and(|(b, d)| b > d)
+        });
         let raw = std::fs::read_to_string(&raw_path).unwrap_or(raw);
         let found = markers(&raw, "633");
         // The initial prompt predates recording. The transient contributes A/B before E/C; the
@@ -403,7 +403,6 @@ fn bash_user_prompt_command_keeps_exit_status() {
         let raw_path = session.state_home.join("raw-promptcmd");
         session.wait_until(Duration::from_secs(8), wait_for_prompt);
         session.record_output(&raw_path);
-        std::thread::sleep(Duration::from_millis(100));
         session.send("false");
         let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
             raw.matches("D;1").count() >= 1
@@ -437,7 +436,6 @@ fn bash_with_preexec_owner_keeps_the_ps0_fallback() {
     let raw_path = session.state_home.join("raw-user-debug");
     session.wait_until(Duration::from_secs(8), wait_for_prompt);
     session.record_output(&raw_path);
-    std::thread::sleep(Duration::from_millis(100));
     session.send("false");
     let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
         raw.matches("D;1").count() >= 1
@@ -473,7 +471,6 @@ fn pwsh_ctrl_o_reports_command_start_and_status() {
     let raw_path = session.state_home.join("raw-ctrlo");
     session.wait_until(Duration::from_secs(8), wait_for_prompt);
     session.record_output(&raw_path);
-    std::thread::sleep(Duration::from_millis(100));
     session.send_text("echo one");
     session.send_key("C-o");
     let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
@@ -569,7 +566,6 @@ fn nonce_is_attached_and_not_inherited_by_commands() {
     let raw_path = session.state_home.join("raw-nonce");
     session.wait_until(Duration::from_secs(8), wait_for_prompt);
     session.record_output(&raw_path);
-    std::thread::sleep(Duration::from_millis(100));
     session.send("printf 'ENV=[%s|%s]\\n' \"$P11K_OSC\" \"$VSCODE_NONCE\"");
     let screen = session.wait_until(Duration::from_secs(8), |screen| screen.contains("ENV=[|]"));
     assert!(
@@ -601,10 +597,16 @@ fn continuation_and_right_prompt_are_marked() {
         let raw_path = session.state_home.join(format!("raw-multiline-{shell}"));
         session.wait_until(Duration::from_secs(8), wait_for_prompt);
         session.record_output(&raw_path);
-        std::thread::sleep(Duration::from_millis(100));
         session.send_text("echo 'a");
         session.send_key("Enter");
-        std::thread::sleep(Duration::from_millis(200));
+        let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
+            let found = markers(raw, "633");
+            found.iter().any(|m| m == "F") && found.iter().any(|m| m == "G")
+        });
+        assert!(
+            markers(&raw, "633").iter().any(|m| m == "F"),
+            "{shell}: the continuation prompt did not appear: {raw:?}"
+        );
         session.send_text("b'");
         session.send_key("Enter");
         // `D;0` is written by the prompt hook before the prompt and its right prompt print.
@@ -645,7 +647,6 @@ fn fish_right_prompt_is_marked() {
     let raw_path = session.state_home.join("raw-right-fish");
     session.wait_until(Duration::from_secs(8), wait_for_prompt);
     session.record_output(&raw_path);
-    std::thread::sleep(Duration::from_millis(100));
     session.send("echo right");
     let raw =
         session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| raw.contains("D;0"));
@@ -667,7 +668,6 @@ fn environment_reporting_emits_single_variables() {
         let raw_path = session.state_home.join(format!("raw-env-{shell}"));
         session.wait_until(Duration::from_secs(8), wait_for_prompt);
         session.record_output(&raw_path);
-        std::thread::sleep(Duration::from_millis(100));
         session.send("echo env");
         let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
             raw.contains("EnvSingleEnd")
@@ -701,7 +701,6 @@ fn no_theme_still_pairs_the_prompt_markers() {
     let raw_path = session.state_home.join("raw-noconfig");
     session.wait_until(Duration::from_secs(8), |screen| screen.contains("❯ "));
     session.record_output(&raw_path);
-    std::thread::sleep(Duration::from_millis(100));
     session.send("false");
     let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
         raw.matches("D;1").count() >= 1
@@ -740,7 +739,6 @@ fn violent_resize_after_commands_keeps_one_marker_set() {
         let raw_path = session.state_home.join(format!("raw-violent-idle-{shell}"));
         session.wait_until(Duration::from_secs(8), wait_for_prompt);
         session.record_output(&raw_path);
-        std::thread::sleep(Duration::from_millis(100));
         session.send("false");
         let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
             raw.matches("D;1").count() >= 1
@@ -765,8 +763,11 @@ fn violent_resize_after_commands_keeps_one_marker_set() {
         session.send_key("Enter");
         let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(10), |raw| {
             raw.matches("D;0").count() >= 2
+                && raw
+                    .rfind("B")
+                    .zip(raw.rfind("D;0"))
+                    .is_some_and(|(b, d)| b > d)
         });
-        std::thread::sleep(Duration::from_millis(200));
         let raw = std::fs::read_to_string(&raw_path).unwrap_or(raw);
         let found = markers(&raw, "633");
         assert_eq!(
@@ -871,9 +872,14 @@ fn violent_resize_during_a_command_keeps_one_lifecycle() {
             .join(format!("raw-violent-running-{shell}"));
         session.wait_until(Duration::from_secs(8), wait_for_prompt);
         session.record_output(&raw_path);
-        std::thread::sleep(Duration::from_millis(100));
         session.send("printf 'ONE\\n'; sleep 1; printf 'TWO\\n'");
-        std::thread::sleep(Duration::from_millis(250));
+        let seen = session.wait_until(Duration::from_secs(2), |screen| {
+            screen.lines().any(|line| line.trim() == "ONE")
+        });
+        assert!(
+            seen.lines().any(|line| line.trim() == "ONE"),
+            "{shell}: the command output did not start before the resize: {seen:?}"
+        );
         session.resize_burst(&[(40, 24), (100, 24), (55, 24), (90, 24), (60, 24), (100, 24)]);
         // Wait for the prompt that follows the command; a fixed sleep after D;0 is too tight
         // when the machine is busy and makes the marker-order checks flaky.
@@ -962,18 +968,24 @@ fn violent_resize_during_a_multiline_command_keeps_continuation_markers() {
             .join(format!("raw-violent-multiline-{shell}"));
         session.wait_until(Duration::from_secs(8), wait_for_prompt);
         session.record_output(&raw_path);
-        std::thread::sleep(Duration::from_millis(100));
         session.send_text("echo 'a");
         session.send_key("Enter");
-        std::thread::sleep(Duration::from_millis(350));
+        let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
+            markers(raw, "633").iter().any(|m| m == "F")
+        });
         session.resize_burst(&[(40, 24), (100, 24), (55, 24), (90, 24), (60, 24), (100, 24)]);
-        std::thread::sleep(Duration::from_millis(500));
+        let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
+            markers(raw, "633").iter().filter(|m| **m == "F").count() >= 2
+        });
         session.send_text("b'");
         session.send_key("Enter");
         let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(10), |raw| {
             raw.matches("D;0").count() >= 1
+                && raw
+                    .rfind("B")
+                    .zip(raw.rfind("D;0"))
+                    .is_some_and(|(b, d)| b > d)
         });
-        std::thread::sleep(Duration::from_millis(200));
         let raw = std::fs::read_to_string(&raw_path).unwrap_or(raw);
         let found = markers(&raw, "633");
         assert_eq!(
@@ -1027,7 +1039,6 @@ fn bash_compound_subshell_history_and_multiline_commands_report_full_lines() {
     let raw_path = session.state_home.join("raw-bash-compound");
     session.wait_until(Duration::from_secs(8), wait_for_prompt);
     session.record_output(&raw_path);
-    std::thread::sleep(Duration::from_millis(100));
     let mut done = 0usize;
     let commands = [
         "(echo SUB)",
@@ -1120,7 +1131,6 @@ fn bash_runtime_debug_override_falls_back_without_rich() {
     let raw_path = session.state_home.join("raw-bash-override");
     session.wait_until(Duration::from_secs(8), wait_for_prompt);
     session.record_output(&raw_path);
-    std::thread::sleep(Duration::from_millis(100));
     session.send("true");
     let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
         raw.matches("D;0").count() >= 1
@@ -1193,7 +1203,6 @@ fn fish_multiline_resize_keeps_prompt_markers_paired() {
     let raw_path = session.state_home.join("raw-fish-multiline-resize");
     session.wait_until(Duration::from_secs(8), wait_for_prompt);
     session.record_output(&raw_path);
-    std::thread::sleep(Duration::from_millis(100));
     session.send_text("echo 'a");
     session.send_key("Enter");
     let prompt = session.wait_until(Duration::from_secs(8), |screen| screen.contains("echo 'a"));
@@ -1266,7 +1275,6 @@ fn bash_subshell_compounds_report_once() {
     let raw_path = session.state_home.join("raw-bash-subshell-compounds");
     session.wait_until(Duration::from_secs(8), wait_for_prompt);
     session.record_output(&raw_path);
-    std::thread::sleep(Duration::from_millis(100));
     let commands = [
         "(echo a); echo b",
         "(echo a) && echo b",
@@ -1323,7 +1331,6 @@ fn bash_history_time_format_stays_out_of_e() {
     let raw_path = session.state_home.join("raw-bash-histtime");
     session.wait_until(Duration::from_secs(8), wait_for_prompt);
     session.record_output(&raw_path);
-    std::thread::sleep(Duration::from_millis(100));
     session.send("HISTTIMEFORMAT='%F %T '");
     let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
         raw.matches("D;0").count() >= 1
@@ -1353,7 +1360,6 @@ fn bash_with_user_debug_trap_at_init_keeps_the_ps0_fallback() {
     let raw_path = session.state_home.join("raw-bash-user-debug-init");
     session.wait_until(Duration::from_secs(8), wait_for_prompt);
     session.record_output(&raw_path);
-    std::thread::sleep(Duration::from_millis(100));
     session.send("false");
     let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(8), |raw| {
         raw.matches("D;1").count() >= 1

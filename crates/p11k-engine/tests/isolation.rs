@@ -56,7 +56,6 @@ fn helper_environment_is_isolated() {
 
     let raw_path = session.state_home.join("raw-isolation");
     session.record_output(&raw_path);
-    std::thread::sleep(Duration::from_millis(100));
     session.send("true");
     let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(10), |raw| {
         raw.matches("D;0").count() >= 1

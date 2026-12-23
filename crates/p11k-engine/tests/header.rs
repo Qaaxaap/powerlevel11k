@@ -327,15 +327,9 @@ right = []
         session.send("echo BEFORE-CLEAR");
         session.screen_until("BEFORE-CLEAR", 2, Duration::from_secs(5));
         session.clear_screen();
-        let mut seen = String::new();
-        for _ in 0..20 {
-            std::thread::sleep(Duration::from_millis(100));
-            seen = session.screen();
-            if seen.contains("HEADERMARK") && seen.contains('❯') && !seen.contains("BEFORE-CLEAR")
-            {
-                break;
-            }
-        }
+        let seen = session.wait_until(Duration::from_secs(2), |seen| {
+            seen.contains("HEADERMARK") && seen.contains('❯') && !seen.contains("BEFORE-CLEAR")
+        });
         assert!(
             !seen.contains("BEFORE-CLEAR"),
             "{shell}: Ctrl-L did not clear the old screen; screen: {seen:?}"
