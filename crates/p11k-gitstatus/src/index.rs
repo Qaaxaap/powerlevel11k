@@ -102,9 +102,15 @@ pub(crate) struct Dir {
     pub(crate) subdirs: Vec<Vec<u8>>,
     /// Untracked-cache state: mtime/identity of the directory when `untracked` was produced.
     pub(crate) stamp: Option<DirStamp>,
-    /// Direct untracked entries found by the last `readdir`, relative to the worktree. Directory
-    /// entries end in '/'. Only populated when untracked scanning was requested.
+    /// All direct entries found by the last `readdir` that are not tracked, relative to the
+    /// worktree, including names currently ignored. Directory entries end in '/'.
+    pub(crate) untracked_all: Vec<Vec<u8>>,
+    /// `untracked_all` filtered through the current ignore rules. Rebuilt when a `.gitignore`
+    /// along this directory's ancestor chain changes, so editing ignore rules in place does not
+    /// require re-reading the directory.
     pub(crate) untracked: Vec<Vec<u8>>,
+    /// `.gitignore` stamps along this directory's ancestor chain when `untracked` was filtered.
+    pub(crate) ignore_stamp: Option<PathAttrStamp>,
     /// Whether `untracked` was produced by an untracked scan (an empty vector is then meaningful).
     pub(crate) untracked_ready: bool,
 }
@@ -130,8 +136,36 @@ impl Dir {
     }
 }
 
-/// Modification fingerprint of one cache-relevant file: mtime seconds, mtime nanoseconds, size.
-pub(crate) type FileStamp = (i64, i64, u64);
+/// Modification fingerprint of one cache-relevant file. Besides mtime and size it carries
+/// ctime, inode and device so a same-size rewrite with a restored mtime still invalidates, and a
+/// replaced file (new inode) is never mistaken for the old one. Lookups follow symlinks so a
+/// changed target invalidates the stamp.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct FileStamp {
+    pub(crate) ctime_sec: i64,
+    pub(crate) ctime_nsec: i64,
+    pub(crate) mtime_sec: i64,
+    pub(crate) mtime_nsec: i64,
+    pub(crate) size: u64,
+    pub(crate) ino: u64,
+    pub(crate) dev: u64,
+}
+
+impl FileStamp {
+    pub(crate) fn of_path(path: &Path) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let md = std::fs::metadata(path).ok()?;
+        Some(Self {
+            ctime_sec: md.ctime(),
+            ctime_nsec: md.ctime_nsec(),
+            mtime_sec: md.mtime(),
+            mtime_nsec: md.mtime_nsec(),
+            size: md.size(),
+            ino: md.ino(),
+            dev: md.dev(),
+        })
+    }
+}
 
 /// Fingerprint of `.git/index` used to decide whether the parsed tree and staged cache are still
 /// valid.
@@ -149,27 +183,35 @@ pub(crate) struct IndexFingerprint {
 /// Fingerprint of the shared ignore files that are not covered by a directory's own mtime.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct IgnoreStamp {
-    pub(crate) info_exclude: Option<(i64, i64, u64)>,
-    pub(crate) global_exclude: Option<(i64, i64, u64)>,
+    pub(crate) info_exclude: Option<FileStamp>,
+    pub(crate) global_exclude: Option<FileStamp>,
 }
 
 impl IgnoreStamp {
     pub(crate) fn of_path(path: &Path) -> Option<FileStamp> {
-        use std::os::unix::fs::MetadataExt;
-        let md = std::fs::symlink_metadata(path).ok()?;
-        Some((md.mtime(), md.mtime_nsec(), md.size()))
+        FileStamp::of_path(path)
     }
 }
 
-/// Fingerprint of the attribute files that affect content confirmation. A change to any of them
-/// clears the verified-content cache; otherwise a filter or eol change could leave a cached
-/// clean/dirty verdict stale. Root and tracked nested `.gitattributes` files and
-/// `.git/info/attributes` are covered; an untracked nested `.gitattributes` is not part of the
-/// index and is not observed unless a later scan sees it.
+/// Global attribute and filter configuration that affects content confirmation. A change clears
+/// the verified-content cache. Worktree `.gitattributes` files below the root are covered by
+/// [`PathAttrStamp`]; the global files and eol configuration are expensive to check per candidate.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AttrStamp {
+    /// `info/attributes`, `core.attributesFile`, the default global attributes file and the
+    /// system attributes file.
     pub(crate) files: Vec<(Vec<u8>, Option<FileStamp>)>,
-    pub(crate) info_attributes: Option<FileStamp>,
+    /// Values of `core.autocrlf`, `core.eol`, `core.safecrlf` and `core.attributesfile`.
+    pub(crate) config: Vec<(String, String)>,
+}
+
+/// Worktree `.gitattributes` files along one tracked path. Root and every ancestor directory's
+/// `.gitattributes` are included, whether the file is tracked or untracked. Stored with each
+/// verified-content cache entry so editing an untracked nested attributes file invalidates only
+/// that path's cached verdict.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PathAttrStamp {
+    pub(crate) files: Vec<(Vec<u8>, Option<FileStamp>)>,
 }
 
 /// Summary fields that come from the whole index, including conflict stages.
@@ -191,6 +233,11 @@ pub(crate) struct IndexTree {
     /// Index file mtime used for racy-entry detection; `None` when the index file is absent.
     pub(crate) index_mtime: Option<(i64, i64)>,
     pub(crate) ignore_stamp: IgnoreStamp,
+    /// The repository's `core.ignorecase` setting when this tree was built. The index iteration
+    /// order and the directory-name sorting both depend on it, so a flip must rebuild the tree.
+    pub(crate) case_sensitive: bool,
+    /// `core.precomposeunicode` when this tree was built; name ordering depends on it too.
+    pub(crate) precompose_unicode: bool,
 }
 
 impl IndexTree {
@@ -199,6 +246,8 @@ impl IndexTree {
         fingerprint: Option<IndexFingerprint>,
         index_mtime: Option<(i64, i64)>,
         ignore_stamp: IgnoreStamp,
+        case_sensitive: bool,
+        precompose_unicode: bool,
     ) -> Self {
         let mut tracked: Vec<Tracked> = Vec::with_capacity(git_index.len());
         let mut entries: Vec<IndexEntry> = Vec::with_capacity(git_index.len());
@@ -240,7 +289,11 @@ impl IndexTree {
                 }
             }
         }
-        let dirs = build_dirs(&tracked);
+        // libgit2 orders index entries case-insensitively when core.ignorecase is set, while the
+        // flattened HEAD tree is byte-sorted. Sort tracked paths and per-directory names with the
+        // repository's own comparator so the staged merge and untracked-name join use one order.
+        tracked.sort_by(|a, b| a.path.cmp(&b.path));
+        let dirs = build_dirs(&tracked, case_sensitive, precompose_unicode);
         Self {
             tracked,
             entries,
@@ -249,6 +302,8 @@ impl IndexTree {
             fingerprint,
             index_mtime,
             ignore_stamp,
+            case_sensitive,
+            precompose_unicode,
         }
     }
 
@@ -291,14 +346,16 @@ impl IndexTree {
     }
 }
 
-fn build_dirs(tracked: &[Tracked]) -> Vec<Dir> {
+fn build_dirs(tracked: &[Tracked], case_sensitive: bool, precompose_unicode: bool) -> Vec<Dir> {
     let mut dirs = vec![Dir {
         path_nul: vec![0],
         depth: 0,
         files: Vec::new(),
         subdirs: Vec::new(),
         stamp: None,
+        untracked_all: Vec::new(),
         untracked: Vec::new(),
+        ignore_stamp: None,
         untracked_ready: false,
     }];
     let mut index: HashMap<Vec<u8>, usize> = HashMap::new();
@@ -329,7 +386,9 @@ fn build_dirs(tracked: &[Tracked]) -> Vec<Dir> {
                     files: Vec::new(),
                     subdirs: Vec::new(),
                     stamp: None,
+                    untracked_all: Vec::new(),
                     untracked: Vec::new(),
+                    ignore_stamp: None,
                     untracked_ready: false,
                 });
                 dirs[parent].subdirs.push(name);
@@ -342,25 +401,51 @@ fn build_dirs(tracked: &[Tracked]) -> Vec<Dir> {
         dirs[parent].files.push(ti);
     }
     for d in &mut dirs {
-        d.subdirs.sort();
+        d.subdirs
+            .sort_by(|a, b| cmp_name(a, b, case_sensitive, precompose_unicode));
+        d.files.sort_by(|&a, &b| {
+            cmp_name(
+                &tracked[a].name,
+                &tracked[b].name,
+                case_sensitive,
+                precompose_unicode,
+            )
+        });
     }
     dirs
 }
 
-/// Compare a directory entry name with a tracked-file name using the repository's case rules.
-pub(crate) fn cmp_name(a: &[u8], b: &[u8], case_sensitive: bool) -> std::cmp::Ordering {
-    if case_sensitive {
+/// Compare a worktree entry name with an index name using the repository's case and Unicode
+/// normalization rules. With `precompose_unicode`, valid UTF-8 names are NFC-normalized before
+/// comparison (macOS stores worktree names decomposed and git stores index names composed); with
+/// `case_sensitive == false`, both are lowercased. Invalid UTF-8 falls back to byte comparison.
+pub(crate) fn cmp_name(
+    a: &[u8],
+    b: &[u8],
+    case_sensitive: bool,
+    precompose_unicode: bool,
+) -> std::cmp::Ordering {
+    use unicode_normalization::UnicodeNormalization;
+    if case_sensitive && !precompose_unicode {
         return a.cmp(b);
     }
-    let n = a.len().min(b.len());
-    for i in 0..n {
-        let x = a[i].to_ascii_lowercase();
-        let y = b[i].to_ascii_lowercase();
-        if x != y {
-            return x.cmp(&y);
+    // Compare canonical keys with a validity tag so the ordering is total and transitive even
+    // when valid UTF-8 and invalid UTF-8 names are mixed. Case folding stays ASCII-only: git and
+    // libgit2's strcasecmp do not equate non-ASCII letters, so `Ä` and `ä` remain distinct.
+    fn key(bytes: &[u8], case_sensitive: bool, precompose_unicode: bool) -> (u8, Vec<u8>) {
+        let (tag, mut key) = match std::str::from_utf8(bytes) {
+            Ok(text) if precompose_unicode => (0u8, text.nfc().collect::<String>().into_bytes()),
+            Ok(_) => (0u8, bytes.to_vec()),
+            Err(_) => (1u8, bytes.to_vec()),
+        };
+        if !case_sensitive {
+            for byte in &mut key {
+                *byte = byte.to_ascii_lowercase();
+            }
         }
+        (tag, key)
     }
-    a.len().cmp(&b.len())
+    key(a, case_sensitive, precompose_unicode).cmp(&key(b, case_sensitive, precompose_unicode))
 }
 
 /// Whether an index entry's stat fields match the on-disk stat under the repository's
@@ -395,12 +480,16 @@ pub(crate) fn stat_matches(entry: &IndexEntry, st: &DiskStat, caps: &Caps) -> bo
 
 /// Whether the index mode and on-disk mode agree under `core.filemode` / `core.symlinks`.
 pub(crate) fn mode_matches(entry: &IndexEntry, st: &DiskStat, caps: &Caps) -> bool {
+    // With core.symlinks=false git accepts either a regular-file checkout or a real symlink in
+    // the worktree; neither has filemode semantics. The link target is compared by content.
+    if entry.is_symlink() && !caps.has_symlinks {
+        let kind = st.mode & 0o170000;
+        return kind == 0o120000 || kind == 0o100000;
+    }
     // The index stores a symlink as mode 120000, while the kernel reports 120777 for the link
     // itself. Normalize symlink permissions away before comparing; regular files keep their
     // executable bit when core.filemode is on.
-    let expected_mode = if !caps.has_symlinks && entry.is_symlink() {
-        0o100644
-    } else if entry.is_symlink() {
+    let expected_mode = if entry.is_symlink() {
         0o120000
     } else {
         entry.mode
@@ -410,11 +499,16 @@ pub(crate) fn mode_matches(entry: &IndexEntry, st: &DiskStat, caps: &Caps) -> bo
     } else {
         st.mode
     };
-    if caps.trust_filemode {
-        expected_mode == disk_mode
-    } else {
-        (expected_mode & 0o170000) == (disk_mode & 0o170000)
+    // The file type must always match. Git tracks only the regular-file owner-execute bit; the
+    // remaining permission bits (group/other, setuid, setgid, sticky) are not part of the index
+    // mode. Comparing the full st_mode would report read-only and setuid files as dirty.
+    if expected_mode & 0o170000 != disk_mode & 0o170000 {
+        return false;
     }
+    if !caps.trust_filemode || expected_mode & 0o170000 != 0o100000 {
+        return true;
+    }
+    (expected_mode & 0o100) == (disk_mode & 0o100)
 }
 
 /// Whether a stat-matching entry is racily clean and must still be content-checked. Git treats an
@@ -434,6 +528,9 @@ pub(crate) struct Caps {
     pub(crate) has_symlinks: bool,
     pub(crate) case_sensitive: bool,
     pub(crate) trust_ctime: bool,
+    /// `core.precomposeunicode`: normalize NFD worktree names to NFC before comparing them with
+    /// index names, as git does on macOS.
+    pub(crate) precompose_unicode: bool,
 }
 
 impl Default for Caps {
@@ -443,6 +540,7 @@ impl Default for Caps {
             has_symlinks: true,
             case_sensitive: true,
             trust_ctime: true,
+            precompose_unicode: false,
         }
     }
 }
@@ -455,6 +553,7 @@ pub(crate) fn read_caps(cfg: &git2::Config) -> Caps {
         has_symlinks: get_bool("core.symlinks", true),
         case_sensitive: !get_bool("core.ignorecase", false),
         trust_ctime: get_bool("core.trustctime", true),
+        precompose_unicode: get_bool("core.precomposeunicode", false),
     }
 }
 
@@ -464,7 +563,9 @@ pub(crate) fn index_fingerprint(
 ) -> (Option<IndexFingerprint>, Option<(i64, i64)>) {
     use std::os::unix::fs::MetadataExt;
     let path = repo_path.join("index");
-    let Ok(md) = std::fs::symlink_metadata(&path) else {
+    // Follow `.git/index` when it is a symlink: rewriting the target in place leaves the link's
+    // own metadata unchanged, so a symlink_metadata fingerprint would keep serving the old tree.
+    let Ok(md) = std::fs::metadata(&path) else {
         return (None, None);
     };
     let mtime_sec = md.mtime();
@@ -598,26 +699,65 @@ mod tests {
         let link = entry(0o120000, zero_oid());
         let mut link_stat = disk(20, 10, 7, 3, 0o120777);
         assert!(mode_matches(&link, &link_stat, &Caps::default()));
-        // core.symlinks=false checks the link out as a regular file.
+        // core.symlinks=false accepts a regular-file checkout and a real symlink; neither has
+        // filemode semantics.
         let no_symlinks = Caps {
             has_symlinks: false,
             ..Caps::default()
         };
-        assert!(!mode_matches(&link, &link_stat, &no_symlinks));
+        assert!(mode_matches(&link, &link_stat, &no_symlinks));
         link_stat.mode = 0o100644;
         assert!(mode_matches(&link, &link_stat, &no_symlinks));
+        link_stat.mode = 0o040000;
+        assert!(!mode_matches(&link, &link_stat, &no_symlinks));
     }
 
     #[test]
     fn name_comparison_respects_case_policy() {
         assert_eq!(
-            cmp_name(b"File.txt", b"file.txt", true),
+            cmp_name(b"File.txt", b"file.txt", true, false),
             std::cmp::Ordering::Less
         );
         assert_eq!(
-            cmp_name(b"File.txt", b"file.txt", false),
+            cmp_name(b"File.txt", b"file.txt", false, false),
             std::cmp::Ordering::Equal
         );
-        assert_eq!(cmp_name(b"a", b"ab", false), std::cmp::Ordering::Less);
+        assert_eq!(
+            cmp_name(b"a", b"ab", false, false),
+            std::cmp::Ordering::Less
+        );
+        // NFC "café" and NFD "cafe\u{301}" compare equal only with precompose.
+        let nfc = "café.txt".as_bytes();
+        let nfd = "cafe\u{301}.txt".as_bytes();
+        assert_ne!(cmp_name(nfc, nfd, true, false), std::cmp::Ordering::Equal);
+        assert_eq!(cmp_name(nfc, nfd, true, true), std::cmp::Ordering::Equal);
+        // Case folding is ASCII-only: Ä and ä stay distinct, like git's strcasecmp.
+        let upper = "Ä.txt".as_bytes();
+        let lower = "ä.txt".as_bytes();
+        assert_ne!(
+            cmp_name(upper, lower, false, false),
+            std::cmp::Ordering::Equal
+        );
+        // Mixed valid and invalid UTF-8 must still be a total order (antisymmetric/transitive).
+        let names: Vec<&[u8]> = vec![b"m\xff", b"a", b"\xc4.txt", b"\xff", b"z"];
+        for x in &names {
+            for y in &names {
+                assert_eq!(
+                    cmp_name(x, y, false, true),
+                    cmp_name(y, x, false, true).reverse()
+                );
+            }
+        }
+        for x in &names {
+            for y in &names {
+                for z in &names {
+                    if cmp_name(x, y, false, true) == std::cmp::Ordering::Less
+                        && cmp_name(y, z, false, true) == std::cmp::Ordering::Less
+                    {
+                        assert_eq!(cmp_name(x, z, false, true), std::cmp::Ordering::Less);
+                    }
+                }
+            }
+        }
     }
 }

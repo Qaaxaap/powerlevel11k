@@ -13,6 +13,7 @@ use std::path::Path;
 use git2::{Oid, Repository};
 
 use crate::error::{Error, Result};
+use crate::index::PathAttrStamp;
 use crate::index::{
     Caps, Dir, IndexEntry, IndexTree, Tracked, cmp_name, disk_stat_of, is_racy, mode_matches,
     stat_matches,
@@ -23,10 +24,13 @@ use crate::sys::{self, DiskStat};
 /// Result of confirming one candidate's content against its index blob. The cache key is the
 /// worktree-relative path; the value is valid only while both the index object id and the
 /// on-disk stat are unchanged.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Verified {
     pub(crate) oid: Oid,
     pub(crate) disk: DiskStat,
+    /// Worktree `.gitattributes` files along this path when the verdict was computed. Editing an
+    /// untracked nested attributes file changes this stamp and forces a new hash.
+    pub(crate) attrs: PathAttrStamp,
     pub(crate) dirty: bool,
 }
 
@@ -171,13 +175,14 @@ fn scan_shard(dirs: &mut [Dir], input: &ShardInput<'_>) -> Result<ShardOutcome> 
         untracked: 0,
         verified: Vec::new(),
     };
-    let max_unstaged = input.options.max_num_unstaged;
     let max_untracked = input.options.max_num_untracked;
     for dir in dirs.iter_mut() {
         if (input.cancel)() {
             return Err(Error::Cancelled);
         }
-        if input.scan_tracked && !cap_remaining(out.unstaged, max_unstaged) {
+        // Tracked entries are scanned in full even when max_num_unstaged caps the reported
+        // count: `unstaged_deleted` must not depend on how shards were split across threads.
+        if input.scan_tracked {
             scan_tracked_dir(&root, &repo, input, dir, &mut out)?;
         }
         if input.include_untracked && !cap_remaining(out.untracked, max_untracked) {
@@ -194,24 +199,95 @@ fn scan_tracked_dir(
     dir: &Dir,
     out: &mut ShardOutcome,
 ) -> Result<()> {
+    // A tracked directory replaced by a symlink (or a file) must never be traversed through:
+    // every path below it is missing from the worktree, and following the link could stat or
+    // hash files outside the repository. Count the tracked entries as deletions and stop.
+    if dir.depth > 0 && !sys::is_real_dir(root, dir.rel()) {
+        for &ti in &dir.files {
+            let tracked = &input.tracked[ti];
+            let Some(ei) = tracked.entry else {
+                continue;
+            };
+            let entry = &input.entries[ei];
+            if entry.is_skip_worktree() || entry.is_assume_unchanged() {
+                continue;
+            }
+            // A missing parent directory deletes every tracked entry below it, including a
+            // gitlink (initialized, custom-named or uninitialized).
+            out.unstaged += 1;
+            out.unstaged_deleted += 1;
+        }
+        return Ok(());
+    }
     for &ti in &dir.files {
         if (input.cancel)() {
             return Err(Error::Cancelled);
-        }
-        if cap_remaining(out.unstaged, input.options.max_num_unstaged) {
-            break;
         }
         let tracked = &input.tracked[ti];
         let Some(ei) = tracked.entry else {
             continue;
         };
         let entry = &input.entries[ei];
-        if entry.is_gitlink() || entry.is_skip_worktree() || entry.is_assume_unchanged() {
+        if entry.is_skip_worktree() || entry.is_assume_unchanged() {
+            continue;
+        }
+        if entry.is_gitlink() {
+            let rel = &entry.path[..entry.path.len() - 1];
+            let cap_reached = cap_remaining(out.unstaged, input.options.max_num_unstaged);
+            match sys::stat_at(root, &entry.path) {
+                Ok(st) if st.st_mode & 0o170000 == 0o040000 => {
+                    // Compare the submodule's HEAD with the gitlink oid. Dirty files inside the
+                    // submodule are ignored (p10k/gitstatusd GIT_SUBMODULE_IGNORE_DIRTY); a new
+                    // commit is an unstaged gitlink change. An uninitialized submodule has no
+                    // repository to open and is not reported.
+                    if !cap_reached {
+                        let submodule = input.workdir.join(OsStr::from_bytes(rel));
+                        if let Ok(sub) = Repository::open(&submodule)
+                            && let Ok(head) = sub.head()
+                            && let Ok(commit) = head.peel_to_commit()
+                            && commit.id() != entry.oid
+                        {
+                            out.unstaged += 1;
+                        }
+                    }
+                }
+                Ok(_) => {
+                    // A directory replaced by a file or symlink is a typechange.
+                    if !cap_reached {
+                        out.unstaged += 1;
+                    }
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    // A missing gitlink path is a deleted submodule, including a custom module
+                    // name (not under `.git/modules/<path>`) or a removed uninitialized empty
+                    // directory. An uninitialized clone keeps its empty directory, so opening
+                    // the submodule fails above and reports nothing.
+                    // Deleted entries always count toward the raw deleted sub-count, even
+                    // after the reported unstaged total reached its cap.
+                    out.unstaged += 1;
+                    out.unstaged_deleted += 1;
+                }
+                Err(_) => {
+                    if !cap_reached {
+                        out.unstaged += 1;
+                    }
+                }
+            }
             continue;
         }
         let stat = match sys::stat_at(root, &entry.path) {
             Ok(st) => st,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
                 out.unstaged += 1;
                 out.unstaged_deleted += 1;
                 continue;
@@ -226,9 +302,44 @@ fn scan_tracked_dir(
             }
         };
         let disk = disk_stat_of(&stat);
-        // A mode-only change (for example chmod +x) is dirty even when the blob content is
-        // unchanged; the content hash alone would call it clean.
-        let mode_dirty = !mode_matches(entry, &disk, &input.caps);
+        // Once the reported unstaged total reached its cap, non-deleted entries cannot change
+        // the capped total or the deleted sub-count; only stat'ing is still needed to count raw
+        // deletions. This keeps `max_num_unstaged=1` from hashing every dirty file.
+        let cap_reached = cap_remaining(out.unstaged, input.options.max_num_unstaged);
+        // A tracked path replaced by a FIFO, socket or device is a typechange; gitstatusd counts
+        // it as an unstaged deletion as well. Checking the type before hashing also prevents
+        // `git_repository_hashfile` from blocking in `open` on a FIFO. The raw deleted sub-count
+        // is unconditional so it cannot depend on which shard reached the unstaged cap first;
+        // this check precedes intent-to-add because an ITA path replaced by a FIFO is the same
+        // typechange.
+        let disk_kind = stat.st_mode & 0o170000;
+        if disk_kind != 0o100000 && disk_kind != 0o120000 && disk_kind != 0o040000 {
+            if !cap_reached {
+                out.unstaged += 1;
+            }
+            out.unstaged_deleted += 1;
+            continue;
+        }
+        // An intent-to-add entry is never staged; its worktree content is always an unstaged
+        // addition, even when the file is empty and its hash equals the empty blob in the index.
+        if entry.is_intent_to_add() {
+            if !cap_reached {
+                out.unstaged += 1;
+            }
+            continue;
+        }
+        // A mode or type change is dirty even when the blob content would match. Do not hash in
+        // that case: a tracked path replaced by a FIFO would block `git_repository_hashfile` in
+        // `open`, and a typechange never has a meaningful content verdict.
+        if !mode_matches(entry, &disk, &input.caps) {
+            if !cap_reached {
+                out.unstaged += 1;
+            }
+            continue;
+        }
+        if cap_reached {
+            continue;
+        }
         let mut candidate = !stat_matches(entry, &disk, &input.caps);
         if !candidate && is_racy(entry, input.index_mtime) {
             candidate = true;
@@ -237,7 +348,7 @@ fn scan_tracked_dir(
             continue;
         }
         let content_dirty = verify_candidate(repo, input, entry, &disk, out)?;
-        if mode_dirty || content_dirty {
+        if content_dirty {
             out.unstaged += 1;
         }
     }
@@ -255,13 +366,18 @@ fn verify_candidate(
     out: &mut ShardOutcome,
 ) -> Result<bool> {
     let rel = &entry.path[..entry.path.len() - 1];
+    let attrs = crate::git::path_attr_stamp(input.workdir, rel);
     if let Some(cached) = input.verified.get(rel)
         && cached.oid == entry.oid
         && cached.disk == *disk
+        && cached.attrs == attrs
     {
         return Ok(cached.dirty);
     }
-    let hash = if entry.is_symlink() && input.caps.has_symlinks {
+    // Compare a real symlink by its link target even under core.symlinks=false: git accepts the
+    // link in the worktree, and only a changed target makes it dirty. A regular file is hashed
+    // through the checked-out content instead.
+    let hash = if disk.mode & 0o170000 == 0o120000 {
         sys::hash_symlink(repo, input.workdir, rel)
     } else {
         sys::hash_worktree_file(repo, rel)
@@ -274,6 +390,7 @@ fn verify_candidate(
                 Verified {
                     oid: entry.oid,
                     disk: *disk,
+                    attrs,
                     dirty,
                 },
             ));
@@ -296,6 +413,16 @@ fn scan_untracked_dir(
     dir: &mut Dir,
     out: &mut ShardOutcome,
 ) -> Result<()> {
+    // Do not list a tracked directory that was replaced by a symlink or file; its contents are
+    // not part of the worktree and may point outside it.
+    if dir.depth > 0 && !sys::is_real_dir(root, dir.rel()) {
+        dir.stamp = None;
+        dir.untracked_all.clear();
+        dir.untracked.clear();
+        dir.ignore_stamp = None;
+        dir.untracked_ready = false;
+        return Ok(());
+    }
     let stamp = if dir.depth == 0 {
         sys::stat_root(root)
     } else {
@@ -303,15 +430,33 @@ fn scan_untracked_dir(
     };
     let Ok(stamp) = stamp else {
         dir.stamp = None;
+        dir.untracked_all.clear();
         dir.untracked.clear();
+        dir.ignore_stamp = None;
         dir.untracked_ready = false;
         return Ok(());
     };
-    if !(dir.untracked_ready && dir.stamp == Some(stamp)) {
+    if dir.stamp != Some(stamp) {
+        dir.untracked_all.clear();
         dir.untracked.clear();
+        dir.ignore_stamp = None;
         dir.stamp = Some(stamp);
-        dir.untracked_ready = true;
-        let listed = list_dir(input, dir)?;
+        dir.untracked_ready = false;
+        let listed = match list_dir(input, dir) {
+            Ok(listed) => listed,
+            Err(error) => {
+                // A failed readdir must not be cached as an empty directory. Clearing the stamp
+                // makes the next query retry; the mode/ctime in DirStamp also notices chmod.
+                log::warn!(
+                    "cannot read directory {}: {error}",
+                    dir.abs_path(input.workdir).display()
+                );
+                dir.stamp = None;
+                dir.untracked_all.clear();
+                dir.untracked.clear();
+                return Ok(());
+            }
+        };
         let mut fi = 0usize;
         let mut si = 0usize;
         for (name, is_dir) in listed {
@@ -320,6 +465,7 @@ fn scan_untracked_dir(
                     &input.tracked[dir.files[fi]].name,
                     &name,
                     input.caps.case_sensitive,
+                    input.caps.precompose_unicode,
                 ) == std::cmp::Ordering::Less
             {
                 fi += 1;
@@ -329,20 +475,29 @@ fn scan_untracked_dir(
                     &input.tracked[dir.files[fi]].name,
                     &name,
                     input.caps.case_sensitive,
+                    input.caps.precompose_unicode,
                 ) == std::cmp::Ordering::Equal
             {
                 fi += 1;
                 continue;
             }
             while si < dir.subdirs.len()
-                && cmp_name(&dir.subdirs[si], &name, input.caps.case_sensitive)
-                    == std::cmp::Ordering::Less
+                && cmp_name(
+                    &dir.subdirs[si],
+                    &name,
+                    input.caps.case_sensitive,
+                    input.caps.precompose_unicode,
+                ) == std::cmp::Ordering::Less
             {
                 si += 1;
             }
             if si < dir.subdirs.len()
-                && cmp_name(&dir.subdirs[si], &name, input.caps.case_sensitive)
-                    == std::cmp::Ordering::Equal
+                && cmp_name(
+                    &dir.subdirs[si],
+                    &name,
+                    input.caps.case_sensitive,
+                    input.caps.precompose_unicode,
+                ) == std::cmp::Ordering::Equal
             {
                 si += 1;
                 continue;
@@ -355,14 +510,27 @@ fn scan_untracked_dir(
                 rel.push(b'/');
             }
             rel.extend_from_slice(&name);
-            if is_ignored(repo, &rel) {
-                continue;
-            }
             if is_dir {
                 rel.push(b'/');
             }
-            dir.untracked.push(rel);
+            // Keep ignored names too. Whether a name is ignored depends on worktree `.gitignore`
+            // files that can be edited in place without changing this directory's mtime.
+            dir.untracked_all.push(rel);
         }
+    }
+    // Re-filter only when an ignore rule on this directory's ancestor chain changed. The readdir
+    // cache stays valid across in-place `.gitignore` edits, while the warm common case (no
+    // ignore-rule changes) skips is_ignored for every cached name.
+    let ignore_stamp = crate::git::path_ignore_stamp(input.workdir, dir.rel());
+    if !dir.untracked_ready || dir.ignore_stamp.as_ref() != Some(&ignore_stamp) {
+        dir.untracked.clear();
+        for candidate in &dir.untracked_all {
+            if !is_ignored(repo, candidate) {
+                dir.untracked.push(candidate.clone());
+            }
+        }
+        dir.ignore_stamp = Some(ignore_stamp);
+        dir.untracked_ready = true;
     }
     let candidates = dir.untracked.clone();
     for candidate in candidates {
@@ -375,7 +543,7 @@ fn scan_untracked_dir(
         if candidate.last() == Some(&b'/') {
             let rel = &candidate[..candidate.len() - 1];
             count_untracked_dir(repo, input, rel, &mut out.untracked)?;
-        } else if !is_ignored(repo, &candidate) {
+        } else {
             out.untracked += 1;
         }
     }
@@ -386,31 +554,31 @@ fn scan_untracked_dir(
 /// symlinks are not followed and are treated as files.
 fn list_dir(input: &ShardInput<'_>, dir: &Dir) -> Result<Vec<(Vec<u8>, bool)>> {
     let abs = dir.abs_path(input.workdir);
-    let read = match std::fs::read_dir(&abs) {
-        Ok(read) => read,
-        Err(e) => {
-            log::warn!("cannot read directory {}: {e}", abs.display());
-            return Ok(Vec::new());
-        }
-    };
+    let read = std::fs::read_dir(&abs).map_err(|error| Error::io(&abs, error))?;
     let mut entries: Vec<(Vec<u8>, bool)> = Vec::new();
     for entry in read {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(e) => {
-                log::warn!("cannot read entry in {}: {e}", abs.display());
-                continue;
-            }
-        };
+        let entry = entry.map_err(|error| Error::io(&abs, error))?;
         let name = entry.file_name();
         let name_bytes = name.as_bytes().to_vec();
         if dir.depth == 0 && name_bytes == b".git" {
             continue;
         }
-        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        entries.push((name_bytes, is_dir));
+        let file_type = entry.file_type().ok();
+        let is_dir = file_type.is_some_and(|t| t.is_dir());
+        // FIFOs, sockets and devices are neither tracked files nor untracked content for git.
+        let reportable = is_dir || file_type.is_some_and(|t| t.is_file() || t.is_symlink());
+        if reportable {
+            entries.push((name_bytes, is_dir));
+        }
     }
-    entries.sort_by(|a, b| cmp_name(&a.0, &b.0, input.caps.case_sensitive));
+    entries.sort_by(|a, b| {
+        cmp_name(
+            &a.0,
+            &b.0,
+            input.caps.case_sensitive,
+            input.caps.precompose_unicode,
+        )
+    });
     Ok(entries)
 }
 
@@ -424,8 +592,14 @@ fn is_ignored(repo: &Repository, rel: &[u8]) -> bool {
     }
 }
 
+/// Whether `abs` is a real nested repository. An empty or invalid `.git` directory is not: git
+/// and gitstatusd skip such a directory when looking for untracked content, so it must not be
+/// counted as a nested repository.
 fn has_git_dir(abs: &Path) -> bool {
-    std::fs::symlink_metadata(abs.join(".git")).is_ok()
+    if std::fs::symlink_metadata(abs.join(".git")).is_err() {
+        return false;
+    }
+    Repository::open(abs).is_ok()
 }
 
 /// Count the entries of an untracked directory. Folded mode (`recurse=false`) counts the
@@ -469,10 +643,21 @@ fn count_untracked_dir(
         if name.as_bytes() == b".git" {
             continue;
         }
-        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        children.push((name.as_bytes().to_vec(), is_dir));
+        let file_type = entry.file_type().ok();
+        let is_dir = file_type.is_some_and(|t| t.is_dir());
+        let reportable = is_dir || file_type.is_some_and(|t| t.is_file() || t.is_symlink());
+        if reportable {
+            children.push((name.as_bytes().to_vec(), is_dir));
+        }
     }
-    children.sort_by(|a, b| cmp_name(&a.0, &b.0, input.caps.case_sensitive));
+    children.sort_by(|a, b| {
+        cmp_name(
+            &a.0,
+            &b.0,
+            input.caps.case_sensitive,
+            input.caps.precompose_unicode,
+        )
+    });
     for (name, is_dir) in children {
         if (input.cancel)() {
             return Err(Error::Cancelled);
@@ -548,10 +733,21 @@ fn dir_has_unignored_content(
         if name.as_bytes() == b".git" {
             continue;
         }
-        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        children.push((name.as_bytes().to_vec(), is_dir));
+        let file_type = entry.file_type().ok();
+        let is_dir = file_type.is_some_and(|t| t.is_dir());
+        let reportable = is_dir || file_type.is_some_and(|t| t.is_file() || t.is_symlink());
+        if reportable {
+            children.push((name.as_bytes().to_vec(), is_dir));
+        }
     }
-    children.sort_by(|a, b| cmp_name(&a.0, &b.0, input.caps.case_sensitive));
+    children.sort_by(|a, b| {
+        cmp_name(
+            &a.0,
+            &b.0,
+            input.caps.case_sensitive,
+            input.caps.precompose_unicode,
+        )
+    });
     for (name, is_dir) in children {
         let mut child = rel.to_vec();
         child.push(b'/');

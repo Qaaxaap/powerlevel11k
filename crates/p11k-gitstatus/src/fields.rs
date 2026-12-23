@@ -104,13 +104,17 @@ pub struct VcsStatus {
     pub index_size: usize,
     /// Staged changes (delete plus add for a rename, conflicts excluded), capped by `max_num_staged`.
     pub staged: usize,
-    /// Staged new files, capped by the reported staged count.
+    /// Staged new files, capped by the reported staged count. gitstatusd may report a different
+    /// sub-count under an active cap because it stops its diff early; this crate counts both
+    /// directions over the complete staged scan and caps by the reported total.
     pub staged_new: usize,
     /// Staged deleted files, capped by the reported staged count.
     pub staged_deleted: usize,
     /// Unstaged tracked changes (modified, deleted, type-changed), capped by `max_num_unstaged`.
     pub unstaged: usize,
-    /// Unstaged deleted files, capped by the reported unstaged count.
+    /// Unstaged deleted files, capped by the reported unstaged count. The deleted count is
+    /// computed over the full tracked scan and does not depend on worker thread count; upstream
+    /// gitstatusd may report a smaller sub-count when a cap is active.
     pub unstaged_deleted: usize,
     /// Untracked entries, capped by `max_num_untracked`. Default counts an untracked directory as
     /// one entry when it has unignored content; `recurse_untracked_dirs` counts files instead.

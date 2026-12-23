@@ -11,10 +11,12 @@ rust-version.workspace = true
 # Git object/ref/config plumbing. libgit2 2.0 brings SHA-256, reftable and worktreeConfig;
 # the status scan itself is implemented in this crate and does not use libgit2's status API.
 git2 = { workspace = true, features = ["vendored-libgit2"] }
+libc = { workspace = true }
 log = "0.4"
 # Portable openat/fstatat wrappers for the tracked-file scan.
 rustix = { version = "1", features = ["fs"] }
 thiserror = "2"
+unicode-normalization = "0.1"
 
 [dev-dependencies]
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }

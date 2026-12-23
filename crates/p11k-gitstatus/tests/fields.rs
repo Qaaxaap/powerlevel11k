@@ -34,6 +34,21 @@ fn tag_selection_is_lexicographically_largest_at_head() {
 }
 
 #[test]
+fn nested_tag_names_follow_git() {
+    let f = Fixture::new();
+    f.commit_files(&[("a.txt", "a\n")], "init");
+    // p10k/gitstatusd currently only reads top-level tags, but git accepts nested tag names;
+    // p11k follows git.
+    f.git(&["tag", "release/v9"]);
+    let mut cache = VcsCache::new();
+    let s = query_default(&mut cache, f.path()).expect("status");
+    assert_eq!(s.tag.as_deref(), Some("release/v9"));
+    f.git(&["tag", "v0"]);
+    let s = query_default(&mut cache, f.path()).expect("status");
+    assert_eq!(s.tag.as_deref(), Some("v0"), "v0 sorts after release/v9");
+}
+
+#[test]
 fn stash_count_changes() {
     let f = Fixture::new();
     f.commit_files(&[("a.txt", "a\n")], "init");

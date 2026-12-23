@@ -12,7 +12,11 @@
 //! The scan is read-only: it reads `.git/index` and the worktree, never writes the index or the
 //! worktree. Worktree counts are computed by a custom stat/readdir scanner with per-directory
 //! untracked caches and content confirmation; libgit2 is used for repository plumbing and for
-//! filtered content hashes, not for its status API.
+//! content hashes with its built-in eol/ident filters, not for its status API. External clean
+//! filters (`filter.<name>.clean`) are not executed, matching p10k/gitstatusd's libgit2
+//! limitation. Split indexes (`link` extension) and sparse indexes (`sdir` extension) are
+//! rejected with an error by libgit2; the engine hides the segment rather than reporting a
+//! partial status.
 //!
 //! ```no_run
 //! use p11k_gitstatus::{Query, QueryOptions, VcsCache};

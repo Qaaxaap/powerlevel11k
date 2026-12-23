@@ -56,14 +56,16 @@ struct RepoState {
     /// Device/inode of the git directory. A removed and recreated repository can reuse the same
     /// path; the identity check drops the stale handle instead of answering from it.
     identity: Option<(u64, u64)>,
+    /// `.git/shallow` fingerprint at the last repository open. libgit2 caches shallow grafts on
+    /// the repository handle, so a deepen/unshallow needs a fresh handle for ahead/behind.
+    shallow_stamp: Option<crate::index::FileStamp>,
     last_used: Instant,
     index: Option<IndexTree>,
     staged: Option<(StagedKey, StagedStats)>,
     head_tree: Option<(Oid, Vec<HeadEntry>)>,
     verified: HashMap<Vec<u8>, Verified>,
     attr_stamp: Option<AttrStamp>,
-    ahead_cache: HashMap<(Oid, Oid), (usize, usize)>,
-    stash_cache: Option<(Option<Oid>, usize)>,
+    ahead_cache: HashMap<(Oid, Oid, Option<crate::index::FileStamp>), (usize, usize)>,
 }
 
 /// Resident cache for one worker. It is not shared between threads; the caller owns it behind a
@@ -152,9 +154,9 @@ impl VcsCache {
                 self.repos.get_mut(&key).expect("just inserted")
             }
         };
-        let outcome = state.query(query)?;
+        let outcome = state.query(query);
         self.evict_expired();
-        Ok(outcome)
+        outcome
     }
 }
 
@@ -171,16 +173,101 @@ fn resolve(cwd: &Path, path: &Path) -> PathBuf {
 /// discovered repository. Without `GIT_WORK_TREE`, git treats `cwd` as the work tree when
 /// `GIT_DIR` is set; a bare repository has no work tree and is reported as not a repository.
 /// Without either variable this is the normal upward search from `cwd`.
+/// The nearest ancestor of `cwd` whose `.git` directory or gitfile actually resolves to `repo`.
+/// A stray empty `.git` directory that libgit2 skipped must not be mistaken for the worktree.
+fn discover_worktree(cwd: &Path, repo: &Repository) -> Option<PathBuf> {
+    let repo_path = std::fs::canonicalize(repo.path()).ok()?;
+    for dir in cwd.ancestors() {
+        let marker = dir.join(".git");
+        let Ok(metadata) = std::fs::metadata(&marker) else {
+            continue;
+        };
+        if metadata.is_dir() {
+            if std::fs::canonicalize(&marker).ok().as_ref() == Some(&repo_path) {
+                return Some(dir.to_path_buf());
+            }
+        } else if metadata.is_file()
+            && let Ok(contents) = std::fs::read_to_string(&marker)
+        {
+            let Some(gitdir) = contents
+                .lines()
+                .next()
+                .and_then(|line| line.strip_prefix("gitdir:"))
+            else {
+                continue;
+            };
+            let target = Path::new(gitdir.trim());
+            let target = if target.is_absolute() {
+                target.to_path_buf()
+            } else {
+                dir.join(target)
+            };
+            if std::fs::canonicalize(target).ok().as_ref() == Some(&repo_path) {
+                return Some(dir.to_path_buf());
+            }
+        }
+    }
+    None
+}
+
 fn open_repository(cwd: &Path, options: &crate::QueryOptions) -> Option<Repository> {
     let mut repo = match &options.git_dir {
         Some(git_dir) => Repository::open(resolve(cwd, git_dir)).ok()?,
         None => Repository::discover(cwd).ok()?,
     };
+    let configured_worktree = repo
+        .config()
+        .ok()
+        .and_then(|cfg| cfg.get_string("core.worktree").ok())
+        .is_some_and(|value| !value.is_empty());
     let worktree = match (&options.work_tree, &options.git_dir) {
         (Some(work_tree), _) => Some(resolve(cwd, work_tree)),
-        (None, Some(_)) if repo.is_bare() => None,
-        (None, Some(_)) => Some(cwd.to_path_buf()),
-        (None, None) => repo.workdir().map(Path::to_path_buf),
+        (None, Some(_)) => {
+            // With GIT_DIR set, git uses GIT_WORK_TREE, then an explicit core.worktree, then
+            // the current directory for a non-bare repository.
+            if configured_worktree {
+                repo.workdir().map(Path::to_path_buf)
+            } else if repo.is_bare() {
+                None
+            } else {
+                Some(cwd.to_path_buf())
+            }
+        }
+        (None, None) => {
+            // A bare repository has no worktree. In particular, do not let the marker search
+            // below walk out of a bare repository into an enclosing worktree and graft that
+            // worktree onto it. An explicit GIT_WORK_TREE was handled above.
+            if repo.is_bare() {
+                None
+            } else if configured_worktree {
+                // An explicit core.worktree wins over the `.git` marker location, including
+                // through a separate-git-dir gitfile.
+                repo.workdir().map(Path::to_path_buf)
+            } else {
+                // A separate-git-dir repository has a `.git` file in the worktree pointing at a
+                // gitdir elsewhere. libgit2 discovers it but reports the gitdir's parent as the
+                // worktree; git uses the directory that contains the `.git` file. A linked
+                // worktree has the same `.git` file shape and the same answer. Only a marker
+                // that resolves to this repository counts; a stray skipped `.git` directory
+                // does not. A cwd inside a separate gitdir has no matching marker and is not a
+                // worktree (git fails there); a normal repo's `.git` is covered by its ancestor
+                // marker.
+                match discover_worktree(cwd, &repo) {
+                    Some(root) => Some(root),
+                    None => {
+                        let inside_gitdir = std::fs::canonicalize(cwd)
+                            .ok()
+                            .zip(std::fs::canonicalize(repo.path()).ok())
+                            .is_some_and(|(cwd, gitdir)| cwd.starts_with(gitdir));
+                        if inside_gitdir {
+                            None
+                        } else {
+                            repo.workdir().map(Path::to_path_buf)
+                        }
+                    }
+                }
+            }
+        }
     }?;
     if repo.is_bare() || repo.workdir() != Some(worktree.as_path()) {
         repo.set_workdir(&worktree, false).ok()?;
@@ -204,10 +291,12 @@ impl RepoState {
             let bytes = &workdir.as_os_str().as_bytes()[..workdir.as_os_str().as_bytes().len() - 1];
             workdir = PathBuf::from(std::ffi::OsStr::from_bytes(bytes));
         }
+        let shallow_stamp = git::shallow_stamp(&git);
         Self {
             git,
             workdir,
             identity,
+            shallow_stamp,
             last_used: Instant::now(),
             index: None,
             staged: None,
@@ -215,7 +304,6 @@ impl RepoState {
             verified: HashMap::new(),
             attr_stamp: None,
             ahead_cache: HashMap::new(),
-            stash_cache: None,
         }
     }
 
@@ -234,14 +322,68 @@ impl RepoState {
         };
         let ignore_stamp = git::ignore_stamp(&self.git, &self.workdir);
 
+        // libgit2 refreshes some shallow state lazily on the repository handle, but the graph
+        // walk can keep using the old grafts after `git fetch --unshallow`. Reopen the handle
+        // when the shallow boundary changes; this only happens on deepen/unshallow.
+        let shallow_stamp = git::shallow_stamp(&self.git);
+        if self.shallow_stamp != shallow_stamp {
+            self.shallow_stamp = shallow_stamp;
+            let gitdir = self.git.path().to_path_buf();
+            let mut git = Repository::open(&gitdir).map_err(Error::Git)?;
+            if git.workdir() != Some(self.workdir.as_path()) {
+                git.set_workdir(&self.workdir, false).map_err(Error::Git)?;
+            }
+            self.git = git;
+            self.ahead_cache.clear();
+        }
+
+        // Refresh the index without writing it back, and pair the parsed entries with the
+        // fingerprint they actually came from. `read(false)` keeps stale entries when the index
+        // file disappears (libgit2 only clears with force), and a write can land between the
+        // read and the stat; retry until the snapshot is stable. An absent index is a valid
+        // empty index (git reports all tracked paths as staged deletions); a corrupt index is an
+        // error rather than a cached old snapshot.
         let mut git_index = self.git.index()?;
-        // Refresh from disk without writing: libgit2's read path must not rewrite `.git/index`
-        // (a cached Index object can make it write racy stat data back).
-        let _ = git_index.read(false);
-        let (fingerprint, index_mtime) = index_fingerprint(self.git.path());
+        let mut fingerprint = index_fingerprint(self.git.path());
+        let mut force = false;
+        let mut stable = false;
+        for _ in 0..4 {
+            let before = fingerprint;
+            match before.0 {
+                None => {
+                    git_index =
+                        git2::Index::new_ext(self.git.object_format()).map_err(Error::Git)?;
+                }
+                Some(_) => {
+                    let read = if force {
+                        git_index.read(true)
+                    } else {
+                        git_index.read(false)
+                    };
+                    read.map_err(Error::Git)?;
+                }
+            }
+            let after = index_fingerprint(self.git.path());
+            if after == before {
+                fingerprint = after;
+                stable = true;
+                break;
+            }
+            fingerprint = after;
+            force = true;
+        }
+        if !stable {
+            return Err(Error::Git(git2::Error::from_str(
+                "git index changed while it was being read",
+            )));
+        }
+        let (fingerprint, index_mtime) = fingerprint;
 
         let tree_matches = self.index.as_ref().is_some_and(|tree| {
-            tree.fingerprint == fingerprint && tree.ignore_stamp == ignore_stamp
+            tree.fingerprint == fingerprint
+                && tree.ignore_stamp == ignore_stamp
+                && tree.case_sensitive == caps.case_sensitive
+                && tree.precompose_unicode == caps.precompose_unicode
         });
         if !tree_matches {
             self.index = Some(IndexTree::build(
@@ -249,29 +391,21 @@ impl RepoState {
                 fingerprint,
                 index_mtime,
                 ignore_stamp,
+                caps.case_sensitive,
+                caps.precompose_unicode,
             ));
             self.verified.clear();
             self.staged = None;
             self.attr_stamp = None;
         }
 
-        let tracked_attr_paths: Vec<Vec<u8>> = self
-            .index
-            .as_ref()
-            .expect("index built")
-            .tracked
-            .iter()
-            .filter(|tracked| tracked.name == b".gitattributes")
-            .map(|tracked| tracked.path.clone())
-            .collect();
-        let attr_stamp = git::attr_stamp(&self.git, &self.workdir, &tracked_attr_paths);
+        let attr_stamp = git::attr_stamp(&self.git, &self.workdir);
         if self.attr_stamp.as_ref() != Some(&attr_stamp) {
             self.verified.clear();
             self.attr_stamp = Some(attr_stamp);
         }
 
-        let head = git::head_oid(&self.git);
-        let branch = git::local_branch(&self.git);
+        let (head, branch) = git::head_info(&self.git)?;
         let (summary, encoding) =
             git::commit_info(&self.git, head, options.max_commit_summary_length)?;
         let action = git::action(&self.git);
@@ -326,11 +460,12 @@ impl RepoState {
         if !dirty_allowed {
             max_unstaged = 0;
             max_untracked = 0;
-            max_conflicted = 0;
             include_untracked = false;
+            // Conflicts belong to the staged scan in gitstatusd; only unstaged/untracked dirty
+            // detection is suppressed by the index-size limit. The conflict count stays real
+            // while `has_conflicted` becomes Unknown for p10k's tri-state.
         }
 
-        let conflict_cap = if dirty_allowed { max_conflicted } else { 0 };
         let raw_staged = {
             let tree = self.index.as_ref().expect("index built");
             let key = StagedKey {
@@ -350,7 +485,8 @@ impl RepoState {
         let staged = cap_count(raw_staged.staged, max_staged);
         let staged_new = raw_staged.staged_new.min(staged);
         let staged_deleted = raw_staged.staged_deleted.min(staged);
-        let (unstaged, unstaged_deleted, untracked, conflicted) = if dirty_allowed {
+        let conflicted = cap_count(raw_staged.conflicted, max_conflicted);
+        let (unstaged, unstaged_deleted, untracked) = if dirty_allowed {
             let scan_options = QueryOptions {
                 max_num_staged: max_staged,
                 max_num_unstaged: max_unstaged,
@@ -376,10 +512,9 @@ impl RepoState {
             let unstaged = cap_count(raw.unstaged, max_unstaged);
             let unstaged_deleted = raw.unstaged_deleted.min(unstaged);
             let untracked = cap_count(raw.untracked, max_untracked);
-            let conflicted = cap_count(raw_staged.conflicted, conflict_cap);
-            (unstaged, unstaged_deleted, untracked, conflicted)
+            (unstaged, unstaged_deleted, untracked)
         } else {
-            (0, 0, 0, 0)
+            (0, 0, 0)
         };
         let has_staged = Presence::from_count(staged);
         let (has_unstaged, has_conflicted, has_untracked) = if !dirty_allowed {
@@ -392,6 +527,17 @@ impl RepoState {
             )
         };
 
+        // gitstatusd reports the skip-worktree / assume-unchanged flags only when the staged or
+        // conflicted scan is enabled; both caps of zero (including bash.showDirtyState=false)
+        // zero them.
+        let (skip_worktree, assume_unchanged) = if max_staged == 0 && max_conflicted == 0 {
+            (0, 0)
+        } else {
+            (
+                summary_fields.skip_worktree,
+                summary_fields.assume_unchanged,
+            )
+        };
         let status = VcsStatus {
             workdir: self.workdir.clone(),
             object_format: git::object_format(&self.git),
@@ -421,8 +567,8 @@ impl RepoState {
             unstaged_deleted,
             untracked,
             conflicted,
-            skip_worktree: summary_fields.skip_worktree,
-            assume_unchanged: summary_fields.assume_unchanged,
+            skip_worktree,
+            assume_unchanged,
             has_staged,
             has_unstaged,
             has_conflicted,
@@ -432,32 +578,23 @@ impl RepoState {
     }
 
     fn ahead_behind(&mut self, local: Oid, upstream: Oid) -> (usize, usize) {
-        if let Some(counts) = self.ahead_cache.get(&(local, upstream)) {
+        let shallow = git::shallow_stamp(&self.git);
+        let key = (local, upstream, shallow);
+        if let Some(counts) = self.ahead_cache.get(&key) {
             return *counts;
         }
         if self.ahead_cache.len() >= MAX_AHEAD_CACHE {
             self.ahead_cache.clear();
         }
         let counts = git::ahead_behind(&self.git, local, upstream);
-        self.ahead_cache.insert((local, upstream), counts);
+        self.ahead_cache.insert(key, counts);
         counts
     }
 
     fn stash_count(&mut self) -> usize {
-        let latest = self
-            .git
-            .find_reference("refs/stash")
-            .ok()
-            .and_then(|r| r.resolve().ok())
-            .and_then(|r| r.target());
-        if let Some((cached_latest, count)) = self.stash_cache
-            && cached_latest == latest
-        {
-            return count;
-        }
-        let count = git::stash_count(&mut self.git);
-        self.stash_cache = Some((latest, count));
-        count
+        // The latest `refs/stash` oid does not change when `stash@{1}` is dropped or popped and
+        // the reflog shrinks. Counting stash entries is cheap enough to do on every query.
+        git::stash_count(&mut self.git)
     }
 }
 

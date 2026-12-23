@@ -3,8 +3,9 @@
 //! `unsafe` is confined to this module. The `statat` call goes through `rustix`; the only raw FFI
 //! is `git_repository_hashfile`, which libgit2 2.0 provides but `git2-rs` does not bind. The
 //! declaration mirrors `git2/repository.h` and is linked against the vendored libgit2 that `git2`
-//! already builds. Keeping the hash in libgit2 is what makes content confirmation respect
-//! `.gitattributes` filters and the repository's object format (SHA-1 or SHA-256).
+//! already builds. Keeping the hash in libgit2 makes content confirmation follow the repository's
+//! object format (SHA-1 or SHA-256) and libgit2's built-in eol/ident attribute filters. External
+//! clean filter drivers are not executed; libgit2 does not run them.
 
 use std::ffi::{CString, OsStr, c_char, c_int, c_void};
 use std::os::fd::OwnedFd;
@@ -53,14 +54,18 @@ impl DiskStat {
     }
 }
 
-/// Directory mtime/identity used to decide whether an untracked directory cache entry is still
-/// valid.
+/// Directory metadata used to decide whether an untracked directory cache entry is still valid.
+/// Mode and ctime are included so a permission/ACL change or chmod invalidates the cached listing
+/// even when the directory mtime stays the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct DirStamp {
     pub(crate) mtime_sec: i64,
     pub(crate) mtime_nsec: i64,
+    pub(crate) ctime_sec: i64,
+    pub(crate) ctime_nsec: i64,
     pub(crate) ino: u64,
     pub(crate) dev: u64,
+    pub(crate) mode: u32,
 }
 
 impl DirStamp {
@@ -69,8 +74,11 @@ impl DirStamp {
         Self {
             mtime_sec: d.mtime_sec,
             mtime_nsec: d.mtime_nsec,
+            ctime_sec: d.ctime_sec,
+            ctime_nsec: d.ctime_nsec,
             ino: d.ino,
             dev: d.dev,
+            mode: d.mode,
         }
     }
 }
@@ -91,6 +99,47 @@ pub(crate) fn stat_at(root: &OwnedFd, rel_nul: &[u8]) -> std::io::Result<Stat> {
     let c = std::ffi::CStr::from_bytes_with_nul(rel_nul)
         .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
     rustix::fs::statat(root, c, AtFlags::SYMLINK_NOFOLLOW).map_err(std::io::Error::from)
+}
+
+/// Whether every component of `rel` names a real directory (never a symlink). Each prefix is
+/// stat'ed with `AT_SYMLINK_NOFOLLOW` after its ancestors were already verified, so a tracked
+/// directory replaced by a symlink is detected before any tracked file beneath it is stat'ed or
+/// hashed. Missing paths and non-directory components return false; a prefix that cannot be
+/// inspected (for example EACCES) is treated as a directory so the per-file stat reports it.
+pub(crate) fn is_real_dir(root: &OwnedFd, rel: &[u8]) -> bool {
+    let mut prefix: Vec<u8> = Vec::new();
+    let mut any = false;
+    for component in rel.split(|&byte| byte == b'/') {
+        if component.is_empty() {
+            continue;
+        }
+        any = true;
+        if !prefix.is_empty() {
+            prefix.push(b'/');
+        }
+        prefix.extend_from_slice(component);
+        let mut nul = prefix.clone();
+        nul.push(0);
+        match stat_at(root, &nul) {
+            Ok(st) => {
+                if st.st_mode & 0o170000 != 0o040000 {
+                    return false;
+                }
+            }
+            Err(error) => {
+                if matches!(
+                    error.raw_os_error(),
+                    Some(libc::ENOENT) | Some(libc::ENOTDIR) | Some(libc::ELOOP)
+                ) {
+                    return false;
+                }
+                return true;
+            }
+        }
+    }
+    // Empty `rel` is the worktree root: `open_root` already opened it as a directory.
+    let _ = any;
+    true
 }
 
 /// Stat the worktree root itself, for its directory mtime.
