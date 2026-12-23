@@ -752,6 +752,10 @@ fn violent_resize_after_commands_keeps_one_marker_set() {
         session.wait_until(Duration::from_secs(5), |screen| {
             screen.contains("echo 'BURST-OK'")
         });
+        let b_before = std::fs::read_to_string(&raw_path)
+            .unwrap_or_default()
+            .matches("B")
+            .count();
         session.resize_burst(&[(40, 24), (100, 24), (55, 24), (90, 24), (60, 24), (100, 24)]);
         let screen = session.wait_until(Duration::from_secs(10), |screen| {
             screen.contains("echo 'BURST-OK'") && screen.contains("IN>")
@@ -760,6 +764,13 @@ fn violent_resize_after_commands_keeps_one_marker_set() {
             screen.contains("echo 'BURST-OK'"),
             "{shell}: rapid resize lost the typed buffer: {screen:?}"
         );
+        // pwsh redraws its prompt after the resize and emits fresh A/B markers; wait for them
+        // before submitting so Enter cannot race the redraw on a loaded machine.
+        if shell == "pwsh" {
+            let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(5), |raw| {
+                raw.matches("B").count() > b_before
+            });
+        }
         session.send_key("Enter");
         let raw = session.wait_for_raw_output(&raw_path, Duration::from_secs(10), |raw| {
             raw.matches("D;0").count() >= 2
