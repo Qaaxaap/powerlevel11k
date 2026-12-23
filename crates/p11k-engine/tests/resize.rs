@@ -155,12 +155,16 @@ fn output_then_prompt(history: &str) -> bool {
 /// those are what this test checks.
 fn output_survives_short_grow(shell: &str, start: (u16, u16), short: (u16, u16), grow: (u16, u16)) {
     let session = Session::start_with_config_and_size(shell, CONFIG, start.0, start.1);
+    let raw_path = session
+        .state_home
+        .join(format!("raw-short-grow-{shell}-{}-{}", start.0, grow.1));
     let seen = session.wait_until(Duration::from_secs(10), |screen| {
         header_width(screen).is_some() && screen.contains("IN>")
     });
     let initial = header_width(&seen)
         .unwrap_or_else(|| panic!("{shell}: the initial header did not render; screen: {seen:?}"));
     let side_margin = usize::from(start.0) - initial;
+    session.record_output(&raw_path);
 
     if (start.0, start.1) != short {
         session.resize(short.0, short.1);
@@ -191,6 +195,10 @@ fn output_survives_short_grow(shell: &str, start: (u16, u16), short: (u16, u16),
         "{shell}: the next prompt did not settle; screen: {seen:?}"
     );
 
+    let b_before = std::fs::read_to_string(&raw_path)
+        .unwrap_or_default()
+        .matches('B')
+        .count();
     session.resize(grow.0, grow.1);
     // Wait for the pane to actually have the grown number of rows before sending input, so
     // `exit` cannot race the resize repaint on a slow machine.
@@ -213,6 +221,13 @@ fn output_survives_short_grow(shell: &str, start: (u16, u16), short: (u16, u16),
         );
     }
 
+    // pwsh redraws its prompt and emits fresh prompt markers after a grow; wait for them so
+    // `exit` cannot race PSReadLine's resize redraw on a loaded machine.
+    if shell == "pwsh" {
+        let _ = session.wait_for_raw_output(&raw_path, Duration::from_secs(5), |raw| {
+            raw.matches('B').count() > b_before
+        });
+    }
     session.send("exit");
     assert!(
         session.wait_for_exit(Duration::from_secs(30)),
