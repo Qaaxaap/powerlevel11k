@@ -37,12 +37,14 @@ pub fn validate(pattern: &str) -> Result<()> {
     Ok(())
 }
 
+/// Split a pattern on unescaped `/` outside character classes. A class is consumed with the
+/// same rules as `validate_class`: an optional leading `!`/`^` negates, a leading `]` is literal,
+/// and a backslash escapes the next member. This is the single scanner shared by validation and
+/// matching so both agree on where components and classes end.
 fn components(pattern: &str) -> Result<Vec<String>> {
     let mut components = Vec::new();
     let mut current = String::new();
     let mut chars = pattern.chars().peekable();
-    let mut in_class = false;
-    let mut class_content = false;
     while let Some(character) = chars.next() {
         match character {
             '\\' => {
@@ -51,30 +53,33 @@ fn components(pattern: &str) -> Result<Vec<String>> {
                 };
                 current.push('\\');
                 current.push(next);
-                if in_class {
-                    class_content = true;
-                }
             }
             '[' => {
-                in_class = true;
-                class_content = false;
-                current.push(character);
-            }
-            ']' if in_class && !class_content => {
-                class_content = true;
-                current.push(character);
-            }
-            ']' if in_class => {
-                in_class = false;
-                current.push(character);
-            }
-            '/' if !in_class => components.push(std::mem::take(&mut current)),
-            other => {
-                if in_class {
-                    class_content = true;
+                current.push('[');
+                if matches!(chars.peek(), Some('!' | '^')) {
+                    current.push(chars.next().expect("peeked character"));
                 }
-                current.push(other);
+                let mut body = 0usize;
+                loop {
+                    let Some(next) = chars.next() else {
+                        bail!("{}", invalid(pattern));
+                    };
+                    current.push(next);
+                    match next {
+                        '\\' => {
+                            let Some(escaped) = chars.next() else {
+                                bail!("{}", invalid(pattern));
+                            };
+                            current.push(escaped);
+                            body += 1;
+                        }
+                        ']' if body > 0 => break,
+                        _ => body += 1,
+                    }
+                }
             }
+            '/' => components.push(std::mem::take(&mut current)),
+            other => current.push(other),
         }
     }
     components.push(current);
@@ -176,26 +181,28 @@ fn invalid(pattern: &str) -> String {
 /// Relative patterns are matched component-by-component against the absolute path, so `**`
 /// still matches every path.
 pub fn matches(pattern: &str, path: &str, home: Option<&str>) -> bool {
+    if pattern == "/" {
+        // `/` is the root itself.
+        return path == "/";
+    }
     let mut pattern_components: Vec<String> = Vec::new();
     let mut rest = pattern;
     let expanded_home = pattern == "~" || pattern.starts_with("~/");
     if expanded_home {
         let Some(home) = home else {
-            // Without a home directory `~` is an ordinary literal component.
+            // Without a home directory `~` is an ordinary literal path prefix.
             return match_components(pattern, path);
         };
         pattern_components.extend(path_components(home));
         rest = pattern.strip_prefix('~').unwrap_or("");
     }
-    let rest_components: Vec<String> = rest
-        .split('/')
+    let Ok(rest_components) = components(rest) else {
+        return false;
+    };
+    let rest_components: Vec<String> = rest_components
+        .into_iter()
         .filter(|component| !component.is_empty())
-        .map(str::to_owned)
         .collect();
-    if rest_components.is_empty() && pattern == "/" {
-        // `/` is the root itself.
-        return path == "/";
-    }
     if rest_components.is_empty() && expanded_home && rest.is_empty() {
         return pattern_components == path_components(path);
     }
@@ -211,10 +218,12 @@ fn path_components(path: &str) -> Vec<String> {
 }
 
 fn match_components(pattern: &str, path: &str) -> bool {
-    let pattern_components: Vec<String> = pattern
-        .split('/')
+    let Ok(pattern_components) = components(pattern) else {
+        return false;
+    };
+    let pattern_components: Vec<String> = pattern_components
+        .into_iter()
         .filter(|component| !component.is_empty())
-        .map(str::to_owned)
         .collect();
     match_components_with(&pattern_components, &path_components(path))
 }
@@ -437,5 +446,48 @@ mod tests {
         // A missing home leaves `~` literal.
         assert!(!matches("~/x", "/home/u/x", None));
         assert!(matches("~/x", "~/x", None));
+    }
+    #[test]
+    fn class_and_escape_scanners_agree_with_the_documented_grammar() {
+        let home = Some("/home/u");
+        // A character class is one component even when it contains `/`, and `[]/]` matches `]`.
+        assert!(matches("[!/]", "a", home));
+        assert!(matches("[]/]", "]", home));
+        assert!(matches("a/[!/]/b", "a/x/b", home));
+        assert!(matches("a/[]/]/b", "a/]/b", home));
+        assert!(!matches("a/[/]/b", "a/x/b", home));
+        // A backslash-escaped slash stays in the component and cannot match a path separator.
+        assert!(!matches("a\\/b", "/a\\/b", home));
+        assert!(!matches("a\\/b", "a/b", home));
+        // A literal `[` in a class and a component starting with a negated class.
+        assert!(matches("a/[[]/b", "a/[/b", home));
+        assert!(matches("a/[!]/a]/b", "a/x/b", home));
+        // The old scanner rejected these valid classes or accepted an empty path component.
+        assert!(validate("[[]/**").is_ok());
+        assert!(validate("[!]/a]").is_ok());
+        assert!(validate("*[]/\\./[]//{?").is_err());
+        // Leading `]` and `!`/`^` class body rules.
+        assert!(matches("a/[]a]/b", "a/]/b", home));
+        assert!(matches("a/[!]]/b", "a/q/b", home));
+        assert!(!matches("a/[!]]/b", "a/]/b", home));
+    }
+
+    #[test]
+    fn star_components_and_home_expansion_keep_their_boundaries() {
+        let home = Some("/home/u");
+        assert!(matches("a/**", "a", home));
+        assert!(matches("a/**/b", "a/b", home));
+        assert!(matches("a/**/b", "a/x/y/b", home));
+        assert!(!matches("a/**/b", "a/x/y/c", home));
+        // `**` is only valid as a whole component; `~` only expands as the first component.
+        assert!(validate("a**b").is_err());
+        assert!(matches("~", "/home/u", home));
+        assert!(matches("~user/x", "~user/x", home));
+        assert!(!matches("~user/x", "/home/user/x", home));
+        assert!(matches("a\\{b", "a{b", home));
+        assert!(matches("a/{b,c}", "a/{b,c}", home));
+        assert!(!matches("a/{b,c}", "a/b", home));
+        // A slash-containing class never matches a path separator.
+        assert!(!matches("a/[!/]/b", "a//b", home));
     }
 }
