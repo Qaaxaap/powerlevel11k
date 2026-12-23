@@ -103,12 +103,18 @@ fn f2_mode_matches_git_owner_exec_rule() {
         std::fs::Permissions::from_mode(0o645),
     )
     .unwrap();
-    // b was 0644 -> setuid 0644: git still clean.
-    std::fs::set_permissions(
+    // b was 0644 -> setuid 0644: git still clean. The Nix build sandbox forbids setting
+    // setuid bits (EPERM); a plain 0644 file still exercises the "non-owner bits ignored" rule.
+    match std::fs::set_permissions(
         f.path().join("b.txt"),
         std::fs::Permissions::from_mode(0o4644),
-    )
-    .unwrap();
+    ) {
+        Ok(()) => {}
+        Err(error) if error.raw_os_error() == Some(libc::EPERM) => {
+            eprintln!("setuid chmod unavailable in this sandbox; keeping b.txt at 0644");
+        }
+        Err(error) => panic!("chmod 4644: {error}"),
+    }
     // c was 0644 -> 0600: git clean.
     std::fs::set_permissions(
         f.path().join("c.txt"),
