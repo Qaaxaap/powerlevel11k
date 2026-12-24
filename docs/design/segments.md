@@ -212,10 +212,11 @@ and fallback rules are in [protocol.md](protocol.md#environment-snapshot).
 
 The prompt state snapshot carries the logical cwd, exit status, `pipestatus`, command
 duration, background jobs, history number and per-directory-history mode
-([protocol.md](protocol.md#prompt-state-snapshot)). Live keymap, overwrite and region changes
-arrive through the `edit` snapshot and the `v` announce event; the engine repaints the header
-without a new ack ([protocol.md](protocol.md#editing-state-snapshot)). User/host/root/remote/sudo
-identity is not part of that snapshot yet. A snapshot from another generation is ignored.
+([protocol.md](protocol.md#prompt-state-snapshot)). Live keymap, overwrite, region and
+input-row wrap changes arrive through the `edit` snapshot and the `v` announce event; the
+engine repaints the header without a new ack only when the input row is confirmed unwrapped
+([protocol.md](protocol.md#editing-state-snapshot)). User/host/root/remote/sudo identity is
+not part of that snapshot yet. A snapshot from another generation is ignored.
 Keymap and resize are header events; an async result is another header event. The old p11k
 announce channel (`h` for header state, `r` for resize, `v` for the vi keymap) is a reference
 for the event model, not a wire-format commitment.

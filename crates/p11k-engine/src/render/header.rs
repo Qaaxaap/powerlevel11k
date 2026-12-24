@@ -23,6 +23,8 @@ pub(crate) struct RenderedInput {
     /// Visible text of the left prompt, without shell encoding. VS Code's `P;Prompt`
     /// property expects prompt text rather than shell prompt syntax.
     pub(crate) plain_left: String,
+    /// Visible column width of the left prompt.
+    pub(crate) left_columns: usize,
     pub(crate) right_indent: u32,
 }
 
@@ -79,6 +81,7 @@ impl RenderedPrompt {
             generation,
             transient_prompt: transient_prompt.to_owned(),
             prompt_text,
+            input_left_columns: self.input.as_ref().map_or(0, |input| input.left_columns),
         }
     }
 
@@ -232,6 +235,10 @@ fn render_input(
     }
 
     let plain_left: String = left_spans.iter().map(|span| span.text.as_str()).collect();
+    let left_columns = left_spans
+        .iter()
+        .map(|span| display_width(&span.text))
+        .sum();
     let left = prompt::encode_input(&left_spans, shell)?;
     let right = if right_supported {
         prompt::encode_input(&right_spans, shell)?
@@ -242,6 +249,7 @@ fn render_input(
         left,
         right,
         plain_left,
+        left_columns,
         right_indent: theme.layout.right_indent,
     }))
 }
@@ -635,6 +643,7 @@ mod tests {
                 generation: 10,
                 transient_prompt: "❯ ".to_owned(),
                 prompt_text: String::new(),
+                input_left_columns: 0,
             }
         );
     }

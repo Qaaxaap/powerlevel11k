@@ -24,7 +24,8 @@ const SIGNAL_PREFIX_LEN: usize = PROMPT_SIGNAL_PREFIX.len();
 ///
 /// The wire format is one value per line: header rows, fold flag, whether `layout.input` exists,
 /// input-row left, input-row right, right indent, generation, the transient prompt string and the
-/// visible prompt text reported as `P;Prompt`.
+/// visible prompt text reported as `P;Prompt`, followed by the visible column width of the
+/// input-row left prompt.
 /// The fold flag tells the shell whether the current prompt folds when the command is submitted.
 /// Input strings must not contain a line break.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +39,7 @@ pub(crate) struct PromptAck {
     pub(crate) generation: u64,
     pub(crate) transient_prompt: String,
     pub(crate) prompt_text: String,
+    pub(crate) input_left_columns: usize,
 }
 
 impl PromptAck {
@@ -53,7 +55,7 @@ impl PromptAck {
             }
         }
         Ok(format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
             self.header_rows,
             u8::from(self.fold),
             u8::from(self.input_row),
@@ -62,7 +64,8 @@ impl PromptAck {
             self.right_indent,
             self.generation,
             self.transient_prompt,
-            self.prompt_text
+            self.prompt_text,
+            self.input_left_columns
         ))
     }
 
@@ -110,6 +113,11 @@ impl PromptAck {
             .next()
             .ok_or_else(|| "prompt ack has no prompt-text value".to_owned())?
             .to_owned();
+        let input_left_columns = lines
+            .next()
+            .ok_or_else(|| "prompt ack has no input-left-columns value".to_owned())?
+            .parse()
+            .map_err(|_| "prompt ack has an invalid input-left-columns value".to_owned())?;
         if lines.next().is_some() {
             return Err("prompt ack has extra lines".to_owned());
         }
@@ -123,6 +131,7 @@ impl PromptAck {
             generation,
             transient_prompt,
             prompt_text,
+            input_left_columns,
         })
     }
 }
@@ -395,9 +404,10 @@ mod tests {
             generation: 42,
             transient_prompt: "❯ ".to_owned(),
             prompt_text: "IN>".to_owned(),
+            input_left_columns: 2,
         };
         let encoded = ack.encode().expect("ack encodes");
-        assert_eq!(encoded, "3\n0\n1\n❯ \ngit \n1\n42\n❯ \nIN>\n");
+        assert_eq!(encoded, "3\n0\n1\n❯ \ngit \n1\n42\n❯ \nIN>\n2\n");
         assert_eq!(PromptAck::decode(&encoded).expect("ack decodes"), ack);
     }
 
@@ -413,6 +423,7 @@ mod tests {
             generation: 1,
             transient_prompt: "❯ ".to_owned(),
             prompt_text: String::new(),
+            input_left_columns: 0,
         };
         assert!(ack.encode().is_err());
         assert!(PromptAck::decode("1\n0\n1\n\n\n0\n").is_err());
@@ -437,9 +448,10 @@ mod tests {
             generation: 5,
             transient_prompt: String::new(),
             prompt_text: String::new(),
+            input_left_columns: 0,
         };
         let encoded = ack.encode().expect("ack encodes");
-        assert_eq!(encoded, "2\n0\n0\n\n\n0\n5\n\n\n");
+        assert_eq!(encoded, "2\n0\n0\n\n\n0\n5\n\n\n0\n");
         assert_eq!(PromptAck::decode(&encoded).expect("ack decodes"), ack);
     }
 

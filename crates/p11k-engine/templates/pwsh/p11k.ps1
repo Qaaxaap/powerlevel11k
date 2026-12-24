@@ -18,6 +18,7 @@ if (-not (Test-Path variable:global:P11kLastStatus)) { $global:P11kLastStatus = 
 if (-not (Test-Path variable:global:P11kLastDuration)) { $global:P11kLastDuration = '' }
 if (-not (Test-Path variable:global:P11kLastHistoryId)) { $global:P11kLastHistoryId = -1 }
 if (-not (Test-Path variable:global:P11kLastHistoryNumber)) { $global:P11kLastHistoryNumber = '0' }
+if (-not (Test-Path variable:global:P11kPromptColumns)) { $global:P11kPromptColumns = -1 }
 if (-not (Test-Path variable:global:P11kMarkers)) { $global:P11kMarkers = $false }
 if (-not (Test-Path variable:global:P11kPromptText)) { $global:P11kPromptText = '' }
 if (-not (Test-Path variable:global:P11kNonce)) { $global:P11kNonce = '' }
@@ -147,12 +148,35 @@ function _P11kWritePromptState([string[]]$Entries) {
 
 function _P11kWriteEditState([string]$Keymap) {
     if (-not $env:P11K_EDIT -or $global:P11kGen -le 0) { return }
+    # The in-place header repaint moves up from the cursor. It is only safe when the prompt
+    # and the whole input fit on one screen row. Non-ASCII, control characters and prompt
+    # widths we could not read are treated as unsafe so the bytes of a wrap are never guessed.
+    $P11kUnwrapped = 0
+    try {
+        if ($global:P11kPromptColumns -ge 0 -and $Host.UI.RawUI.WindowSize.Width -gt 0) {
+            [string]$P11kInput = $null
+            [int]$P11kCursor = 0
+            [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$P11kInput, [ref]$P11kCursor)
+            if ($null -eq $P11kInput) { $P11kInput = '' }
+            $P11kAscii = $true
+            foreach ($P11kChar in $P11kInput.ToCharArray()) {
+                $P11kCode = [int]$P11kChar
+                if ($P11kCode -lt 0x20 -or $P11kCode -gt 0x7e) { $P11kAscii = $false; break }
+            }
+            if ($P11kAscii -and ($global:P11kPromptColumns + $P11kInput.Length) -le [int]$Host.UI.RawUI.WindowSize.Width) {
+                $P11kUnwrapped = 1
+            }
+        }
+    } catch {
+        $P11kUnwrapped = 0
+    }
     $builder = [System.Text.StringBuilder]::new()
     foreach ($entry in @(
         "GENERATION=$($global:P11kGen)",
         "KEYMAP=$Keymap",
         'OVERWRITE=0',
-        'REGION=0'
+        'REGION=0',
+        "UNWRAPPED=$P11kUnwrapped"
     )) {
         [void]$builder.Append($entry)
         [void]$builder.Append([char]0)
@@ -287,6 +311,7 @@ function prompt {
     $P11kRows = 0
     $P11kInput = 0
     $P11kLeft = '❯ '
+    $global:P11kPromptColumns = -1
     $global:P11kFold = $false
     $global:P11kTransientPrompt = ''
     # Allow about five seconds on a loaded machine; normal prompts leave as soon as the ack is readable.
@@ -302,6 +327,9 @@ function prompt {
                 if ($P11kAckLines.Length -ge 3) { $P11kInput = [int]$P11kAckLines[2] }
                 if ($P11kInput -eq 1 -and $P11kAckLines.Length -ge 4) {
                     $P11kLeft = [string]$P11kAckLines[3]
+                }
+                if ($P11kAckLines.Length -ge 10) {
+                    $global:P11kPromptColumns = [int]$P11kAckLines[9]
                 }
                 $global:P11kFold = ([string]$P11kAckLines[1]) -eq '1'
                 $global:P11kTransientPrompt = [string]$P11kAckLines[7]

@@ -1,6 +1,7 @@
 # p11k shell layer: load the user's .zshrc, then give the prompt to p11k.
 autoload -Uz add-zsh-hook
 zmodload zsh/datetime
+zmodload zsh/zleparameter
 _p11k_prompt_end=''
 _p11k_precmd_timer() {
   _p11k_prompt_end=${EPOCHREALTIME:-}
@@ -392,11 +393,18 @@ _p11k_edit_report() {
   if [[ -n ${REGION_ACTIVE:-} && ${REGION_ACTIVE} != 0 ]]; then
     _region=1
   fi
-  local _state="${_keymap}|${_overwrite}|${_region}|${_p11k_gen}"
+  # BUFFERLINES counts the screen rows currently used by the prompt and input buffer. Only a
+  # single-row input can be repainted in place: from a wrapped row the header paint would move
+  # up into the input buffer instead of the rows above the prompt.
+  local _unwrapped=0
+  if (( ${BUFFERLINES:-0} == 1 )); then
+    _unwrapped=1
+  fi
+  local _state="${_keymap}|${_overwrite}|${_region}|${_unwrapped}|${_p11k_gen}"
   [[ "$_state" == "${_p11k_edit_last:-}" ]] && return 0
   [[ -n "${P11K_EDIT:-}" ]] || return 0
-  if ! printf 'GENERATION=%s\0KEYMAP=%s\0OVERWRITE=%s\0REGION=%s\0' \
-    "$_p11k_gen" "$_keymap" "$_overwrite" "$_region" >| "$P11K_EDIT"; then
+  if ! printf 'GENERATION=%s\0KEYMAP=%s\0OVERWRITE=%s\0REGION=%s\0UNWRAPPED=%s\0' \
+    "$_p11k_gen" "$_keymap" "$_overwrite" "$_region" "$_unwrapped" >| "$P11K_EDIT"; then
     return 0
   fi
   _p11k_edit_last=$_state

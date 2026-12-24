@@ -365,6 +365,13 @@ pub fn run() -> anyhow::Result<()> {
                         }
                         prompt_state =
                             load_edit_state(session.as_ref().ok(), &prompt_state, generation);
+                        if !edit_repaint_safe(&prompt_state) {
+                            edit_pending = false;
+                            log::debug!(
+                                "edit update: input is wrapped or unconfirmed; deferring the header repaint"
+                            );
+                            continue;
+                        }
                         if !prompt.at_prompt() {
                             edit_pending = true;
                             continue;
@@ -441,6 +448,7 @@ pub fn run() -> anyhow::Result<()> {
                         generation,
                         transient_prompt: transient_prompt.to_owned(),
                         prompt_text: String::new(),
+                        input_left_columns: 0,
                     },
                     |rendered| rendered.ack(generation, fold, transient_prompt),
                 );
@@ -490,8 +498,9 @@ pub fn run() -> anyhow::Result<()> {
                     PromptPiece::Signal(generation) => match prompt.signal(generation) {
                         SignalAction::Paint(mut rendered) => {
                             if edit_pending {
-                                if let Some(cwd) =
-                                    prompt.current_prompt_cwd().map(Path::to_path_buf)
+                                if edit_repaint_safe(&prompt_state)
+                                    && let Some(cwd) =
+                                        prompt.current_prompt_cwd().map(Path::to_path_buf)
                                     && let Some(fresh) = render_current(
                                         &config,
                                         selected_shell,
@@ -503,6 +512,7 @@ pub fn run() -> anyhow::Result<()> {
                                         &prompt_state,
                                         async_runtime.cache(),
                                     )
+                                    && fresh.header_rows <= rendered.header_rows
                                 {
                                     rendered = fresh;
                                 }
@@ -870,6 +880,10 @@ fn paint_refreshed_header(
     stdout: &mut impl Write,
     refresh: &HeaderRefresh<'_>,
 ) -> std::io::Result<()> {
+    if !async_repaint_safe(refresh.state) {
+        log::debug!("header refresh skipped: shell reports wrapped input");
+        return Ok(());
+    }
     match prompt.refresh_if_changed(|cwd| {
         render_current(
             refresh.config,
@@ -897,6 +911,18 @@ fn paint_refreshed_header(
         RefreshOutcome::Skipped | RefreshOutcome::Unchanged => {}
     }
     Ok(())
+}
+
+/// Whether an editing update may repaint the header in place. The shell must confirm that the
+/// editable input currently occupies one screen row; a missing or false field is unsafe.
+fn edit_repaint_safe(state: &PromptState) -> bool {
+    state.unwrapped() == Some(true)
+}
+
+/// Whether a refresh may repaint the header in place. Older snapshots without the field keep
+/// the previous behavior; an explicit wrapped report forbids the repaint.
+fn async_repaint_safe(state: &PromptState) -> bool {
+    state.unwrapped() != Some(false)
 }
 
 fn paint_prompt_header(
@@ -1284,5 +1310,18 @@ mod tests {
         let no_session = load_edit_state(None, &base, 2);
         assert_eq!(no_session.keymap(), Some("main"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edit_repaint_requires_confirmed_unwrapped_input() {
+        let unwrapped = PromptState::parse(b"UNWRAPPED=1\0").expect("state");
+        let wrapped = PromptState::parse(b"UNWRAPPED=0\0").expect("state");
+        let unknown = PromptState::empty();
+        assert!(edit_repaint_safe(&unwrapped));
+        assert!(!edit_repaint_safe(&wrapped));
+        assert!(!edit_repaint_safe(&unknown));
+        assert!(async_repaint_safe(&unwrapped));
+        assert!(!async_repaint_safe(&wrapped));
+        assert!(async_repaint_safe(&unknown));
     }
 }

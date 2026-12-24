@@ -123,7 +123,7 @@ through the prompt state snapshot described below. The OSC markers are for the t
 
 ## Ack
 
-The engine writes the ack atomically to `P11K_ACK`. The format is line-oriented and has nine
+The engine writes the ack atomically to `P11K_ACK`. The format is line-oriented and has ten
 lines:
 
 ```text
@@ -136,6 +136,7 @@ lines:
 <generation>
 <transient prompt>
 <prompt text>
+<input row left columns>
 ```
 
 - `header rows` is the number of rows the shell reserves above the input row. It includes blank
@@ -161,6 +162,9 @@ lines:
 - `prompt text` is the visible text of the input row's left prompt, without shell encoding. It is
   empty when there is no input row. The shell reports it as VS Code's `P;Prompt` property; the
   value must not contain a line break.
+- `input row left columns` is the visible column width of the input row's left prompt. It is
+  `0` when there is no input row. pwsh uses it with the terminal width and buffer width to
+  decide whether an edit update can repaint the header in place.
 
 The engine writes `ack.tmp` and renames it over `ack`. A failure leaves any previous ack file
 untouched. The shell reads the ack after it announces the prompt state and removes it only when
@@ -241,10 +245,11 @@ The fields are:
 | `FIRST_PROMPT` | `1` for the first prompt of the shell, `0` afterwards. |
 | `DURATION_MS` | Duration of the previous command in milliseconds. Absent on the first prompt. pwsh uses the start and end times from `Get-History`. Bash uses its DEBUG trap or a bash-preexec preexec hook; when a user DEBUG trap takes over without bash-preexec, the PS0 fallback cannot record the command start and the field is empty. |
 | `BACKGROUND_JOBS` | Number of background jobs at the prompt. fish counts jobs, not processes in a pipeline. pwsh counts running jobs only. |
-| `HISTORY_NUMBER` | Number of the previous command in the shell history. zsh uses `HISTCMD` minus one, bash uses the last history entry number, fish uses the history entry count, and pwsh uses the newest `Get-History` id. A fresh shell reports `0`; a shell that loaded a history file can start at a higher number. pwsh leaves the field empty when history is empty. |
-| `KEYMAP` | Prompt keymap name. zsh reports `viins`, `vicmd`, `vis`, `viopp` or `main` from its zle hooks; pwsh reports `viins` or `vicmd` when PSReadLine is in Vi edit mode and `main` otherwise. |
+| `HISTORY_NUMBER` | Number of the previous command in the shell history. zsh uses `HISTCMD` minus one, bash uses the last history entry number, fish uses the history entry count, and pwsh uses the newest `Get-History` id. A fresh shell reports `0`; a shell that loaded a history file can start at a higher number. pwsh reports `0` on its first prompt and leaves the field empty only when an executed command has no history entry. |
+| `KEYMAP` | Prompt keymap name. zsh reports `viins`, `vicmd`, `vis`, `viopp`, `visual` or `main` from its zle hooks; the prompt-state snapshot can still carry the initial `main` until a zle hook reports. pwsh reports `viins` or `vicmd` when PSReadLine is in Vi edit mode and `main` otherwise. |
 | `OVERWRITE` | `1` or `0` overwrite mode. zsh updates it from `$ZLE_STATE`; the other shells report `0`. |
 | `REGION` | `1` or `0` visual-region state. zsh updates it from `$REGION_ACTIVE`, mapping every nonzero value to `1`; the other shells report `0`. |
+| `UNWRAPPED` | Editing-state snapshot only: `1` when the shell confirms the prompt and editable input fit on one screen row, `0` when wrapped or unconfirmed and absent when the shell does not report it. |
 | `PER_DIRECTORY_HISTORY` | `global` or `local` when zsh has `_per_directory_history_is_global` set to a true or false value; otherwise empty. |
 
 All four shells report `PWD`, `EXIT_STATUS`, `FIRST_PROMPT`, `DURATION_MS`, `BACKGROUND_JOBS`
@@ -269,23 +274,39 @@ user edits the input line they can change without a new prompt, so zsh and pwsh 
 separate `P11K_EDIT` file (mode 0600, precreated empty by the engine). Its fields are:
 
 ```text
-GENERATION=<current prompt generation>\0KEYMAP=<keymap>\0OVERWRITE=<0|1>\0REGION=<0|1>\0
+GENERATION=<current prompt generation>\0KEYMAP=<keymap>\0OVERWRITE=<0|1>\0REGION=<0|1>\0UNWRAPPED=<0|1>\0
 ```
 
 After writing the file, the shell appends `v<TAB><generation>` to `P11K_ANNOUNCE`. The engine
 accepts the update only when the generation equals the current prompt generation and the prompt
-is still editable. It overlays `KEYMAP`, `OVERWRITE` and `REGION` on the prompt state and
-repaints the header in place. No new ack is written. A missing, malformed or stale edit snapshot
-leaves the previous editing fields in place and logs the failure reason.
+is still editable. It overlays `KEYMAP`, `OVERWRITE`, `REGION` and `UNWRAPPED` on the prompt
+state. `UNWRAPPED=1` means the shell confirms the prompt and editable input currently fit on one
+screen row. Only then does an edit update repaint the header in place; `UNWRAPPED=0` or a missing
+field updates the snapshot without repainting, so the header waits for the next safe update or
+prompt. No new ack is written. A missing, malformed or stale edit snapshot leaves the previous
+editing fields in place and logs the failure reason.
+
+The repaint restriction exists because the in-place paint moves up from the cursor by the header
+row count. From a wrapped input row that path lands in the input buffer instead of the rows above
+the prompt. A header refresh triggered by an async result or timer is skipped while the latest
+edit snapshot explicitly reports `UNWRAPPED=0`; snapshots without the field keep the previous
+behavior for compatibility.
 
 zsh wraps `zle-line-init`, `zle-keymap-select`, `zle-line-pre-redraw` and the `overwrite-mode`
-widget, and reports only when the normalized keymap, overwrite bit, region bit or generation
-changes. It uses `add-zle-hook-widget` when available and falls back to widget aliases. In Vi
-mode it normalizes the insert keymap to `viins`; `$REGION_ACTIVE` values other than zero become
-`REGION=1`. pwsh installs a PSReadLine `ViModeChangeHandler` when the edit mode is `Vi`, maps
+widget, and reports only when the normalized keymap, overwrite bit, region bit, `UNWRAPPED` or
+generation changes. `UNWRAPPED=1` is reported only when `zleparameter`'s `BUFFERLINES` is `1`.
+`BUFFERLINES` describes the last redisplay, so a deletion that returns the input to one row is
+reported on the following redraw; the stale value is never treated as safe. The template loads
+`zsh/zleparameter`; a shell where `BUFFERLINES` is unavailable reports `UNWRAPPED=0`. zsh uses
+`add-zle-hook-widget` when available and falls back to widget aliases. In Vi mode it normalizes
+the insert keymap to `viins`; `$REGION_ACTIVE` values other than zero become `REGION=1`. pwsh
+installs a PSReadLine `ViModeChangeHandler` when the edit mode is `Vi`, maps
 `InViCommandMode()` to `vicmd` and the other mode to `viins`, and leaves `main` for Emacs mode.
 In that Vi mode it sets `ViModeIndicator` to `Script` so PSReadLine invokes the handler, and
-chains a user-provided `ViModeChangeHandler` after writing the snapshot.
+chains a user-provided `ViModeChangeHandler` after writing the snapshot. pwsh reports
+`UNWRAPPED=1` only for a pure printable-ASCII buffer whose length plus the ack's input-row left
+columns fits the current terminal width; non-ASCII, control characters and unknown widths are
+reported as `0`.
 
 ## Announce
 
@@ -306,8 +327,9 @@ Three events share the FIFO:
   records the prompt's working directory for `same-dir` and leaves the editable prompt phase. A
   stale generation is ignored.
 - `v<TAB><generation>` says the shell updated the editing state for the current prompt. The
-  engine reads `P11K_EDIT`, validates its generation, updates the prompt state and repaints the
-  header without an ack. A stale generation is ignored.
+  engine reads `P11K_EDIT`, validates its generation and updates the prompt state. It repaints
+  the header without an ack only when the update reports `UNWRAPPED=1`; otherwise it defers the
+  repaint until a safe update or the next prompt. A stale generation is ignored.
 
 Prompt requests, capability and command events are processed in FIFO order. For the event-reporting
 shells the `c` event is written by the preexec/accept hook, so typeahead, Ctrl-O, custom accept
@@ -502,8 +524,10 @@ new prompt does not remove them. The earlier implementation also left a fragment
 
 Known limit: a wrapped input buffer moves the cursor off the first input row. The row removal and
 paint count rows from the input row, so an old ruler row can stay above the new prompt in that
-case. The new header and typed buffer remain correct; only the old row is left behind. These
-rows are also what ends up in scrollback when the terminal has already reflowed them.
+case. Edit updates do not repaint from a wrapped row (see Editing state snapshot), but other
+refresh paths that are not gated by an edit snapshot (for example an async result before pwsh
+has reported a wrapped edit state) can still move the header from the wrapped cursor row and
+overwrite the typed buffer.
 
 The pwsh template binds F12 to `InvokePrompt`, so F12 is reserved while p11k runs; rebinding it
 after startup disables the automatic resize redraw until the next prompt.
