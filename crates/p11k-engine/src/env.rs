@@ -26,6 +26,10 @@ use std::sync::{Arc, OnceLock};
 /// or hostile session file from allocating without bound in the event loop.
 const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 
+/// The shell writes its snapshot generation into the same NUL-terminated stream. The reader
+/// removes this entry from the environment map and keeps it as snapshot metadata.
+const ENV_GENERATION_KEY: &[u8] = b"P11K_ENV_GENERATION";
+
 /// A malformed snapshot. The error carries only a byte offset and a reason, never an entry or a
 /// value, because the value may contain secrets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +113,7 @@ impl std::error::Error for LoadError {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct EnvironmentSnapshot {
     vars: BTreeMap<Vec<u8>, Vec<u8>>,
+    generation: Option<u64>,
 }
 
 impl EnvironmentSnapshot {
@@ -129,7 +134,10 @@ impl EnvironmentSnapshot {
             }
             vars.insert(key, value.into_vec());
         }
-        Self { vars }
+        Self {
+            vars,
+            generation: None,
+        }
     }
 
     /// Parse the `KEY=VALUE\0` format written by the shell. An empty input is a valid empty map
@@ -137,8 +145,9 @@ impl EnvironmentSnapshot {
     /// always exports at least one variable and the engine precreates the file empty.
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, ParseError> {
         let mut vars = BTreeMap::new();
+        let mut generation = None;
         if bytes.is_empty() {
-            return Ok(Self { vars });
+            return Ok(Self { vars, generation });
         }
         if bytes.last() != Some(&0) {
             return Err(ParseError::MissingTrailingNul);
@@ -162,9 +171,41 @@ impl EnvironmentSnapshot {
                     offset: entry_offset,
                 });
             }
-            vars.insert(entry[..equals].to_vec(), entry[equals + 1..].to_vec());
+            let key = &entry[..equals];
+            let value = &entry[equals + 1..];
+            if key == ENV_GENERATION_KEY {
+                generation = std::str::from_utf8(value)
+                    .ok()
+                    .and_then(|text| text.parse().ok());
+            } else {
+                vars.insert(key.to_vec(), value.to_vec());
+            }
         }
-        Ok(Self { vars })
+        Ok(Self { vars, generation })
+    }
+
+    /// Return a copy with selected fields of `other` replacing or adding the same key here.
+    pub(crate) fn overlay_fields(&self, other: &Self, fields: &[&str]) -> Self {
+        let mut vars = self.vars.clone();
+        for field in fields {
+            if let Some(value) = other.get(field) {
+                vars.insert(field.as_bytes().to_vec(), value.as_bytes().to_vec());
+            }
+        }
+        Self {
+            vars,
+            generation: self.generation,
+        }
+    }
+
+    /// Whether the snapshot contains no variables at all.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.vars.is_empty()
+    }
+
+    /// The prompt generation this snapshot belongs to, when the shell reported one.
+    pub(crate) fn generation(&self) -> Option<u64> {
+        self.generation
     }
 
     /// Read and parse a snapshot file. Read errors, an empty file, an oversized file and
@@ -257,6 +298,19 @@ mod tests {
         );
         assert_eq!(snapshot.get_bytes(b"\xffKEY"), Some(OsStr::new("v")));
         assert_eq!(snapshot.get("MISSING"), None);
+    }
+
+    #[test]
+    fn parses_generation_metadata_without_exposing_it_as_a_variable() {
+        let snapshot =
+            EnvironmentSnapshot::parse(b"P11K_ENV_GENERATION=7\0A=1\0").expect("snapshot");
+        assert_eq!(snapshot.generation(), Some(7));
+        assert_eq!(snapshot.get("P11K_ENV_GENERATION"), None);
+        assert_eq!(snapshot.get_lossy("A").as_deref(), Some("1"));
+        let missing = EnvironmentSnapshot::parse(b"A=1\0").expect("snapshot");
+        assert_eq!(missing.generation(), None);
+        let invalid = EnvironmentSnapshot::parse(b"P11K_ENV_GENERATION=x\0").expect("snapshot");
+        assert_eq!(invalid.generation(), None);
     }
 
     #[test]

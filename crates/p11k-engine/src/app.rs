@@ -25,6 +25,7 @@ use crate::env::EnvironmentSnapshot;
 use crate::escape::{ESC, MarkerProtocol};
 use crate::i18n;
 use crate::logging;
+use crate::prompt_state::PromptState;
 use crate::protocol::{Announcement, Announcements, PromptAck, PromptPiece, PromptSignal};
 use crate::pty::{RawMode, tty_size};
 use crate::refresh::{PromptRefresh, RefreshOutcome, SignalAction};
@@ -241,6 +242,14 @@ pub fn run() -> anyhow::Result<()> {
     // The environment used by prompt, command and input-row renders. It starts at the
     // engine-start snapshot and is replaced from the shell's report on every prompt.
     let mut prompt_env = Arc::clone(&env_static);
+    // The shell state used by prompt, command and input-row renders. It starts empty and is
+    // replaced from the shell's state snapshot on every prompt.
+    let mut prompt_state = Arc::new(PromptState::empty());
+    // The prompt generation whose state is current. Editing updates are only accepted for it.
+    let mut prompt_generation = 0u64;
+    // An editing update can arrive before the prompt-ready signal while zle and the engine
+    // drain the same announce batch. Keep it so the signal paints the updated header.
+    let mut edit_pending = false;
     let mut async_runtime = AsyncRuntime::new().map_err(|error| {
         anyhow::anyhow!(i18n::t_args(
             "engine-async-wake-failed",
@@ -350,13 +359,45 @@ pub fn run() -> anyhow::Result<()> {
                         prompt.record_command_submitted(generation);
                         continue;
                     }
+                    Announcement::Editing(generation) => {
+                        if generation != prompt_generation {
+                            continue;
+                        }
+                        prompt_state =
+                            load_edit_state(session.as_ref().ok(), &prompt_state, generation);
+                        if !prompt.at_prompt() {
+                            edit_pending = true;
+                            continue;
+                        }
+                        edit_pending = false;
+                        if config.is_some() && selected_shell.is_some() {
+                            let refresh = HeaderRefresh {
+                                config: &config,
+                                shell: selected_shell,
+                                columns: terminal_cols,
+                                rows: terminal_rows,
+                                env: &prompt_env,
+                                env_static: &env_static,
+                                state: &prompt_state,
+                                osc,
+                                cache: async_runtime.cache(),
+                            };
+                            paint_refreshed_header(&mut prompt, &mut stdout, &refresh)?;
+                            stdout.flush()?;
+                        }
+                        continue;
+                    }
                     Announcement::Prompt(generation) => generation,
                 };
+                prompt_generation = generation;
+                edit_pending = false;
                 let cwd = child_cwd(child_pid, &mut system, &startup_cwd);
                 // The shell writes its exported environment before this announce. Read it
                 // before creating the render context so this prompt, its async plan and every
                 // later command/input-row render use the same snapshot.
-                prompt_env = load_prompt_environment(session.as_ref().ok(), &env_static);
+                prompt_env =
+                    load_prompt_environment(session.as_ref().ok(), &env_static, generation);
+                prompt_state = load_prompt_state(session.as_ref().ok(), generation);
                 let transient_mode = config
                     .as_ref()
                     .map_or(TransientPrompt::Off, |theme| theme.layout.transient_prompt);
@@ -372,7 +413,8 @@ pub fn run() -> anyhow::Result<()> {
                         terminal_rows,
                         Arc::clone(&prompt_env),
                         Arc::clone(&env_static),
-                    );
+                    )
+                    .with_prompt_state(Arc::clone(&prompt_state));
                     async_runtime.plan(theme, &context);
                 }
                 request_revision = async_runtime.cache().revision();
@@ -384,6 +426,7 @@ pub fn run() -> anyhow::Result<()> {
                     terminal_rows,
                     &prompt_env,
                     &env_static,
+                    &prompt_state,
                     async_runtime.cache(),
                 );
                 let transient_prompt = render::transient_prompt();
@@ -446,6 +489,25 @@ pub fn run() -> anyhow::Result<()> {
                     }
                     PromptPiece::Signal(generation) => match prompt.signal(generation) {
                         SignalAction::Paint(mut rendered) => {
+                            if edit_pending {
+                                if let Some(cwd) =
+                                    prompt.current_prompt_cwd().map(Path::to_path_buf)
+                                    && let Some(fresh) = render_current(
+                                        &config,
+                                        selected_shell,
+                                        &cwd,
+                                        terminal_cols,
+                                        terminal_rows,
+                                        &prompt_env,
+                                        &env_static,
+                                        &prompt_state,
+                                        async_runtime.cache(),
+                                    )
+                                {
+                                    rendered = fresh;
+                                }
+                                edit_pending = false;
+                            }
                             if rendered.columns != terminal_cols || rendered.rows != terminal_rows {
                                 match prompt.refresh(|cwd| {
                                     render_current(
@@ -456,6 +518,7 @@ pub fn run() -> anyhow::Result<()> {
                                         terminal_rows,
                                         &prompt_env,
                                         &env_static,
+                                        &prompt_state,
                                         async_runtime.cache(),
                                     )
                                 }) {
@@ -489,6 +552,7 @@ pub fn run() -> anyhow::Result<()> {
                                     rows: terminal_rows,
                                     env: &prompt_env,
                                     env_static: &env_static,
+                                    state: &prompt_state,
                                     osc,
                                     cache: async_runtime.cache(),
                                 };
@@ -506,6 +570,7 @@ pub fn run() -> anyhow::Result<()> {
                                     terminal_rows,
                                     &prompt_env,
                                     &env_static,
+                                    &prompt_state,
                                     async_runtime.cache(),
                                 )
                             }) {
@@ -548,6 +613,7 @@ pub fn run() -> anyhow::Result<()> {
                     rows: terminal_rows,
                     env: &prompt_env,
                     env_static: &env_static,
+                    state: &prompt_state,
                     osc,
                     cache: async_runtime.cache(),
                 };
@@ -567,7 +633,8 @@ pub fn run() -> anyhow::Result<()> {
                 terminal_rows,
                 Arc::clone(&prompt_env),
                 Arc::clone(&env_static),
-            );
+            )
+            .with_prompt_state(Arc::clone(&prompt_state));
             if async_runtime.fire_due(&context) {
                 let refresh = HeaderRefresh {
                     config: &config,
@@ -576,6 +643,7 @@ pub fn run() -> anyhow::Result<()> {
                     rows: terminal_rows,
                     env: &prompt_env,
                     env_static: &env_static,
+                    state: &prompt_state,
                     osc,
                     cache: async_runtime.cache(),
                 };
@@ -663,6 +731,7 @@ fn child_cwd(child_pid: Option<u32>, system: &mut Option<System>, startup_cwd: &
 fn load_prompt_environment(
     session: Option<&session::SessionDir>,
     env_static: &Arc<EnvironmentSnapshot>,
+    generation: u64,
 ) -> Arc<EnvironmentSnapshot> {
     let Some(session) = session else {
         // The session directory could not be created, so no template wrote a snapshot. The
@@ -671,13 +740,73 @@ fn load_prompt_environment(
         return Arc::clone(env_static);
     };
     match EnvironmentSnapshot::read_file(&session.env_path()) {
-        Ok(snapshot) => Arc::new(snapshot),
+        Ok(snapshot) if snapshot.generation() == Some(generation) => {
+            if snapshot.is_empty() {
+                log::warn!(
+                    "cannot use the shell environment snapshot; it has no variables: using the engine-start environment"
+                );
+                Arc::clone(env_static)
+            } else {
+                Arc::new(snapshot)
+            }
+        }
+        Ok(_) => {
+            log::warn!(
+                "cannot use the shell environment snapshot; it does not belong to this prompt generation: using the engine-start environment"
+            );
+            Arc::clone(env_static)
+        }
         Err(error) => {
             // Log only the failure kind: the snapshot contains the user's environment values.
             log::warn!(
                 "cannot use the shell environment snapshot; using the engine-start environment: {error}"
             );
             Arc::clone(env_static)
+        }
+    }
+}
+
+fn load_prompt_state(session: Option<&session::SessionDir>, generation: u64) -> Arc<PromptState> {
+    let Some(session) = session else {
+        return Arc::new(PromptState::empty());
+    };
+    match PromptState::read_file(&session.state_path()) {
+        Ok(state) if state.generation() == Some(generation) => Arc::new(state),
+        Ok(_) => {
+            log::warn!(
+                "cannot use the shell state snapshot; it does not belong to this prompt generation"
+            );
+            Arc::new(PromptState::empty())
+        }
+        Err(error) => {
+            // Log only the failure kind; the state contains paths and shell state.
+            log::warn!("cannot use the shell state snapshot; using an empty state: {error}");
+            Arc::new(PromptState::empty())
+        }
+    }
+}
+
+fn load_edit_state(
+    session: Option<&session::SessionDir>,
+    base: &Arc<PromptState>,
+    generation: u64,
+) -> Arc<PromptState> {
+    let Some(session) = session else {
+        return Arc::clone(base);
+    };
+    match PromptState::read_file(&session.edit_path()) {
+        Ok(edit) if edit.generation() == Some(generation) => Arc::new(base.with_editing(&edit)),
+        Ok(_) => {
+            log::warn!(
+                "cannot use the shell edit snapshot; it does not belong to this prompt generation"
+            );
+            Arc::clone(base)
+        }
+        Err(error) => {
+            log::warn!(
+                "cannot use the shell edit snapshot; keeping the last editing state: {error}"
+            );
+            Arc::clone(base)
         }
     }
 }
@@ -691,6 +820,7 @@ fn render_current(
     rows: u16,
     env: &Arc<EnvironmentSnapshot>,
     env_static: &Arc<EnvironmentSnapshot>,
+    state: &Arc<PromptState>,
     cache: &crate::async_runtime::AsyncCache,
 ) -> Option<render::RenderedPrompt> {
     let (Some(config), Some(shell)) = (config.as_ref(), shell) else {
@@ -703,7 +833,8 @@ fn render_current(
         rows,
         Arc::clone(env),
         Arc::clone(env_static),
-    );
+    )
+    .with_prompt_state(Arc::clone(state));
     match render::render_prompt(config, &context, cache) {
         Ok(rendered) => Some(rendered),
         Err(error) => {
@@ -725,6 +856,7 @@ struct HeaderRefresh<'a> {
     rows: u16,
     env: &'a Arc<EnvironmentSnapshot>,
     env_static: &'a Arc<EnvironmentSnapshot>,
+    state: &'a Arc<PromptState>,
     osc: MarkerProtocol,
     cache: &'a crate::async_runtime::AsyncCache,
 }
@@ -747,6 +879,7 @@ fn paint_refreshed_header(
             refresh.rows,
             refresh.env,
             refresh.env_static,
+            refresh.state,
             refresh.cache,
         )
     }) {
@@ -1011,32 +1144,145 @@ mod tests {
         );
 
         // Missing file (before any shell writes it): engine-start environment.
-        let env = load_prompt_environment(Some(&session), &env_static);
+        let env = load_prompt_environment(Some(&session), &env_static, 1);
         assert!(Arc::ptr_eq(&env, &env_static));
         assert_eq!(env.get_str("P11K_TEST_ENV"), Some("engine-start"));
 
         // Empty precreated file: the shell did not write this prompt's snapshot.
         std::fs::write(session.env_path(), b"").unwrap();
-        let env = load_prompt_environment(Some(&session), &env_static);
+        let env = load_prompt_environment(Some(&session), &env_static, 1);
         assert!(Arc::ptr_eq(&env, &env_static));
 
         // Malformed file: engine-start environment, no values in the log.
         std::fs::write(session.env_path(), b"BROKEN\0").unwrap();
-        let env = load_prompt_environment(Some(&session), &env_static);
+        let env = load_prompt_environment(Some(&session), &env_static, 1);
         assert!(Arc::ptr_eq(&env, &env_static));
 
         // Valid file: the prompt snapshot replaces the startup environment, including for a
         // variable that the prompt removed. `env_static` still carries ENGINE_ONLY.
-        std::fs::write(session.env_path(), b"P11K_TEST_ENV=prompt\0").unwrap();
-        let env = load_prompt_environment(Some(&session), &env_static);
+        std::fs::write(
+            session.env_path(),
+            b"P11K_TEST_ENV=prompt\0P11K_ENV_GENERATION=1\0",
+        )
+        .unwrap();
+        let env = load_prompt_environment(Some(&session), &env_static, 1);
         assert!(!Arc::ptr_eq(&env, &env_static));
         assert_eq!(env.get_str("P11K_TEST_ENV"), Some("prompt"));
         assert_eq!(env.get_str("ENGINE_ONLY"), None);
         assert_eq!(env_static.get_str("ENGINE_ONLY"), Some("1"));
 
-        // No session directory: the fallback is still the startup environment.
-        let env = load_prompt_environment(None, &env_static);
+        // A valid snapshot from another generation is stale and is ignored.
+        std::fs::write(
+            session.env_path(),
+            b"P11K_TEST_ENV=stale\0P11K_ENV_GENERATION=2\0",
+        )
+        .unwrap();
+        let env = load_prompt_environment(Some(&session), &env_static, 1);
         assert!(Arc::ptr_eq(&env, &env_static));
+        assert_eq!(env.get_str("P11K_TEST_ENV"), Some("engine-start"));
+
+        // A snapshot with a matching generation but no variables is rejected.
+        std::fs::write(session.env_path(), b"P11K_ENV_GENERATION=1\0").unwrap();
+        let env = load_prompt_environment(Some(&session), &env_static, 1);
+        assert!(Arc::ptr_eq(&env, &env_static));
+
+        // No session directory: the fallback is still the startup environment.
+        let env = load_prompt_environment(None, &env_static, 1);
+        assert!(Arc::ptr_eq(&env, &env_static));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prompt_state_falls_back_to_empty_and_reads_valid_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "p11k-app-state-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let session = session::SessionDir::at(dir.clone());
+
+        // Missing file: the shell did not write a state snapshot.
+        let state = load_prompt_state(Some(&session), 1);
+        assert_eq!(state.cwd(), None);
+        assert_eq!(state.exit_status(), None);
+
+        // Empty file: the shell did not finish writing the state snapshot.
+        std::fs::write(session.state_path(), b"").unwrap();
+        let state = load_prompt_state(Some(&session), 1);
+        assert_eq!(state.cwd(), None);
+
+        // Malformed file: fall back to empty.
+        std::fs::write(session.state_path(), b"PWD=/broken").unwrap();
+        let state = load_prompt_state(Some(&session), 1);
+        assert_eq!(state.cwd(), None);
+
+        // A valid file from another generation is stale and is ignored.
+        std::fs::write(
+            session.state_path(),
+            b"GENERATION=0\0PWD=/stale\0EXIT_STATUS=7\0",
+        )
+        .unwrap();
+        let state = load_prompt_state(Some(&session), 1);
+        assert_eq!(state.cwd(), None);
+
+        // Valid file for this generation: logical cwd and exit status are available.
+        std::fs::write(
+            session.state_path(),
+            b"GENERATION=1\0PWD=/logical\0EXIT_STATUS=7\0FIRST_PROMPT=0\0",
+        )
+        .unwrap();
+        let state = load_prompt_state(Some(&session), 1);
+        assert_eq!(state.cwd(), Some(PathBuf::from("/logical")));
+        assert_eq!(state.exit_status(), Some(7));
+        assert_eq!(state.first_prompt(), Some(false));
+
+        // No session directory: empty state.
+        let state = load_prompt_state(None, 1);
+        assert_eq!(state.cwd(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edit_state_requires_matching_generation_and_overlays_editing_fields() {
+        let dir = std::env::temp_dir().join(format!(
+            "p11k-app-edit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let session = session::SessionDir::at(dir.clone());
+        let base = Arc::new(
+            PromptState::parse(b"GENERATION=2\0PWD=/work\0KEYMAP=main\0").expect("base state"),
+        );
+
+        std::fs::write(
+            session.edit_path(),
+            b"GENERATION=2\0KEYMAP=vicmd\0OVERWRITE=1\0REGION=1\0",
+        )
+        .unwrap();
+        let state = load_edit_state(Some(&session), &base, 2);
+        assert_eq!(state.cwd(), Some(PathBuf::from("/work")));
+        assert_eq!(state.keymap(), Some("vicmd"));
+        assert_eq!(state.overwrite(), Some(true));
+        assert_eq!(state.region(), Some("1"));
+
+        let stale = load_edit_state(Some(&session), &base, 3);
+        assert_eq!(stale.keymap(), Some("main"));
+        assert_eq!(stale.overwrite(), None);
+
+        std::fs::write(session.edit_path(), b"BROKEN").unwrap();
+        let broken = load_edit_state(Some(&session), &base, 2);
+        assert_eq!(broken.keymap(), Some("main"));
+
+        let no_session = load_edit_state(None, &base, 2);
+        assert_eq!(no_session.keymap(), Some("main"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

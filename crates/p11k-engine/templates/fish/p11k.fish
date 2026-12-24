@@ -19,6 +19,9 @@ set -g _p11k_prompt_text ''
 set -g _p11k_markers 0
 set -g _p11k_cmd_started 0
 set -g _p11k_after_command 0
+set -g _p11k_last_status 0
+set -g _p11k_last_pipes
+set -g _p11k_last_duration ''
 set -g fish_transient_prompt 0
 set -g _p11k_osc $P11K_OSC
 if set -q P11K_OSC; set -e P11K_OSC; end
@@ -180,6 +183,24 @@ function _p11k_read_ack
 end
 
 function fish_prompt
+    set -l _p11k_status $status
+    set -l _p11k_pipes $pipestatus
+    set -l _p11k_ran $_p11k_after_command
+    set -l _p11k_duration ''
+    if test "$_p11k_ran" = 1
+        set _p11k_duration $CMD_DURATION
+        set -g _p11k_last_status $_p11k_status
+        set -g _p11k_last_pipes $_p11k_pipes
+        set -g _p11k_last_duration $_p11k_duration
+    else if test "$_p11k_gen" -gt 0
+        set _p11k_status $_p11k_last_status
+        set _p11k_pipes $_p11k_last_pipes
+        set _p11k_duration $_p11k_last_duration
+    else
+        set _p11k_status 0
+        set _p11k_pipes
+        set _p11k_duration ''
+    end
     if test "$argv[1]" = "--final-rendering"
         if test "$_p11k_markers" = 1; and test "$_p11k_fold" = 1; and test -n "$_p11k_transient"
             printf '%s%s%s' $_p11k_mark_a "$_p11k_transient" $_p11k_mark_b
@@ -245,7 +266,22 @@ function fish_prompt
     # when it handles `h`; writing it first guarantees the file belongs to this generation. A
     # shell builtin cannot preserve arbitrary bytes and NUL separators, so use `env` from PATH.
     if set -q P11K_ENV; and test -n "$P11K_ENV"
-        command env -0 > "$P11K_ENV"
+        if command env -0 > "$P11K_ENV"
+            printf 'P11K_ENV_GENERATION=%s\0' (math $_p11k_gen + 1) >> "$P11K_ENV"
+        end
+    end
+    if set -q P11K_STATE; and test -n "$P11K_STATE"
+        set -l _p11k_first 0
+        if test "$_p11k_gen" = 0
+            set _p11k_first 1
+        end
+        set -l _p11k_generation (math $_p11k_gen + 1)
+        set -l _p11k_pipes_text (string join ' ' -- $_p11k_pipes)
+        # `jobs` prints a notice to stderr when there are no jobs; count one line per job.
+        set -l _p11k_jobs (jobs 2>/dev/null | count)
+        set -l _p11k_history (count $history)
+        printf 'GENERATION=%s\0PWD=%s\0EXIT_STATUS=%s\0PIPESTATUS=%s\0FIRST_PROMPT=%s\0DURATION_MS=%s\0BACKGROUND_JOBS=%s\0HISTORY_NUMBER=%s\0KEYMAP=%s\0OVERWRITE=%s\0REGION=%s\0PER_DIRECTORY_HISTORY=%s\0' \
+            "$_p11k_generation" "$PWD" "$_p11k_status" "$_p11k_pipes_text" "$_p11k_first" "$_p11k_duration" "$_p11k_jobs" "$_p11k_history" main 0 0 '' > "$P11K_STATE"
     end
     set -g _p11k_gen (math $_p11k_gen + 1)
     rm -f "$P11K_ACK"

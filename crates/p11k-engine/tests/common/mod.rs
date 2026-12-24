@@ -282,6 +282,28 @@ impl Session {
         )
     }
 
+    /// Start a supported shell with a config, extra environment assignments, a user rc and a
+    /// fixed initial pane size.
+    pub(crate) fn start_with_config_env_rc_and_size(
+        shell: &str,
+        config: &str,
+        env: &str,
+        rc: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Self {
+        Self::spawn_with_size(
+            Some(shell),
+            Some(rc),
+            Some(env),
+            false,
+            &[(CONFIG_REL, config)],
+            None,
+            Some((cols, rows)),
+            None,
+        )
+    }
+
     /// Append the pane's raw output to `path` from now on. Screen captures do not expose OSC
     /// shell-integration sequences, so marker tests read this file instead.
     pub(crate) fn record_output(&self, path: &std::path::Path) {

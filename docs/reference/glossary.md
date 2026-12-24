@@ -27,7 +27,7 @@ The Fixed form column gives the form to use, and the forms to avoid. The Chinese
 | announce | announce | The FIFO that tells the engine the prompt is ready | Write `announce` in Chinese text, with its role in brackets at first mention. Do not write “通知文件” |
 | ack | ack | The file the engine returns to the shell, with the header row count, whether the input row exists, input-row left/right, right indent and the request generation | Write `ack` in Chinese text, with “回执” in brackets at first mention. Do not write “回执文件” |
 | state directory | 状态目录 | Persistent engine data (`$XDG_STATE_HOME/p11k/logs/`, or the platform default: `~/.local/state/p11k/` on Linux, `~/Library/Application Support/p11k/` on macOS) | Do not write “temp directory” |
-| session directory | 会话目录 | Private 0700 temporary directory for one running engine: `$XDG_RUNTIME_DIR/p11k-*` when that runtime directory is valid, otherwise the platform temporary directory; holds templates, `announce`, `ack` and `env` | Do not write “state directory” |
+| session directory | 会话目录 | Private 0700 temporary directory for one running engine: `$XDG_RUNTIME_DIR/p11k-*` when that runtime directory is valid, otherwise the platform temporary directory; holds templates, `announce`, `ack`, `env`, `state` and `edit` | Do not write “state directory” |
 | shell bootstrap | shell 启动引导 | The template that loads the rc files and starts the protocol | Do not write “startup script” |
 | wizard | 向导 | The interactive flow of `p11k configure` | Do not write “configurator” |
 

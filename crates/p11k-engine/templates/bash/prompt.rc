@@ -9,7 +9,13 @@ _p11k_transient=''
 _p11k_prompt_text=''
 _p11k_markers=0
 _p11k_prompt_status=''
+_p11k_prompt_pipes=()
 _p11k_cmd_started=0
+_p11k_cmd_start=''
+_p11k_prompt_end=''
+_p11k_last_status=0
+_p11k_last_pipes=()
+_p11k_last_duration=''
 _p11k_ble_hooked=0
 _p11k_debug_trap=0
 _p11k_functrace_changed=0
@@ -184,6 +190,7 @@ _p11k_update_ps0() {
 _p11k_preexec() {
   local _cmd=${1:-}
   _p11k_cmd_started=1
+  _p11k_cmd_start=${EPOCHREALTIME:-}
   printf 'c\t%s\n' "$_p11k_gen" >> "$P11K_ANNOUNCE"
   (( _p11k_markers )) || return 0
   if [[ $_p11k_osc == 633 ]]; then
@@ -259,6 +266,7 @@ _p11k_debug() {
   fi
   _p11k_in_command=1
   _p11k_cmd_started=1
+  _p11k_cmd_start=${EPOCHREALTIME:-}
   # BASH_COMMAND is the parsed command, but only the first simple command of a `;`/`&&` list.
   # History has the whole line when bash added the current entry; use it only when its number is
   # newer than the last prompt's entry, so HISTIGNORE and disabled history cannot reuse a stale
@@ -282,6 +290,20 @@ _p11k_debug() {
       printf '%s' "$_p11k_mark_c"
     fi
   fi
+}
+
+_p11k_epoch_micros() {
+  local value=$1 seconds fraction
+  seconds=${value%%[!0-9]*}
+  fraction=${value#"$seconds"}
+  fraction=${fraction#?}
+  fraction=${fraction//[!0-9]/}
+  if [[ -z $seconds ]]; then
+    return 1
+  fi
+  fraction="${fraction}000000"
+  fraction=${fraction:0:6}
+  _p11k_micros=$(( 10#$seconds * 1000000 + 10#$fraction ))
 }
 
 # bash.rc/login.rc enabled functrace before sourcing this file, so a DEBUG trap installed by the
@@ -313,7 +335,10 @@ unset _p11k_outer_functrace _p11k_has_debug
 shopt -u promptvars
 
 _p11k_prompt() {
-  local _p11k_status=${_p11k_prompt_status:-$?}
+  local _p11k_prev=$? _p11k_pipes=("${_p11k_prompt_pipes[@]}") _p11k_end=${_p11k_prompt_end:-${EPOCHREALTIME:-}}
+  _p11k_prompt_pipes=()
+  local _p11k_status=${_p11k_prompt_status:-$_p11k_prev}
+  local _p11k_duration_ms=''
   _p11k_prompt_status=''
   _p11k_in_prompt=1
   _p11k_in_command=0
@@ -351,7 +376,25 @@ _p11k_prompt() {
     if (( _p11k_markers )); then
       printf '%s%s\a' "$_p11k_mark_d" "$_p11k_status"
     fi
+    if [[ -n $_p11k_cmd_start && -n $_p11k_end ]] && _p11k_epoch_micros "$_p11k_cmd_start"; then
+      local _p11k_start_us=$_p11k_micros
+      if _p11k_epoch_micros "$_p11k_end" && (( _p11k_micros >= _p11k_start_us )); then
+        _p11k_duration_ms=$(( (_p11k_micros - _p11k_start_us) / 1000 ))
+      fi
+    fi
+    _p11k_last_status=$_p11k_status
+    _p11k_last_pipes=("${_p11k_pipes[@]}")
+    _p11k_last_duration=$_p11k_duration_ms
+  elif (( _p11k_gen > 0 )); then
+    _p11k_status=$_p11k_last_status
+    _p11k_pipes=("${_p11k_last_pipes[@]}")
+    _p11k_duration_ms=$_p11k_last_duration
+  else
+    _p11k_status=0
+    _p11k_pipes=()
+    _p11k_duration_ms=''
   fi
+  _p11k_cmd_start=''
   _p11k_markers=0
   _p11k_prompt_text=''
   unset P11K_ENGINE
@@ -359,7 +402,28 @@ _p11k_prompt() {
   # when it handles `h`; writing it first guarantees the file belongs to this generation. A
   # shell builtin cannot preserve arbitrary bytes and NUL separators, so use `env` from PATH.
   if [[ -n "${P11K_ENV:-}" ]]; then
-    command env -0 > "$P11K_ENV"
+    if command env -0 >| "$P11K_ENV"; then
+      printf 'P11K_ENV_GENERATION=%s\0' "$((_p11k_gen + 1))" >> "$P11K_ENV"
+    fi
+  fi
+  if [[ -n "${P11K_STATE:-}" ]]; then
+    local _p11k_first=0
+    if (( _p11k_gen == 0 )); then
+      _p11k_first=1
+    fi
+    local _p11k_jobs=0 _p11k_job
+    while IFS= read -r _p11k_job; do
+      if [[ -n $_p11k_job ]]; then
+        _p11k_jobs=$((_p11k_jobs + 1))
+      fi
+    done < <(jobs -p)
+    local _p11k_pipes_text=''
+    if (( ${#_p11k_pipes[@]} )); then
+      printf -v _p11k_pipes_text '%s ' "${_p11k_pipes[@]}"
+      _p11k_pipes_text=${_p11k_pipes_text% }
+    fi
+    printf 'GENERATION=%s\0PWD=%s\0EXIT_STATUS=%s\0PIPESTATUS=%s\0FIRST_PROMPT=%s\0DURATION_MS=%s\0BACKGROUND_JOBS=%s\0HISTORY_NUMBER=%s\0KEYMAP=%s\0OVERWRITE=%s\0REGION=%s\0PER_DIRECTORY_HISTORY=%s\0' \
+      "$((_p11k_gen + 1))" "$PWD" "$_p11k_status" "$_p11k_pipes_text" "$_p11k_first" "$_p11k_duration_ms" "$_p11k_jobs" "${_p11k_hist_num:-0}" main 0 0 '' >| "$P11K_STATE"
   fi
   _p11k_gen=$((_p11k_gen + 1))
   rm -f "$P11K_ACK"
@@ -442,9 +506,27 @@ _p11k_prompt() {
 # Capture the status before any user PROMPT_COMMAND hook can overwrite `$?`; `_p11k_prompt`
 # runs last and reports the saved value.
 _p11k_capture_status() {
-  _p11k_prompt_status=$?
+  local _status=$? _pipes=("${PIPESTATUS[@]}")
+  _p11k_prompt_status=$_status
+  _p11k_prompt_pipes=("${_pipes[@]}")
+  _p11k_prompt_end=${EPOCHREALTIME:-}
   _p11k_in_prompt=1
 }
+
+# bash-preexec owns the DEBUG trap and exposes named hooks. Registering a preexec hook gives the
+# prompt a real command start time and marks that a command ran even when history tracking is
+# disabled or ignores the command line.
+_p11k_bp_preexec() {
+  _p11k_cmd_started=1
+  _p11k_cmd_start=${EPOCHREALTIME:-}
+}
+
+if [[ -n "${bash_preexec_imported:-}" ]] && [[ $(declare -p preexec_functions 2>/dev/null) == "declare -a"* ]]; then
+  case " ${preexec_functions[*]} " in
+    (*" _p11k_bp_preexec "*) ;;
+    (*) preexec_functions+=(_p11k_bp_preexec) ;;
+  esac
+fi
 
 if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == "declare -a"* ]]; then
   PROMPT_COMMAND=(_p11k_capture_status "${PROMPT_COMMAND[@]}" _p11k_prompt)

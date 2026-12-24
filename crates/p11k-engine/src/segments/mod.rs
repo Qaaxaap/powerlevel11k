@@ -12,6 +12,7 @@ use schemars::Schema;
 
 use crate::config::raw::{IconSpec, VcsRemoteIcon};
 use crate::env::EnvironmentSnapshot;
+use crate::prompt_state::PromptState;
 use crate::shell::Shell;
 
 pub mod dir;
@@ -20,6 +21,8 @@ pub mod vcs;
 
 #[cfg(feature = "test-segments")]
 pub mod test_async;
+#[cfg(feature = "test-segments")]
+pub mod test_prompt_state;
 
 /// Everything a segment may read for one prompt. An owned snapshot so the same context can be
 /// moved to a background worker for an asynchronous segment.
@@ -37,6 +40,9 @@ pub struct RenderContext {
     /// cannot change during the session (for example `SSH_CONNECTION`) read this field instead
     /// of `env`.
     pub env_static: Arc<EnvironmentSnapshot>,
+    /// The shell state reported for this prompt. An empty state is used when the shell did not
+    /// write a state snapshot.
+    pub prompt_state: Arc<PromptState>,
 }
 
 impl RenderContext {
@@ -63,7 +69,20 @@ impl RenderContext {
             rows,
             env,
             env_static,
+            prompt_state: Arc::new(PromptState::empty()),
         }
+    }
+
+    /// Attach the prompt state snapshot read for this prompt.
+    pub fn with_prompt_state(mut self, state: Arc<PromptState>) -> Self {
+        self.prompt_state = state;
+        self
+    }
+
+    /// The logical working directory reported by the shell, falling back to the physical cwd
+    /// when the shell did not report one.
+    pub fn logical_cwd(&self) -> PathBuf {
+        self.prompt_state.cwd().unwrap_or_else(|| self.cwd.clone())
     }
 }
 
@@ -382,6 +401,7 @@ pub(crate) const TEST_SEGMENT_NAMES: &[&str] = &[
     "__test_async_late_fail",
     "__test_async_recover",
     "__test_async_ttl",
+    "__test_prompt_state",
 ];
 
 #[cfg(test)]
@@ -456,6 +476,24 @@ mod tests {
         assert!(matches!(output.states[0], Cow::Borrowed(_)));
         assert!(matches!(output.states[1], Cow::Owned(_)));
         assert_eq!(output.variables["cwd"], "/tmp");
+    }
+
+    #[test]
+    fn context_keeps_physical_cwd_and_uses_logical_cwd_from_prompt_state() {
+        let state = PromptState::parse(b"PWD=/logical\0").expect("valid state");
+        let context =
+            RenderContext::new("/physical", Shell::Zsh, 80, 24).with_prompt_state(Arc::new(state));
+        assert_eq!(context.cwd.as_path(), std::path::Path::new("/physical"));
+        assert_eq!(
+            context.logical_cwd().as_path(),
+            std::path::Path::new("/logical")
+        );
+        assert_eq!(
+            RenderContext::new("/physical", Shell::Zsh, 80, 24)
+                .logical_cwd()
+                .as_path(),
+            std::path::Path::new("/physical")
+        );
     }
 
     #[test]

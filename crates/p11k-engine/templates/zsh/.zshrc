@@ -1,4 +1,11 @@
 # p11k shell layer: load the user's .zshrc, then give the prompt to p11k.
+autoload -Uz add-zsh-hook
+zmodload zsh/datetime
+_p11k_prompt_end=''
+_p11k_precmd_timer() {
+  _p11k_prompt_end=${EPOCHREALTIME:-}
+}
+add-zsh-hook precmd _p11k_precmd_timer
 _p11k_session=${ZDOTDIR:-$HOME}
 _p11k_zdotdir=${P11K_ZDOTDIR:-$HOME}
 ZDOTDIR=$_p11k_zdotdir
@@ -8,9 +15,9 @@ elif [[ -r "$_p11k_zdotdir/.zshrc" ]]; then
   source "$_p11k_zdotdir/.zshrc"
 fi
 
-# A user precmd may set PROMPT on every prompt. Register after the user rc, so this hook runs
-# last and wins.
-autoload -Uz add-zsh-hook
+# A user precmd may set PROMPT on every prompt. The prompt hook registers after the user rc, so
+# it runs last and wins. The timer hook above registers first, so the duration ends before user
+# prompt hooks run.
 # The prompt string carries text from the theme (directories, branch names, content). With
 # prompt_subst on, zle would expand `$VAR` and run `$(...)` from that text. The engine emits
 # prompt escapes, not parameter expansions, so the option can stay off.
@@ -26,6 +33,11 @@ _p11k_transient=''
 _p11k_prompt_text=''
 _p11k_markers=0
 _p11k_cmd_started=0
+_p11k_cmd_start=''
+_p11k_last_status=0
+_p11k_last_pipes=()
+_p11k_last_duration=''
+_p11k_edit_last=''
 _p11k_ps2_original=${PS2-}
 _p11k_wrapped_ps2=''
 _p11k_env_vars=()
@@ -144,6 +156,7 @@ _p11k_emit_env() {
 # terminal uses VS Code's OSC 633) E are emitted before the command can produce output.
 _p11k_preexec() {
   _p11k_cmd_started=1
+  _p11k_cmd_start=$EPOCHREALTIME
   print -r -- "c"$'\t'"$_p11k_gen" >> "$P11K_ANNOUNCE"
   (( _p11k_markers )) || return 0
   if [[ $_p11k_osc == 633 ]]; then
@@ -154,8 +167,46 @@ _p11k_preexec() {
   fi
 }
 
+_p11k_epoch_micros() {
+  emulate -L zsh
+  local value=$1 seconds fraction
+  seconds=${value%%[^0-9]*}
+  fraction=${value#"$seconds"}
+  fraction=${fraction#?}
+  fraction=${fraction//[^0-9]/}
+  if [[ -z $seconds ]]; then
+    return 1
+  fi
+  fraction="${fraction}000000"
+  fraction=${fraction[1,6]}
+  REPLY=$(( 10#$seconds * 1000000 + 10#$fraction ))
+}
+
 _p11k_prompt() {
-  local _p11k_status=$?
+  local _p11k_status=$? _p11k_pipes=("${pipestatus[@]}")
+  local _p11k_ran=${_p11k_cmd_started:-0}
+  local _p11k_duration_ms=''
+  if (( _p11k_ran )) && [[ -n ${_p11k_cmd_start:-} && -n ${_p11k_prompt_end:-} ]]; then
+    if _p11k_epoch_micros "$_p11k_cmd_start"; then
+      local _p11k_start_us=$REPLY
+      if _p11k_epoch_micros "$_p11k_prompt_end" && (( REPLY >= _p11k_start_us )); then
+        _p11k_duration_ms=$(( (REPLY - _p11k_start_us) / 1000 ))
+      fi
+    fi
+  fi
+  if (( _p11k_ran )); then
+    _p11k_last_status=$_p11k_status
+    _p11k_last_pipes=("${_p11k_pipes[@]}")
+    _p11k_last_duration=$_p11k_duration_ms
+  elif (( _p11k_gen > 0 )); then
+    _p11k_status=$_p11k_last_status
+    _p11k_pipes=("${_p11k_last_pipes[@]}")
+    _p11k_duration_ms=$_p11k_last_duration
+  else
+    _p11k_status=0
+    _p11k_pipes=()
+    _p11k_duration_ms=''
+  fi
   if (( _p11k_cmd_started )); then
     _p11k_cmd_started=0
     if (( _p11k_markers )); then
@@ -164,12 +215,45 @@ _p11k_prompt() {
   fi
   _p11k_markers=0
   _p11k_prompt_text=''
+  _p11k_edit_last=''
   unset P11K_ENGINE
   # Snapshot the exported shell environment before announcing the prompt. The engine reads it
   # when it handles `h`; writing it first guarantees the file belongs to this generation. A
   # shell builtin cannot preserve arbitrary bytes and NUL separators, so use `env` from PATH.
   if [[ -n "${P11K_ENV:-}" ]]; then
-    command env -0 > "$P11K_ENV"
+    if command env -0 >| "$P11K_ENV"; then
+      printf 'P11K_ENV_GENERATION=%s\0' "$((_p11k_gen + 1))" >> "$P11K_ENV"
+    fi
+  fi
+  if [[ -n "${P11K_STATE:-}" ]]; then
+    local _p11k_first=0
+    if (( _p11k_gen == 0 )); then
+      _p11k_first=1
+    fi
+    local _p11k_keymap=${KEYMAP:-main}
+    local _p11k_overwrite=0
+    if [[ ${ZLE_STATE:-} == *overwrite* ]]; then
+      _p11k_overwrite=1
+    fi
+    local _p11k_region=0
+    if [[ -n ${REGION_ACTIVE:-} && ${REGION_ACTIVE} != 0 ]]; then
+      _p11k_region=1
+    fi
+    local _p11k_pdh=''
+    if (( ${+_per_directory_history_is_global} )); then
+      case ${_per_directory_history_is_global:-} in
+        (1|true|yes|on) _p11k_pdh=global ;;
+        (0|false|no|off) _p11k_pdh=local ;;
+      esac
+    fi
+    local _p11k_history=${HISTCMD:-1}
+    if (( _p11k_history > 0 )); then
+      _p11k_history=$((_p11k_history - 1))
+    else
+      _p11k_history=0
+    fi
+    printf 'GENERATION=%s\0PWD=%s\0EXIT_STATUS=%s\0PIPESTATUS=%s\0FIRST_PROMPT=%s\0DURATION_MS=%s\0BACKGROUND_JOBS=%s\0HISTORY_NUMBER=%s\0KEYMAP=%s\0OVERWRITE=%s\0REGION=%s\0PER_DIRECTORY_HISTORY=%s\0' \
+      "$((_p11k_gen + 1))" "$PWD" "$_p11k_status" "${(j: :)_p11k_pipes}" "$_p11k_first" "$_p11k_duration_ms" "${#jobstates}" "$_p11k_history" "$_p11k_keymap" "$_p11k_overwrite" "$_p11k_region" "$_p11k_pdh" >| "$P11K_STATE"
   fi
   _p11k_gen=$((_p11k_gen + 1))
   rm -f "$P11K_ACK"
@@ -285,6 +369,87 @@ if (( ! _p11k_azhw )); then
   fi
   zle -N zle-line-finish _p11k_line_finish
 fi
+
+# The editing state changes while zle owns the input line. A small snapshot is written to
+# P11K_EDIT and a `v` event wakes the engine, which repaints the header without another ack.
+_p11k_edit_report() {
+  local _keymap=${KEYMAP:-main}
+  case $_keymap in
+    (viins|vicmd|vis|viopp|visual) ;;
+    (*)
+      if [[ ${options[vi]:-off} == on ]]; then
+        _keymap=viins
+      else
+        _keymap=main
+      fi
+      ;;
+  esac
+  local _overwrite=0
+  if [[ ${ZLE_STATE:-} == *overwrite* ]]; then
+    _overwrite=1
+  fi
+  local _region=0
+  if [[ -n ${REGION_ACTIVE:-} && ${REGION_ACTIVE} != 0 ]]; then
+    _region=1
+  fi
+  local _state="${_keymap}|${_overwrite}|${_region}|${_p11k_gen}"
+  [[ "$_state" == "${_p11k_edit_last:-}" ]] && return 0
+  [[ -n "${P11K_EDIT:-}" ]] || return 0
+  if ! printf 'GENERATION=%s\0KEYMAP=%s\0OVERWRITE=%s\0REGION=%s\0' \
+    "$_p11k_gen" "$_keymap" "$_overwrite" "$_region" >| "$P11K_EDIT"; then
+    return 0
+  fi
+  _p11k_edit_last=$_state
+  print -r -- "v"$'\t'"$_p11k_gen" >> "$P11K_ANNOUNCE"
+}
+_p11k_edit_line_init() {
+  [[ ${CONTEXT:-start} == cont ]] && return 0
+  unset P11K_ENGINE
+  _p11k_edit_report
+}
+_p11k_edit_keymap_select() { _p11k_edit_report; }
+_p11k_edit_line_pre_redraw() { _p11k_edit_report; }
+
+if (( _p11k_azhw )); then
+  add-zle-hook-widget zle-line-init _p11k_edit_line_init
+  add-zle-hook-widget zle-keymap-select _p11k_edit_keymap_select
+  add-zle-hook-widget zle-line-pre-redraw _p11k_edit_line_pre_redraw
+else
+  zle -N ._p11k_prev_edit_line_init _p11k_noop
+  zle -N ._p11k_prev_edit_keymap_select _p11k_noop
+  zle -N ._p11k_prev_edit_line_pre_redraw _p11k_noop
+  if [[ -n "${widgets[zle-line-init]:-}" ]]; then
+    zle -A zle-line-init ._p11k_prev_edit_line_init
+  fi
+  if [[ -n "${widgets[zle-keymap-select]:-}" ]]; then
+    zle -A zle-keymap-select ._p11k_prev_edit_keymap_select
+  fi
+  if [[ -n "${widgets[zle-line-pre-redraw]:-}" ]]; then
+    zle -A zle-line-pre-redraw ._p11k_prev_edit_line_pre_redraw
+  fi
+  _p11k_edit_line_init_wrapped() {
+    zle ._p11k_prev_edit_line_init -- "$@"
+    _p11k_edit_line_init
+  }
+  _p11k_edit_keymap_select_wrapped() {
+    zle ._p11k_prev_edit_keymap_select -- "$@"
+    _p11k_edit_keymap_select
+  }
+  _p11k_edit_line_pre_redraw_wrapped() {
+    zle ._p11k_prev_edit_line_pre_redraw -- "$@"
+    _p11k_edit_line_pre_redraw
+  }
+  zle -N zle-line-init _p11k_edit_line_init_wrapped
+  zle -N zle-keymap-select _p11k_edit_keymap_select_wrapped
+  zle -N zle-line-pre-redraw _p11k_edit_line_pre_redraw_wrapped
+fi
+
+_p11k_overwrite_mode() {
+  zle ._p11k_prev_overwrite_mode -- "$@"
+  _p11k_edit_report
+}
+zle -A overwrite-mode ._p11k_prev_overwrite_mode
+zle -N overwrite-mode _p11k_overwrite_mode
 
 # A login shell reads .zlogin and .zlogout after .zshrc. Restore the user's ZDOTDIR so those
 # files come from the user directory, not the engine directory.

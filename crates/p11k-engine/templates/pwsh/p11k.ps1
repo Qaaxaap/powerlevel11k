@@ -14,15 +14,19 @@ if (-not (Test-Path variable:global:P11kFold)) { $global:P11kFold = $false }
 if (-not (Test-Path variable:global:P11kTransientPrompt)) { $global:P11kTransientPrompt = '' }
 if (-not (Test-Path variable:global:P11kTransient)) { $global:P11kTransient = $false }
 if (-not (Test-Path variable:global:P11kCmdStarted)) { $global:P11kCmdStarted = $false }
+if (-not (Test-Path variable:global:P11kLastStatus)) { $global:P11kLastStatus = 0 }
+if (-not (Test-Path variable:global:P11kLastDuration)) { $global:P11kLastDuration = '' }
+if (-not (Test-Path variable:global:P11kLastHistoryId)) { $global:P11kLastHistoryId = -1 }
+if (-not (Test-Path variable:global:P11kLastHistoryNumber)) { $global:P11kLastHistoryNumber = '0' }
 if (-not (Test-Path variable:global:P11kMarkers)) { $global:P11kMarkers = $false }
 if (-not (Test-Path variable:global:P11kPromptText)) { $global:P11kPromptText = '' }
 if (-not (Test-Path variable:global:P11kNonce)) { $global:P11kNonce = '' }
 if (-not (Test-Path variable:global:P11kEnvVars)) { $global:P11kEnvVars = @() }
-$global:P11kOsc = if ($env:P11K_OSC -eq '633') { '633' } else { '133' }
-Remove-Item Env:P11K_OSC -ErrorAction SilentlyContinue
-Remove-Item Env:VSCODE_INJECTION -ErrorAction SilentlyContinue
+$global:P11kOsc = if ((Test-Path Env:P11K_OSC) -and $env:P11K_OSC -eq '633') { '633' } else { '133' }
+if (Test-Path Env:P11K_OSC) { Remove-Item Env:P11K_OSC }
+if (Test-Path Env:VSCODE_INJECTION) { Remove-Item Env:VSCODE_INJECTION }
 if ($env:VSCODE_NONCE) { $global:P11kNonce = [string]$env:VSCODE_NONCE }
-Remove-Item Env:VSCODE_NONCE -ErrorAction SilentlyContinue
+if (Test-Path Env:VSCODE_NONCE) { Remove-Item Env:VSCODE_NONCE }
 if ($global:P11kOsc -eq '633' -and $env:VSCODE_SHELL_ENV_REPORTING) {
     foreach ($P11kName in ([string]$env:VSCODE_SHELL_ENV_REPORTING -split ',')) {
         if ($P11kName -match '^[A-Za-z_][A-Za-z0-9_]*$') {
@@ -30,7 +34,7 @@ if ($global:P11kOsc -eq '633' -and $env:VSCODE_SHELL_ENV_REPORTING) {
         }
     }
 }
-Remove-Item Env:VSCODE_SHELL_ENV_REPORTING -ErrorAction SilentlyContinue
+if (Test-Path Env:VSCODE_SHELL_ENV_REPORTING) { Remove-Item Env:VSCODE_SHELL_ENV_REPORTING }
 if ($global:P11kOsc -eq '633') {
     $global:P11kMarkA = "`e]633;A`a"
     $global:P11kMarkB = "`e]633;B`a"
@@ -108,6 +112,8 @@ function _P11kWriteShellEnv {
         if ($process.ExitCode -ne 0) {
             throw "env -0 exited with code $($process.ExitCode)"
         }
+        $generationBytes = [System.Text.Encoding]::UTF8.GetBytes("P11K_ENV_GENERATION=$($global:P11kGen + 1)`0")
+        $buffer.Write($generationBytes, 0, $generationBytes.Length)
         [System.IO.File]::WriteAllBytes($env:P11K_ENV, $buffer.ToArray())
     } finally {
         $process.Dispose()
@@ -129,28 +135,53 @@ function _P11kWriteEnv {
     [Console]::Out.Write("`e]633;$end`a")
 }
 
+function _P11kWritePromptState([string[]]$Entries) {
+    if (-not $env:P11K_STATE) { return }
+    $builder = [System.Text.StringBuilder]::new()
+    foreach ($entry in $Entries) {
+        [void]$builder.Append($entry)
+        [void]$builder.Append([char]0)
+    }
+    [System.IO.File]::WriteAllBytes($env:P11K_STATE, [System.Text.Encoding]::UTF8.GetBytes($builder.ToString()))
+}
+
+function _P11kWriteEditState([string]$Keymap) {
+    if (-not $env:P11K_EDIT -or $global:P11kGen -le 0) { return }
+    $builder = [System.Text.StringBuilder]::new()
+    foreach ($entry in @(
+        "GENERATION=$($global:P11kGen)",
+        "KEYMAP=$Keymap",
+        'OVERWRITE=0',
+        'REGION=0'
+    )) {
+        [void]$builder.Append($entry)
+        [void]$builder.Append([char]0)
+    }
+    [System.IO.File]::WriteAllBytes($env:P11K_EDIT, [System.Text.Encoding]::UTF8.GetBytes($builder.ToString()))
+    [IO.File]::AppendAllText($env:P11K_ANNOUNCE, "v`t$($global:P11kGen)`n")
+}
+
 if ($env:P11K_ANNOUNCE) {
     [IO.File]::AppendAllText($env:P11K_ANNOUNCE, "e`t1`n")
 }
 
 function prompt {
     $P11kCommandOk = $?
+    $P11kLastExitCode = $global:LASTEXITCODE
+    $P11kWasCommand = $global:P11kCmdStarted
+    $global:P11kCmdStarted = $false
     if ($global:P11kTransient) {
         $global:P11kTransient = $false
         return "$global:P11kMarkA$global:P11kTransientPrompt$global:P11kMarkB"
     }
-    if ($global:P11kCmdStarted) {
-        $global:P11kCmdStarted = $false
-        if ($global:P11kMarkers) {
-            # VS Code's own prompt uses `[int]!$?`, so 0 and 1 are the two decoration states.
-            # Using $LASTEXITCODE here would report a stale native exit code after a failed cmdlet.
-            $P11kStatus = if ($P11kCommandOk) { 0 } else { 1 }
-            [Console]::Out.Write("$global:P11kMarkD$P11kStatus`a")
-        }
+    if ($P11kWasCommand -and $global:P11kMarkers) {
+        # VS Code's own prompt uses `[int]!$?`, so 0 and 1 are the two decoration states.
+        $P11kDStatus = if ($P11kCommandOk) { 0 } else { 1 }
+        [Console]::Out.Write("$global:P11kMarkD$P11kDStatus`a")
     }
     $global:P11kMarkers = $false
     $global:P11kPromptText = ''
-    Remove-Item Env:P11K_ENGINE -ErrorAction SilentlyContinue
+    if (Test-Path Env:P11K_ENGINE) { Remove-Item Env:P11K_ENGINE }
     [Environment]::CurrentDirectory = $PWD.Path
     $P11kRedraw = $global:P11kRedraw
     $global:P11kRedraw = $false
@@ -163,6 +194,90 @@ function prompt {
         _P11kWriteShellEnv
     } catch {
         [Console]::Error.WriteLine("p11k: cannot write the environment snapshot: $($_.Exception.Message)")
+    }
+    if ($env:P11K_STATE) {
+        try {
+            $P11kFirst = if ($global:P11kGen -eq 0) { '1' } else { '0' }
+            $P11kHistoryItems = @(Get-History -ErrorAction SilentlyContinue -Count 1)
+            $P11kLastCommand = if ($P11kHistoryItems.Count -gt 0) { $P11kHistoryItems[0] } else { $null }
+            $P11kExecuted = $false
+            if ($global:P11kGen -gt 0) {
+                $P11kExecuted = $P11kWasCommand
+                if ($null -ne $P11kLastCommand -and $P11kLastCommand.Id -ne $global:P11kLastHistoryId) {
+                    $global:P11kLastHistoryId = $P11kLastCommand.Id
+                    $P11kExecuted = $true
+                }
+            } else {
+                $global:P11kLastHistoryId = if ($null -ne $P11kLastCommand) { $P11kLastCommand.Id } else { -1 }
+            }
+            if ($P11kExecuted) {
+                $P11kHistory = if ($null -ne $P11kLastCommand) { [string]$P11kLastCommand.Id } else { '' }
+                $global:P11kLastHistoryNumber = $P11kHistory
+            } else {
+                $P11kHistory = $global:P11kLastHistoryNumber
+            }
+            if ($P11kExecuted) {
+                $P11kStatus = 0
+                if (-not $P11kCommandOk) {
+                    $P11kErrorInvocation = $null
+                    if ($null -ne $P11kLastCommand) {
+                        foreach ($P11kError in $global:Error) {
+                            if ($null -eq $P11kError) { continue }
+                            $P11kInvocation = $P11kError.InvocationInfo
+                            if ($null -ne $P11kInvocation -and $P11kInvocation.HistoryId -eq $P11kLastCommand.Id) {
+                                $P11kErrorInvocation = $P11kInvocation
+                                break
+                            }
+                        }
+                    }
+                    if ($null -ne $P11kErrorInvocation -and $null -ne $P11kLastCommand -and $P11kErrorInvocation.HistoryId -eq $P11kLastCommand.Id) {
+                        $P11kStatus = 1
+                    } elseif ($P11kLastExitCode -is [int] -and $P11kLastExitCode -ne 0) {
+                        $P11kStatus = $P11kLastExitCode
+                    } else {
+                        $P11kStatus = 1
+                    }
+                }
+                $P11kDuration = ''
+                if ($null -ne $P11kLastCommand -and $null -ne $P11kLastCommand.StartExecutionTime -and $null -ne $P11kLastCommand.EndExecutionTime) {
+                    $P11kElapsed = ($P11kLastCommand.EndExecutionTime - $P11kLastCommand.StartExecutionTime).TotalMilliseconds
+                    if ($P11kElapsed -ge 0) {
+                        $P11kDuration = [string][math]::Round($P11kElapsed)
+                    }
+                }
+                $global:P11kLastStatus = $P11kStatus
+                $global:P11kLastDuration = $P11kDuration
+            } elseif ($global:P11kGen -eq 0) {
+                $P11kStatus = 0
+                $P11kDuration = ''
+            } else {
+                $P11kStatus = $global:P11kLastStatus
+                $P11kDuration = $global:P11kLastDuration
+            }
+            $P11kJobs = [string]@(Get-Job -State Running -ErrorAction SilentlyContinue).Count
+            $P11kKeymap = 'main'
+            if (Get-Command Set-PSReadLineOption -ErrorAction SilentlyContinue) {
+                if ((Get-PSReadLineOption).EditMode -eq 'Vi') {
+                    $P11kKeymap = if ([Microsoft.PowerShell.PSConsoleReadLine]::InViCommandMode()) { 'vicmd' } else { 'viins' }
+                }
+            }
+            _P11kWritePromptState @(
+                "GENERATION=$($global:P11kGen + 1)",
+                "PWD=$($PWD.Path)",
+                "EXIT_STATUS=$P11kStatus",
+                'PIPESTATUS=',
+                "FIRST_PROMPT=$P11kFirst",
+                "DURATION_MS=$P11kDuration",
+                "BACKGROUND_JOBS=$P11kJobs",
+                "HISTORY_NUMBER=$P11kHistory",
+                "KEYMAP=$P11kKeymap",
+                'OVERWRITE=0',
+                'REGION=0',
+                'PER_DIRECTORY_HISTORY='
+            )
+        } catch {
+            [Console]::Error.WriteLine("p11k: cannot write the prompt state snapshot: $($_.Exception.Message)")
+        }
     }
     $global:P11kGen = [int]$global:P11kGen + 1
     if ([IO.File]::Exists($P11kAck)) { [IO.File]::Delete($P11kAck) }
@@ -216,7 +331,16 @@ function prompt {
         Set-PSReadLineOption -ExtraPromptLineCount $P11kExtraRows
     }
     $P11kSuffix = if ($P11kAcked -and $global:P11kMarkers) { $global:P11kMarkB } else { '' }
-    "$P11kLead$P11kSignal$P11kLeft$P11kSuffix"
+    $P11kPrompt = "$P11kLead$P11kSignal$P11kLeft$P11kSuffix"
+    $P11kPrompt
+    $global:LASTEXITCODE = $P11kLastExitCode
+    if ($global:? -ne $P11kCommandOk) {
+        if ($P11kCommandOk) {
+            $null = 1 + 1
+        } else {
+            Write-Error '' -ErrorAction Ignore
+        }
+    }
 }
 
 # PSReadLine has no resize event. The engine sends F12 after a resize at the prompt. The handler
@@ -224,6 +348,22 @@ function prompt {
 # and prints only rows a taller terminal added; the engine paints the new header over the old one
 # in place, and InvokePrompt redraws the current input without submitting it.
 if (Get-Command Set-PSReadLineKeyHandler -ErrorAction SilentlyContinue) {
+    $P11kReadLineOptions = Get-PSReadLineOption
+    if ($P11kReadLineOptions.EditMode -eq 'Vi') {
+        $global:P11kOriginalViModeHandler = $P11kReadLineOptions.ViModeChangeHandler
+        Set-PSReadLineOption -ViModeIndicator Script -ViModeChangeHandler {
+            param($mode)
+            $P11kKeymap = if ([Microsoft.PowerShell.PSConsoleReadLine]::InViCommandMode()) { 'vicmd' } else { 'viins' }
+            try {
+                _P11kWriteEditState $P11kKeymap
+            } catch {
+                [Console]::Error.WriteLine("p11k: cannot write the edit state snapshot: $($_.Exception.Message)")
+            }
+            if ($null -ne $global:P11kOriginalViModeHandler) {
+                & $global:P11kOriginalViModeHandler $mode
+            }
+        }
+    }
     # PSConsoleHostReadLine is the common acceptance point for Enter, Ctrl+O/AcceptAndGetNext and
     # custom AcceptLine bindings. Wrapping it emits E/C and the command-submitted event for every
     # accepted command line, not only for the Enter key.
@@ -243,8 +383,8 @@ if (Get-Command Set-PSReadLineKeyHandler -ErrorAction SilentlyContinue) {
                         [Console]::Out.Write($global:P11kMarkC)
                     }
                     [Console]::Out.Flush()
-                    $global:P11kCmdStarted = $true
                 }
+                $global:P11kCmdStarted = $true
             }
             $P11kLine
         }

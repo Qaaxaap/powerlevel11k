@@ -183,6 +183,9 @@
                   # The bash + ble.sh transient prompt path loads ble.sh from the test environment;
                   # plain bash has no transient prompt.
                   blesh
+                  # The prompt-state tests load the real bash-preexec library to exercise the
+                  # preexec hook registration instead of a stand-in.
+                  bash-preexec
                 ])
                 ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux (
                   with pkgs;
@@ -208,6 +211,7 @@
                 export P11K_TEST_ZSH_AUTOCOMPLETE=${pkgs.zsh-autocomplete}/share/zsh-autocomplete/zsh-autocomplete.plugin.zsh
                 export P11K_TEST_ZSH_SYNTAX_HIGHLIGHTING=${pkgs.zsh-syntax-highlighting}/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
                 export P11K_TEST_BLESH=${pkgs.blesh}/share/blesh/ble.sh
+                export P11K_TEST_BASH_PREEXEC=${pkgs.bash-preexec}/share/bash/bash-preexec.sh
               '';
               RUST_BACKTRACE = "1";
             }
@@ -310,6 +314,7 @@
                 zsh-autocomplete
                 zsh-syntax-highlighting
                 blesh
+                bash-preexec
               ]
             );
             preCheck = ''
@@ -324,6 +329,7 @@
               export P11K_TEST_ZSH_AUTOCOMPLETE=${pkgs.zsh-autocomplete}/share/zsh-autocomplete/zsh-autocomplete.plugin.zsh
               export P11K_TEST_ZSH_SYNTAX_HIGHLIGHTING=${pkgs.zsh-syntax-highlighting}/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
               export P11K_TEST_BLESH=${pkgs.blesh}/share/blesh/ble.sh
+              export P11K_TEST_BASH_PREEXEC=${pkgs.bash-preexec}/share/bash/bash-preexec.sh
               export HOME=$TMPDIR
               git config --global user.email "ci@example.com"
               git config --global user.name "CI"

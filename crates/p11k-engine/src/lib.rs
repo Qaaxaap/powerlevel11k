@@ -11,6 +11,7 @@ pub mod icons;
 mod logging;
 mod paths;
 mod pipe;
+pub mod prompt_state;
 mod protocol;
 mod pty;
 mod refresh;

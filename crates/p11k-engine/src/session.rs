@@ -68,6 +68,18 @@ impl SessionDir {
         self.dir.join("env")
     }
 
+    /// The shell-state snapshot the shell writes before announcing each prompt. The engine
+    /// precreates it empty with mode 0600, like the environment snapshot.
+    pub fn state_path(&self) -> PathBuf {
+        self.dir.join("state")
+    }
+
+    /// The editing-state snapshot written by zle hooks when the keymap, overwrite flag or visual
+    /// region changes. The engine precreates it empty with mode 0600.
+    pub fn edit_path(&self) -> PathBuf {
+        self.dir.join("edit")
+    }
+
     #[cfg(test)]
     pub(crate) fn at(dir: PathBuf) -> Self {
         Self { dir, _temp: None }
@@ -122,7 +134,9 @@ fn prepare_session(temp: tempfile::TempDir) -> std::io::Result<SessionDir> {
     let dir = temp.path().to_path_buf();
     install_templates(&dir)?;
     make_fifo(&dir.join("announce"))?;
-    make_env_file(&dir.join("env"))?;
+    make_snapshot_file(&dir.join("env"))?;
+    make_snapshot_file(&dir.join("state"))?;
+    make_snapshot_file(&dir.join("edit"))?;
     Ok(SessionDir {
         dir,
         _temp: Some(temp),
@@ -141,10 +155,10 @@ fn session_dir_in(base: &Path) -> std::io::Result<SessionDir> {
     prepare_session(temp)
 }
 
-/// Precreate the environment snapshot file with mode 0600 so the shell's redirection keeps that
-/// mode when it truncates the file on each prompt. An empty file is the fallback marker when a
-/// shell cannot write the snapshot.
-fn make_env_file(path: &Path) -> std::io::Result<()> {
+/// Precreate the environment and prompt-state snapshot files with mode 0600 so the shell's
+/// redirection keeps that mode when it truncates the file on each prompt. An empty file is the
+/// fallback marker when a shell cannot write the snapshot.
+fn make_snapshot_file(path: &Path) -> std::io::Result<()> {
     rustix::fs::openat(
         CWD,
         path,
@@ -217,6 +231,14 @@ mod tests {
         assert!(dir.starts_with(base.path()));
         let env = session.env_path();
         let metadata = std::fs::metadata(&env).expect("snapshot file exists");
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        assert_eq!(metadata.len(), 0);
+        let state = session.state_path();
+        let metadata = std::fs::metadata(&state).expect("state file exists");
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        assert_eq!(metadata.len(), 0);
+        let edit = session.edit_path();
+        let metadata = std::fs::metadata(&edit).expect("edit file exists");
         assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
         assert_eq!(metadata.len(), 0);
         let announce = std::fs::symlink_metadata(session.announce_path()).expect("announce");

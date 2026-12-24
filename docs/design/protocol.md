@@ -118,8 +118,8 @@ therefore assumes the terminal reflows on width changes (see the known limits).
 
 The engine's prompt-ready signal (`OSC 1337 ; p11k ; p ; gen`) is a separate protocol. The engine
 removes that signal from the forwarded stream; OSC 133/633 markers are forwarded to the terminal.
-The engine does not read the shell's exit status or command line yet; those markers are for the
-terminal.
+The engine does not read the command line; exit status and the related prompt state arrive
+through the prompt state snapshot described below. The OSC markers are for the terminal.
 
 ## Ack
 
@@ -184,6 +184,11 @@ The format is one NUL-terminated `KEY=VALUE` record per variable:
 KEY1=VALUE1\0KEY2=VALUE2\0
 ```
 
+The shell appends one generation record after the exported environment:
+`P11K_ENV_GENERATION=<generation>\0`. The reader removes this record from the environment map
+and keeps it as snapshot metadata, so no segment or `{env:...}` template can observe it. The
+value is the generation of the prompt announce that follows the write.
+
 A key cannot contain `=` or NUL. A value may contain `=`, newlines and non-UTF-8 bytes; only NUL
 is impossible in a Unix environment entry. Duplicate keys keep the last entry, and entry order is
 unspecified. zsh, bash and fish run `env -0` from PATH with the file as stdout (resolved through
@@ -199,11 +204,12 @@ the header, the input row, the async plan and every async worker job for that pr
 a running command and for the next input row keep the last prompt snapshot until the next prompt
 replaces it.
 
-An empty file is not a valid snapshot. A missing, unreadable, empty or malformed file makes the
-engine log the failure reason (never a key or value) and use the environment inherited at engine
-start for that prompt. Supported shells always write the file; the fallback covers a failed write
-or a session without templates. If a user unsets `P11K_ENV`, the shell skips the write and the
-previous file remains; the engine cannot distinguish that stale snapshot from a current one.
+An empty file is not a valid snapshot. A missing, unreadable, empty or malformed file, a
+snapshot with no variables, or a generation that does not match the prompt announce, makes the
+engine log the failure reason (never a key or value) and use the environment inherited at
+engine start for that prompt. Supported shells append the generation record only after
+`env -0` succeeds, so a failed environment write cannot pass validation. The fallback covers a
+failed write, an unset `P11K_ENV`, or a session without templates.
 
 The snapshot is the full exported shell environment at the prompt. It includes the p11k session
 variables that remain exported at that point (`P11K_ACK`, `P11K_ANNOUNCE`, `P11K_ENV`,
@@ -212,16 +218,86 @@ injection variables before the snapshot, as they did before. The snapshot stays 
 directory, is removed with it on a clean exit, and never appears on the terminal. A crash leaves
 it in the runtime or temporary directory, which the OS clears at logout or reboot.
 
+## Prompt state snapshot
+
+Prompt-time segments need shell state that is not exported: the logical working directory, exit
+status, pipeline statuses, command duration, background jobs, history number and prompt-editing
+state. `P11K_STATE` names a separate file in the session directory (mode 0600, precreated empty
+by the engine). Before writing the announce, the shell writes this file after the environment
+snapshot. The format is the same NUL-terminated record format:
+
+```text
+FIELD1=VALUE1\0FIELD2=VALUE2\0
+```
+
+The fields are:
+
+| Field | Meaning |
+| --- | --- |
+| `GENERATION` | The prompt generation this snapshot belongs to. The engine uses the snapshot only when it matches the announce generation. |
+| `PWD` | Logical working directory (`$PWD`) |
+| `EXIT_STATUS` | Exit status of the previous command; `0` on the first prompt. A prompt without a command, such as a redraw or an empty line, keeps the last command's status. pwsh reports `0` for a successful command, `1` for a PowerShell error that belongs to the last history command, and the native `$LASTEXITCODE` for a failed external command. In bash, when a user DEBUG trap takes over DEBUG without bash-preexec and a command is not added to history (disabled history or `HISTIGNORE`), the shell cannot detect that the command ran and keeps the previous status. |
+| `PIPESTATUS` | Pipeline statuses separated by spaces. zsh, bash and fish report them; the first prompt is empty. pwsh leaves the field empty. |
+| `FIRST_PROMPT` | `1` for the first prompt of the shell, `0` afterwards. |
+| `DURATION_MS` | Duration of the previous command in milliseconds. Absent on the first prompt. pwsh uses the start and end times from `Get-History`. Bash uses its DEBUG trap or a bash-preexec preexec hook; when a user DEBUG trap takes over without bash-preexec, the PS0 fallback cannot record the command start and the field is empty. |
+| `BACKGROUND_JOBS` | Number of background jobs at the prompt. fish counts jobs, not processes in a pipeline. pwsh counts running jobs only. |
+| `HISTORY_NUMBER` | Number of the previous command in the shell history. zsh uses `HISTCMD` minus one, bash uses the last history entry number, fish uses the history entry count, and pwsh uses the newest `Get-History` id. A fresh shell reports `0`; a shell that loaded a history file can start at a higher number. pwsh leaves the field empty when history is empty. |
+| `KEYMAP` | Prompt keymap name. zsh reports `viins`, `vicmd`, `vis`, `viopp` or `main` from its zle hooks; pwsh reports `viins` or `vicmd` when PSReadLine is in Vi edit mode and `main` otherwise. |
+| `OVERWRITE` | `1` or `0` overwrite mode. zsh updates it from `$ZLE_STATE`; the other shells report `0`. |
+| `REGION` | `1` or `0` visual-region state. zsh updates it from `$REGION_ACTIVE`, mapping every nonzero value to `1`; the other shells report `0`. |
+| `PER_DIRECTORY_HISTORY` | `global` or `local` when zsh has `_per_directory_history_is_global` set to a true or false value; otherwise empty. |
+
+All four shells report `PWD`, `EXIT_STATUS`, `FIRST_PROMPT`, `DURATION_MS`, `BACKGROUND_JOBS`
+and `HISTORY_NUMBER`. The value of `PWD` is the logical path from the shell, which can differ
+from the engine's physical cwd after a symlink.
+
+The engine parses the file when it handles `Prompt(generation)`, before planning asynchronous
+segments or creating that prompt's `RenderContext`. The parsed state is available as
+`RenderContext.prompt_state`; the physical cwd remains `RenderContext.cwd`. Renders for a running
+command and for the next input row keep the last prompt state until the next prompt replaces it.
+
+The engine uses a snapshot only when its `GENERATION` matches the announce generation. A
+missing, empty or malformed file, a generation mismatch, or a state written by an older prompt
+makes the engine log the failure reason (never a field value) and use an empty state for that
+prompt. Supported shells always write the file; the fallback covers a failed write, an unset
+`P11K_STATE`, or a session without templates.
+
+## Editing state snapshot
+
+The editing fields in `P11K_STATE` describe the prompt at the moment it is printed. While the
+user edits the input line they can change without a new prompt, so zsh and pwsh also update the
+separate `P11K_EDIT` file (mode 0600, precreated empty by the engine). Its fields are:
+
+```text
+GENERATION=<current prompt generation>\0KEYMAP=<keymap>\0OVERWRITE=<0|1>\0REGION=<0|1>\0
+```
+
+After writing the file, the shell appends `v<TAB><generation>` to `P11K_ANNOUNCE`. The engine
+accepts the update only when the generation equals the current prompt generation and the prompt
+is still editable. It overlays `KEYMAP`, `OVERWRITE` and `REGION` on the prompt state and
+repaints the header in place. No new ack is written. A missing, malformed or stale edit snapshot
+leaves the previous editing fields in place and logs the failure reason.
+
+zsh wraps `zle-line-init`, `zle-keymap-select`, `zle-line-pre-redraw` and the `overwrite-mode`
+widget, and reports only when the normalized keymap, overwrite bit, region bit or generation
+changes. It uses `add-zle-hook-widget` when available and falls back to widget aliases. In Vi
+mode it normalizes the insert keymap to `viins`; `$REGION_ACTIVE` values other than zero become
+`REGION=1`. pwsh installs a PSReadLine `ViModeChangeHandler` when the edit mode is `Vi`, maps
+`InViCommandMode()` to `vicmd` and the other mode to `viins`, and leaves `main` for Emacs mode.
+In that Vi mode it sets `ViModeIndicator` to `Script` so PSReadLine invokes the handler, and
+chains a user-provided `ViModeChangeHandler` after writing the snapshot.
+
 ## Announce
 
 The shell increments a per-session generation for each prompt and writes `h<TAB><generation>` to
-the `P11K_ANNOUNCE` FIFO. Before that write it writes the environment snapshot for the same prompt
-(see Environment snapshot). The engine renders the prompt for that generation and writes an ack
-with the same generation. The shell ignores an ack whose generation does not match its current
-request and keeps waiting; it removes stale ack files before announcing. Unknown lines are ignored
-so a newer shell can add messages without breaking an older engine.
+the `P11K_ANNOUNCE` FIFO. Before that write it writes the environment snapshot and the prompt
+state snapshot for the same prompt (see Environment snapshot and Prompt state snapshot). The
+engine renders the prompt for that generation and writes an ack with the same generation. The
+shell ignores an ack whose generation does not match its current request and keeps waiting; it
+removes stale ack files before announcing. Unknown lines are ignored so a newer shell can add
+messages without breaking an older engine.
 
-Two lifecycle events share the FIFO:
+Three events share the FIFO:
 
 - `e<TAB><0|1>` says whether this shell reports command submission from a preexec/accept hook.
   zsh, fish, pwsh, bash with ble.sh and plain bash while its `DEBUG` trap owns `DEBUG` send `1`;
@@ -229,6 +305,9 @@ Two lifecycle events share the FIFO:
 - `c<TAB><generation>` says the shell really submitted a command for that prompt. The engine
   records the prompt's working directory for `same-dir` and leaves the editable prompt phase. A
   stale generation is ignored.
+- `v<TAB><generation>` says the shell updated the editing state for the current prompt. The
+  engine reads `P11K_EDIT`, validates its generation, updates the prompt state and repaints the
+  header without an ack. A stale generation is ignored.
 
 Prompt requests, capability and command events are processed in FIFO order. For the event-reporting
 shells the `c` event is written by the preexec/accept hook, so typeahead, Ctrl-O, custom accept
@@ -286,8 +365,8 @@ markers, and `C`/`D` follow from the same preexec/postexec hooks as a normal pro
 ## Order
 
 ```text
-shell writes the exported-environment snapshot, increments the generation and announces prompt state
-→ engine reads the snapshot, renders header and input row for that generation
+shell writes the exported-environment and prompt-state snapshots, increments the generation and announces prompt state
+→ engine reads both snapshots, renders header and input row for that generation
 → engine writes the ack with the same generation
 → shell accepts the matching ack and installs the prompt strings
 → shell prints the reserved rows, the prompt-ready signal with the generation, the input row and B
@@ -493,9 +572,9 @@ terminal.
 
 Known limit: the prompt-ready signal (`OSC 1337 ; p11k ; p ; gen`) and shell integration markers are
 separate protocols. The engine removes the p11k signal from the forwarded stream; OSC 133/633
-markers are forwarded to the terminal. The engine still uses the input stream for `.same-dir`
-Ctrl-C handling and for plain bash fallback; it does not consume exit status or command lines
-from the shell yet.
+markers are forwarded to the terminal. Prompt state such as exit status and pipeline statuses
+comes from `P11K_STATE`; the engine still uses the input stream for `.same-dir` Ctrl-C handling
+and for plain bash fallback, and it does not consume command lines from the shell yet.
 
 The 633 wire sequences are covered by `tests/osc.rs`, which records the raw pty output. The
 resize cases include a burst of width changes after commands with a typed buffer, during a running

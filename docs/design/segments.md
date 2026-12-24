@@ -47,7 +47,9 @@ implementation and the generated documentation do not drift.
   target.
 - **Data source**: `announce` is a shell prompt/header announcement, `hook` is a
   shell hook or keymap event, `env` is the prompt-time environment snapshot written by
-  the shell before each prompt announcement, `env-static` is inherited at engine start,
+  the shell before each prompt announcement, `state` is the prompt-time shell state snapshot
+  written before the same announcement, `edit` is the live editing state written by zle and
+  PSReadLine hooks and announced with `v`, `env-static` is inherited at engine start,
   `gitstatus` is the in-process git status scanner for `vcs` (the gitstatusd-compatible
   daemon was removed in the rewrite), `sysinfo` is the `sysinfo` crate, `jiff`
   is date/time formatting, `clock` is the system time and zone, `file` is a
@@ -208,13 +210,15 @@ this table means that prompt-time snapshot; `env-static` means a value that is
 safe to inherit at engine start, such as `SSH_CONNECTION`. The snapshot format
 and fallback rules are in [protocol.md](protocol.md#environment-snapshot).
 
-The prompt payload still needs to carry at least the cwd, exit status,
-`pipestatus`, command duration, jobs, history, user/host, root/remote/sudo
-state and the vi keymap (including the visual region and overwrite state) for
-the remaining segments. Keymap and resize are header events; an async result is
-another header event. The old p11k announce channel (`h` for header state, `r`
-for resize, `v` for the vi keymap) is a reference for the event model, not a
-wire-format commitment.
+The prompt state snapshot carries the logical cwd, exit status, `pipestatus`, command
+duration, background jobs, history number and per-directory-history mode
+([protocol.md](protocol.md#prompt-state-snapshot)). Live keymap, overwrite and region changes
+arrive through the `edit` snapshot and the `v` announce event; the engine repaints the header
+without a new ack ([protocol.md](protocol.md#editing-state-snapshot)). User/host/root/remote/sudo
+identity is not part of that snapshot yet. A snapshot from another generation is ignored.
+Keymap and resize are header events; an async result is another header event. The old p11k
+announce channel (`h` for header state, `r` for resize, `v` for the vi keymap) is a reference
+for the event model, not a wire-format commitment.
 
 `prompt_char` uses the keymap, the visual-region flag and the overwrite flag to
 select `OK_VIVIS`/`ERROR_VIVIS` and `OK_VIOWR`/`ERROR_VIOWR`. `VIOWR` is used
@@ -230,9 +234,10 @@ variable list: the shapes of future segments are not fixed at shell startup, and
 a full map needs no negotiation when the layout changes. It is NUL-separated
 `KEY=VALUE` entries, so newlines, `=` and non-UTF-8 values survive; each shell
 writes it before `h`, and the engine replaces the prompt snapshot on every
-prompt. The remaining payload fields still need their own producer, escaping,
-ordering and invalidation rules; the old p11k announce was tab-separated, so a
-new protocol must not copy that format unchanged.
+prompt. The prompt state snapshot uses the same record format and is written after
+the environment snapshot and before `h`; its generation must match the announce generation.
+The old p11k announce was tab-separated, so a new protocol must not copy that format
+unchanged.
 
 ## Time and locale
 

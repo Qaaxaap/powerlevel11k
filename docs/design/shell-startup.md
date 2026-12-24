@@ -4,7 +4,7 @@ p11k starts the inner shell from a per-session template directory. The templates
 
 ## Template directory
 
-A nested engine under VSCodium treats `USER_ZDOTDIR` as leaked state when it names the current outer session, the inherited `ZDOTDIR`, or a p11k legacy/new run directory (by template marker or run-directory name); it then uses `P11K_ZDOTDIR` or the home directory instead. The templates are embedded with `include_str!` and written to a private session directory at startup. The directory is created by `tempfile` with mode 0700 under `$XDG_RUNTIME_DIR` when that is a valid, accessible runtime directory (checked by the `xdg` crate), and otherwise in the platform temporary directory (a per-user `$TMPDIR` on macOS; `$TMPDIR` or `/tmp` on Linux). The name is random (`p11k-...`), so several engines never collide. The directory holds the shell templates, the `announce` FIFO, `ack` and the environment snapshot (`env`, mode 0600). The templates have to exist on disk: zsh's `ZDOTDIR` is a directory of fixed file names, and bash's `--rcfile` needs a file path. The state directory (`$XDG_STATE_HOME/p11k/`, or the platform default) is used only for logs.
+A nested engine under VSCodium treats `USER_ZDOTDIR` as leaked state when it names the current outer session, the inherited `ZDOTDIR`, or a p11k legacy/new run directory (by template marker or run-directory name); it then uses `P11K_ZDOTDIR` or the home directory instead. The templates are embedded with `include_str!` and written to a private session directory at startup. The directory is created by `tempfile` with mode 0700 under `$XDG_RUNTIME_DIR` when that is a valid, accessible runtime directory (checked by the `xdg` crate), and otherwise in the platform temporary directory (a per-user `$TMPDIR` on macOS; `$TMPDIR` or `/tmp` on Linux). The name is random (`p11k-...`), so several engines never collide. The directory holds the shell templates, the `announce` FIFO, `ack`, the environment snapshot (`env`, mode 0600), the prompt state snapshot (`state`, mode 0600) and the editing state snapshot (`edit`, mode 0600). The templates have to exist on disk: zsh's `ZDOTDIR` is a directory of fixed file names, and bash's `--rcfile` needs a file path. The state directory (`$XDG_STATE_HOME/p11k/`, or the platform default) is used only for logs.
 
 The templates are grouped by shell:
 
@@ -80,6 +80,8 @@ Login: `pwsh -Login` has to be the first argument. On Linux it runs `/etc/profil
 | `P11K_PWSH_INIT` | pwsh startup script path, read by pwsh |
 | `P11K_ENGINE` | recursion marker, cleared by the prompt hook |
 | `P11K_ENV` | exported-environment snapshot written before each prompt (`ack`, `announce` and `env` are the session files) |
+| `P11K_EDIT` | editing-state snapshot written by zsh zle hooks and the pwsh PSReadLine handler (`edit` is the session file; see [protocol](protocol.md#editing-state-snapshot)) |
+| `P11K_STATE` | prompt-state snapshot written before each prompt (`state` is the session file; see [protocol](protocol.md#prompt-state-snapshot)) |
 | `P11K_LOG_FILE` | session log path |
 
 ## Limits

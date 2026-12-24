@@ -18,6 +18,7 @@ use crate::session::SessionDir;
 pub(crate) const SESSION_VARS: &[&str] = &[
     "P11K_ACK",
     "P11K_ANNOUNCE",
+    "P11K_EDIT",
     "P11K_ENGINE",
     "P11K_ENGINE_PID",
     "P11K_ENGINE_SESSION",
@@ -33,6 +34,7 @@ pub(crate) const SESSION_VARS: &[&str] = &[
     "P11K_PWSH_INIT",
     "P11K_RC",
     "P11K_SHELL",
+    "P11K_STATE",
     "P11K_TRANSIENT_PROMPT",
     "P11K_USER_PROFILE",
     "P11K_USER_ZSHRC",
@@ -246,6 +248,8 @@ pub fn command(
         cmd.env("P11K_ACK", session.ack_path());
         cmd.env("P11K_ANNOUNCE", session.announce_path());
         cmd.env("P11K_ENV", session.env_path());
+        cmd.env("P11K_STATE", session.state_path());
+        cmd.env("P11K_EDIT", session.edit_path());
         cmd.env("P11K_ENGINE_SESSION", session.path());
         cmd.env("P11K_SHELL", shell.name());
     }
@@ -440,6 +444,14 @@ mod tests {
         assert_eq!(fish.get_env("P11K_ENGINE_SESSION"), Some(base.as_os_str()));
         assert_eq!(fish.get_env("P11K_ACK"), Some(base.join("ack").as_os_str()));
         assert_eq!(fish.get_env("P11K_ENV"), Some(base.join("env").as_os_str()));
+        assert_eq!(
+            fish.get_env("P11K_STATE"),
+            Some(base.join("state").as_os_str())
+        );
+        assert_eq!(
+            fish.get_env("P11K_EDIT"),
+            Some(base.join("edit").as_os_str())
+        );
         assert!(
             fish.get_argv()
                 .iter()
@@ -588,6 +600,14 @@ mod tests {
         assert_eq!(zsh.get_env("P11K_ENGINE_SESSION"), Some(base.as_os_str()));
         assert_eq!(zsh.get_env("P11K_ACK"), Some(base.join("ack").as_os_str()));
         assert_eq!(zsh.get_env("P11K_ENV"), Some(base.join("env").as_os_str()));
+        assert_eq!(
+            zsh.get_env("P11K_STATE"),
+            Some(base.join("state").as_os_str())
+        );
+        assert_eq!(
+            zsh.get_env("P11K_EDIT"),
+            Some(base.join("edit").as_os_str())
+        );
         assert_eq!(zsh.get_env("P11K_LOGIN"), None);
     }
 
@@ -596,6 +616,7 @@ mod tests {
         for name in [
             "P11K_ACK",
             "P11K_ANNOUNCE",
+            "P11K_EDIT",
             "P11K_ENGINE_SESSION",
             "P11K_ENV",
             "P11K_FISH_INIT",
@@ -603,6 +624,7 @@ mod tests {
             "P11K_OSC",
             "P11K_PWSH_INIT",
             "P11K_RC",
+            "P11K_STATE",
             "P11K_ZDOTDIR",
         ] {
             assert!(SESSION_VARS.contains(&name), "{name}");

@@ -136,6 +136,9 @@ pub(crate) enum Announcement {
     /// Enter read by the engine, this event is emitted by the shell's preexec hook, so typeahead,
     /// multi-line continuations and custom accept widgets cannot fabricate or lose it.
     CommandSubmitted(u64),
+    /// `v\t<generation>`: the shell updated the prompt-editing state for this generation. The
+    /// engine reads the edit-state snapshot and repaints the header without a new ack.
+    Editing(u64),
     /// `e\t<0|1>`: this shell reports command lifecycle events (and therefore prefexec-based
     /// command submission) or not. Bash has no preexec hook without a line editor such as ble.sh.
     ShellEvents(bool),
@@ -167,6 +170,10 @@ impl Announcements {
                     && let Some(generation) = parse_generation(rest)
                 {
                     self.events.push(Announcement::CommandSubmitted(generation));
+                } else if let Some(rest) = self.pending.strip_prefix(b"v\t")
+                    && let Some(generation) = parse_generation(rest)
+                {
+                    self.events.push(Announcement::Editing(generation));
                 } else if self.pending == b"e\t1" {
                     self.events.push(Announcement::ShellEvents(true));
                 } else if self.pending == b"e\t0" {
@@ -459,6 +466,8 @@ mod tests {
                 Announcement::Prompt(11),
             ]
         );
+        events.push(b"v\t12\nv\tx\n");
+        assert_eq!(events.take_events(), vec![Announcement::Editing(12)]);
         assert!(events.take_events().is_empty());
     }
 }
