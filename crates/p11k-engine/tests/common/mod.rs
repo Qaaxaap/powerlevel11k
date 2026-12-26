@@ -492,6 +492,30 @@ impl Session {
         tmux(&self.socket, &["send-keys", "-t", SESSION, "-l", text]);
     }
 
+    /// Send text inside the terminal's bracketed-paste markers as raw bytes.
+    pub(crate) fn send_bracketed_paste(&self, text: &str) {
+        let mut args: Vec<String> = ["send-keys", "-t", SESSION, "-H"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        for byte in [0x1b, b'[', b'2', b'0', b'0', b'~'] {
+            args.push(format!("{byte:02x}"));
+        }
+        for byte in text.bytes() {
+            args.push(format!("{byte:02x}"));
+        }
+        for byte in [0x1b, b'[', b'2', b'0', b'1', b'~'] {
+            args.push(format!("{byte:02x}"));
+        }
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = tmux(&self.socket, &refs);
+        assert!(
+            out.status.success(),
+            "send bracketed paste failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
     /// Send a named tmux key such as `Enter` or `C-o` without typing literal text.
     pub(crate) fn send_key(&self, key: &str) {
         tmux(&self.socket, &["send-keys", "-t", SESSION, key]);

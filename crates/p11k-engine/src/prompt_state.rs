@@ -64,10 +64,9 @@ impl PromptState {
     /// Return a copy with the editing fields from `edit` overlaid on this prompt state.
     pub fn with_editing(&self, edit: &Self) -> Self {
         Self {
-            snapshot: self.snapshot.overlay_fields(
-                &edit.snapshot,
-                &["KEYMAP", "OVERWRITE", "REGION", "UNWRAPPED"],
-            ),
+            snapshot: self
+                .snapshot
+                .overlay_fields(&edit.snapshot, &["KEYMAP", "OVERWRITE", "REGION"]),
         }
     }
 
@@ -144,13 +143,6 @@ impl PromptState {
     /// Whether a visual region is active. Empty when the shell does not report it.
     pub fn region(&self) -> Option<&str> {
         self.string("REGION")
-    }
-
-    /// Whether the shell confirms the editable input currently occupies one screen row.
-    /// Absent when the shell does not report it; only `Some(true)` permits an in-place header
-    /// repaint while editing.
-    pub fn unwrapped(&self) -> Option<bool> {
-        self.boolean("UNWRAPPED")
     }
 
     /// The per-directory-history mode, `global` or `local`. Empty when unavailable.
@@ -303,14 +295,6 @@ mod tests {
     }
 
     #[test]
-    fn unwrapped_is_a_boolean_and_absent_when_unreported() {
-        assert_eq!(state(&[("UNWRAPPED", "1")]).unwrapped(), Some(true));
-        assert_eq!(state(&[("UNWRAPPED", "0")]).unwrapped(), Some(false));
-        assert_eq!(state(&[("UNWRAPPED", "x")]).unwrapped(), None);
-        assert_eq!(state(&[]).unwrapped(), None);
-    }
-
-    #[test]
     fn file_reader_handles_empty_oversized_and_valid_files() {
         let dir = temp_dir("reader");
         let empty = dir.join("empty");
@@ -352,7 +336,6 @@ mod tests {
             ("KEYMAP", "main"),
             ("OVERWRITE", "0"),
             ("REGION", "0"),
-            ("UNWRAPPED", "0"),
         ]);
         let edit = state(&[
             ("GENERATION", "3"),
@@ -361,7 +344,6 @@ mod tests {
             ("KEYMAP", "vicmd"),
             ("OVERWRITE", "1"),
             ("REGION", "1"),
-            ("UNWRAPPED", "1"),
         ]);
         let merged = base.with_editing(&edit);
         assert_eq!(merged.cwd(), Some(PathBuf::from("/work")));
@@ -369,6 +351,5 @@ mod tests {
         assert_eq!(merged.keymap(), Some("vicmd"));
         assert_eq!(merged.overwrite(), Some(true));
         assert_eq!(merged.region(), Some("1"));
-        assert_eq!(merged.unwrapped(), Some(true));
     }
 }

@@ -19,6 +19,7 @@ set -g _p11k_prompt_text ''
 set -g _p11k_markers 0
 set -g _p11k_cmd_started 0
 set -g _p11k_after_command 0
+set -g _p11k_fallback_repaint 0
 set -g _p11k_last_status 0
 set -g _p11k_last_pipes
 set -g _p11k_last_duration ''
@@ -224,6 +225,8 @@ function fish_prompt
         end
     end
     set -l _resized 0
+    set -l _old_cols "$_p11k_last_cols"
+    set -l _old_rows "$_p11k_last_rows"
     if test "$_cols" != "$_p11k_last_cols"; or test "$_rows" != "$_p11k_last_rows"
         set _resized 1
     end
@@ -246,7 +249,33 @@ function fish_prompt
             set _old_left "$_p11k_left"
         end
         printf '\r'
-        if test "$_p11k_rows" -gt 0
+        # Fish's screen reset leaves the cursor on the first input row only when the input
+        # before the cursor fits there. When the input has wrapped, the reset cursor already
+        # accounts for the header rows; printing them again would move the new prompt down and
+        # leave the old header above it. The F12 fallback repaint also prints no header rows.
+        # The engine then removes the previous header rows and paints the header above the new
+        # prompt row.
+        set -l _wrapped 0
+        if test -n "$_cols"
+            set -l _buffer (commandline)
+            set -l _cursor (commandline -C)
+            set -l _before (string sub -l $_cursor -- "$_buffer")
+            set -l _prefix (math (string length --visible -- "$_old_left") + (string length --visible -- "$_before"))
+            if test $_prefix -gt $_cols
+                set _wrapped 1
+            end
+        end
+        if test $_wrapped -eq 1; and test "$_p11k_fallback_repaint" != 1; and test -n "$_old_cols"
+            set -g _p11k_last_cols $_old_cols
+            set -g _p11k_last_rows $_old_rows
+            return
+        end
+        set -l _print_rows 1
+        if test "$_p11k_fallback_repaint" = 1
+            set _print_rows 0
+            set -g _p11k_fallback_repaint 0
+        end
+        if test $_print_rows -eq 1; and test "$_p11k_rows" -gt 0
             printf '\n%.0s' (seq 1 $_p11k_rows)
         end
         # The engine repaints the header and its A for a prompt-visible redraw; fish adds the
@@ -340,3 +369,18 @@ function fish_right_prompt
         end
     end
 end
+
+function _p11k_redraw_on_resize
+    if test "$_p11k_prompted" != 1
+        return
+    end
+    set -l _size (stty size | string split ' ')
+    if test (count $_size) -ge 2
+        if test "$_size[2]" != "$_p11k_last_cols"; or test "$_size[1]" != "$_p11k_last_rows"
+            set -g _p11k_fallback_repaint 1
+            commandline -f repaint
+        end
+    end
+end
+
+bind \e\[24~ _p11k_redraw_on_resize

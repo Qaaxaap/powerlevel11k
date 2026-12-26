@@ -399,7 +399,7 @@ fn zsh_falls_back_to_widget_aliases_without_add_zle_hook_widget() {
 }
 
 #[test]
-fn zsh_wrapped_edit_state_does_not_repaint_the_header() {
+fn zsh_wrapped_edit_state_repaints_above_the_wrapped_input() {
     let rc = "setopt vi";
     let session =
         Session::start_with_config_env_rc_and_size("zsh", CONFIG, utf8_locale_env(), rc, 300, 15);
@@ -417,10 +417,13 @@ fn zsh_wrapped_edit_state_does_not_repaint_the_header() {
     );
 
     session.send_key("Escape");
-    // The wrapped edit event must leave the header and typed buffer alone. A repaint from
-    // the last wrapped input row moves up into the first input row.
-    let screen = session.wait_until(Duration::from_secs(2), |screen| {
-        state_count(screen) != 1 || count_char(screen, 'Z') != 400
+    // The cursor is below the first input row. The repaint moves up past both the header and
+    // the extra input rows, so the header updates without touching the typed buffer.
+    let screen = session.wait_until(Duration::from_secs(10), |screen| {
+        state_count(screen) == 1
+            && count_char(screen, 'Z') == 400
+            && state_field(screen, "keymap").as_deref() == Some("vicmd")
+            && prompt_after_state(screen)
     });
     assert_eq!(
         state_count(&screen),
@@ -434,19 +437,12 @@ fn zsh_wrapped_edit_state_does_not_repaint_the_header() {
     );
     assert_eq!(
         field(&screen, "keymap"),
-        "viins",
-        "the header was repainted from wrapped input; screen: {screen:?}"
+        "vicmd",
+        "the header did not update from wrapped input; screen: {screen:?}"
     );
 
-    // Clearing the line makes the input row safe to repaint; the pending keymap update
-    // must now reach the header without a new prompt. zsh's BUFFERLINES describes the last
-    // redisplay, so one more key lets the pre-redraw hook observe the cleared row.
+    // Clearing the wrapped line keeps the header and empties the input row.
     session.send_text("0D");
-    let screen = session.wait_until(Duration::from_secs(10), |screen| {
-        count_char(screen, 'Z') == 0
-    });
-    assert_eq!(count_char(&screen, 'Z'), 0);
-    session.send_text("0");
     let screen = session.wait_until(Duration::from_secs(10), |screen| {
         count_char(screen, 'Z') == 0
             && state_count(screen) == 1
@@ -470,7 +466,7 @@ fn zsh_wrapped_edit_state_does_not_repaint_the_header() {
 }
 
 #[test]
-fn pwsh_wrapped_edit_state_does_not_repaint_the_header() {
+fn pwsh_wrapped_edit_state_repaints_above_the_wrapped_input() {
     let rc = "Set-PSReadLineOption -EditMode Vi";
     let session =
         Session::start_with_config_env_rc_and_size("pwsh", CONFIG, utf8_locale_env(), rc, 300, 15);
@@ -488,8 +484,11 @@ fn pwsh_wrapped_edit_state_does_not_repaint_the_header() {
     );
 
     session.send_key("Escape");
-    let screen = session.wait_until(Duration::from_secs(2), |screen| {
-        state_count(screen) != 1 || count_char(screen, 'Z') != 400
+    let screen = session.wait_until(Duration::from_secs(10), |screen| {
+        state_count(screen) == 1
+            && count_char(screen, 'Z') == 400
+            && state_field(screen, "keymap").as_deref() == Some("vicmd")
+            && prompt_after_state(screen)
     });
     assert_eq!(
         state_count(&screen),
@@ -503,22 +502,15 @@ fn pwsh_wrapped_edit_state_does_not_repaint_the_header() {
     );
     assert_eq!(
         field(&screen, "keymap"),
-        "viins",
-        "the header was repainted from wrapped input; screen: {screen:?}"
+        "vicmd",
+        "the header did not update from wrapped input; screen: {screen:?}"
     );
 
-    // PSReadLine reports edits on mode changes. Clear the line, then toggle modes so the
-    // handler sees an empty input line and the pending keymap reaches the header.
+    // Clearing the wrapped line keeps the header and empties the input row.
     session.send_text("0D");
     let screen = session.wait_until(Duration::from_secs(10), |screen| {
         count_char(screen, 'Z') == 0
-    });
-    assert_eq!(count_char(&screen, 'Z'), 0);
-    session.send_text("i");
-    wait_for_edit(&session, "keymap", "viins");
-    session.send_key("Escape");
-    let screen = session.wait_until(Duration::from_secs(10), |screen| {
-        state_count(screen) == 1
+            && state_count(screen) == 1
             && state_field(screen, "keymap").as_deref() == Some("vicmd")
             && prompt_after_state(screen)
     });

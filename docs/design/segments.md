@@ -212,11 +212,10 @@ and fallback rules are in [protocol.md](protocol.md#environment-snapshot).
 
 The prompt state snapshot carries the logical cwd, exit status, `pipestatus`, command
 duration, background jobs, history number and per-directory-history mode
-([protocol.md](protocol.md#prompt-state-snapshot)). Live keymap, overwrite, region and
-input-row wrap changes arrive through the `edit` snapshot and the `v` announce event; the
-engine repaints the header without a new ack only when the input row is confirmed unwrapped
-([protocol.md](protocol.md#editing-state-snapshot)). User/host/root/remote/sudo identity is
-not part of that snapshot yet. A snapshot from another generation is ignored.
+([protocol.md](protocol.md#prompt-state-snapshot)). Live keymap, overwrite and region changes
+arrive through the `edit` snapshot and the `v` announce event; the engine repaints the header
+without a new ack ([protocol.md](protocol.md#editing-state-snapshot)). User/host/root/remote/sudo
+identity is not part of that snapshot yet. A snapshot from another generation is ignored.
 Keymap and resize are header events; an async result is another header event. The old p11k
 announce channel (`h` for header state, `r` for resize, `v` for the vi keymap) is a reference
 for the event model, not a wire-format commitment.
@@ -406,17 +405,18 @@ non-repository or a disabled workdir) stays hidden while pending instead of show
 placeholder.
 
 An asynchronous result is another header event. While the prompt is visible, a changed result
-re-renders the current prompt and repaints the header in place through the existing refresh path;
-the input row is not touched. The in-place path compares the rendered header rows, content and
-geometry with the header already on screen and skips the terminal write when they are identical,
-as the previous async git result path did. Shell redraws such as Ctrl-L and `zle reset-prompt`
-still paint unconditionally because the terminal rows may have been cleared. A result that arrives before the prompt signal or while a command
-runs updates the cache without painting; the prompt paint or the next prompt uses it. The one
-exception is a visible prompt re-request (bash + ble.sh startup redraw, pwsh F12): that prompt is
-already on screen and no command was submitted, so a result may repaint before the re-request's
-prompt signal. A result that changes the header row count reports that a new handshake is needed
-and paints nothing; the next prompt carries the new rows. Input-row async refresh remains out of
-scope: the input row stays a prompt-time snapshot.
+re-renders the current prompt and repaints the header in place through the existing refresh path,
+using the tracked cursor offset so the input row is not touched even when it wraps; the offset is
+computed by the same grapheme-aware terminal cursor model as prompt-time refreshes. The in-place
+path compares the rendered header rows, content and geometry with the header already on screen
+and skips the terminal write when they are identical, as the previous async git result path did.
+Shell redraws such as Ctrl-L and `zle reset-prompt` still paint unconditionally because the
+terminal rows may have been cleared. A result that arrives before the prompt signal or while a
+command runs updates the cache without painting; the prompt paint or the next prompt uses it.
+The one exception is a visible prompt re-request (bash + ble.sh startup redraw, pwsh F12): that
+prompt is already on screen and no command was submitted, so a result may repaint before the
+re-request's prompt signal. A result that changes the header row count reports that a new
+handshake is needed and paints nothing; the next prompt carries the new rows.
 
 A prompt re-request while the current prompt is already visible (bash + ble.sh startup redraw,
 pwsh F12) keeps the current prompt phase when the new ack reserves no more rows than the painted

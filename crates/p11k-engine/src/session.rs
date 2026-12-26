@@ -314,12 +314,11 @@ mod tests {
             generation: 7,
             transient_prompt: "❯ ".to_owned(),
             prompt_text: "❯ ".to_owned(),
-            input_left_columns: 2,
         };
         session.write_ack(&ack).expect("write the ack");
         assert_eq!(
             std::fs::read_to_string(base.path().join("ack")).unwrap(),
-            "4\n0\n1\n❯ \ngit \n2\n7\n❯ \n❯ \n2\n"
+            "4\n0\n1\n❯ \ngit \n2\n7\n❯ \n❯ \n"
         );
         assert!(!base.path().join("ack.tmp").exists());
     }
@@ -340,7 +339,6 @@ mod tests {
             generation: 3,
             transient_prompt: "❯ ".to_owned(),
             prompt_text: "❯ ".to_owned(),
-            input_left_columns: 2,
         };
         session.write_ack(&valid).expect("write the valid ack");
         let invalid = PromptAck {
@@ -350,7 +348,7 @@ mod tests {
         assert!(session.write_ack(&invalid).is_err());
         assert_eq!(
             std::fs::read_to_string(base.path().join("ack")).unwrap(),
-            "2\n0\n1\n❯ \n\n1\n3\n❯ \n❯ \n2\n"
+            "2\n0\n1\n❯ \n\n1\n3\n❯ \n❯ \n"
         );
         assert!(!base.path().join("ack.tmp").exists());
     }

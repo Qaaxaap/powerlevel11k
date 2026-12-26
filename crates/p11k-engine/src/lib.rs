@@ -20,5 +20,6 @@ pub mod segments;
 mod session;
 pub mod shell;
 mod terminal;
+mod terminal_state;
 
 pub use app::{run, run_main};

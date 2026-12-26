@@ -11,26 +11,38 @@ use super::row::StyledRow;
 /// restore the cursor to the input line.
 ///
 /// The shell has printed one blank row per reserved header line followed by the prompt-ready
-/// signal. The cursor is on the input row, so moving up `rows.len()` lines lands on the first
-/// header row. Every row ends with `\r\n`; `\r` cancels a pending wrap when a row fills the
-/// terminal width, so the next row starts on the next physical line. With no header rows the
-/// input row itself is the prompt start, so the marker is written without moving.
+/// signal. When the cursor is on the first input row, moving up `rows.len()` lines lands on the
+/// first header row; `below` adds the rows the cursor moved down along a wrapped input line, so
+/// the paint still starts at the header top and restores the cursor to its original position.
+/// Every row ends with `\r\n`; `\r` cancels a pending wrap when a row fills the terminal width,
+/// so the next row starts on the next physical line. With no header rows the first input row
+/// itself is the prompt start; the marker is written there without moving when `below` is zero.
 ///
 /// The marker is written on every paint, not only on the first prompt request: a pwsh F12 redraw
 /// leaves the prompt in place, Ctrl-L clears the screen, and a resize repaint draws a new layout.
 /// Rewriting the marker at the top row keeps terminal prompt tracking pointed at the rows that
-/// are actually drawn.
+/// are actually drawn. A carriage return precedes the marker because terminals that treat
+/// `133;A` as a semantic prompt start (Ghostty) move the cursor down when it arrives in a
+/// non-zero column.
 pub(crate) fn paint_header(
     stdout: &mut impl Write,
     rows: &[StyledRow],
     protocol: MarkerProtocol,
+    below: usize,
 ) -> std::io::Result<()> {
     let prompt_start = protocol.prompt_start();
     if rows.is_empty() {
-        return stdout.write_all(prompt_start.as_bytes());
+        if below == 0 {
+            return write!(stdout, "\r{}", prompt_start);
+        }
+        write!(stdout, "{SAVE_CURSOR}{CSI}{below}A")?;
+        write!(stdout, "\r{}", prompt_start)?;
+        return write!(stdout, "{RESTORE_CURSOR}");
     }
-    write!(stdout, "{SAVE_CURSOR}{CSI}{}A", rows.len())?;
-    stdout.write_all(prompt_start.as_bytes())?;
+    write!(stdout, "{SAVE_CURSOR}{CSI}{}A", rows.len() + below)?;
+    // Terminals that treat OSC 133;A as a semantic prompt start (Ghostty) move the cursor to
+    // the next line when the marker arrives at a non-zero column.
+    write!(stdout, "\r{}", prompt_start)?;
     for row in rows {
         write!(stdout, "\r{ERASE_LINE}")?;
         ansi::write_spans(stdout, &row.spans)?;
@@ -49,6 +61,7 @@ pub(crate) fn remove_reflowed_rows(
     stdout: &mut impl Write,
     header_rows: usize,
     extra_rows: usize,
+    below: usize,
 ) -> std::io::Result<()> {
     if extra_rows == 0 {
         return Ok(());
@@ -56,11 +69,12 @@ pub(crate) fn remove_reflowed_rows(
     write!(
         stdout,
         "{CSI}{}A{CSI}{}M",
-        header_rows + extra_rows,
+        header_rows + extra_rows + below,
         extra_rows
     )?;
-    if header_rows > 0 {
-        write!(stdout, "{CSI}{header_rows}B")?;
+    let down = header_rows + below;
+    if down > 0 {
+        write!(stdout, "{CSI}{down}B")?;
     }
     Ok(())
 }
@@ -97,10 +111,10 @@ mod tests {
             },
         ];
         let mut out = Vec::new();
-        paint_header(&mut out, &rows, MarkerProtocol::FinalTerm).unwrap();
+        paint_header(&mut out, &rows, MarkerProtocol::FinalTerm, 0).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(text.starts_with(&format!(
-            "{SAVE_CURSOR}{CSI}3A{}",
+            "{SAVE_CURSOR}{CSI}3A\r{}",
             MarkerProtocol::FinalTerm.prompt_start()
         )));
         assert!(text.contains(&format!("\r{ERASE_LINE}{CSI}38;5;1mfirst{RESET_SGR}\r\n")));
@@ -112,33 +126,62 @@ mod tests {
     #[test]
     fn an_empty_header_still_marks_the_prompt_start() {
         let mut out = Vec::new();
-        paint_header(&mut out, &[], MarkerProtocol::FinalTerm).unwrap();
+        paint_header(&mut out, &[], MarkerProtocol::FinalTerm, 0).unwrap();
         // Spell out the marker: the redraw=0 extension is what disables prompt clearing.
-        assert_eq!(String::from_utf8(out).unwrap(), "\x1b]133;A;redraw=0\x07");
+        assert_eq!(String::from_utf8(out).unwrap(), "\r\x1b]133;A;redraw=0\x07");
     }
 
     #[test]
     fn vscode_paints_its_own_prompt_start_marker() {
         let mut out = Vec::new();
-        paint_header(&mut out, &[], MarkerProtocol::VsCode).unwrap();
-        assert_eq!(String::from_utf8(out).unwrap(), "\x1b]633;A\x07");
+        paint_header(&mut out, &[], MarkerProtocol::VsCode, 0).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), "\r\x1b]633;A\x07");
+    }
+
+    #[test]
+    fn paints_from_the_header_top_when_the_cursor_is_below_the_first_row() {
+        let rows = vec![
+            StyledRow {
+                spans: vec![span("first", Color::Ansi(1))],
+            },
+            StyledRow::default(),
+        ];
+        let mut out = Vec::new();
+        paint_header(&mut out, &rows, MarkerProtocol::FinalTerm, 3).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.starts_with(&format!("{SAVE_CURSOR}{CSI}5A\r")));
+        assert!(text.ends_with(RESTORE_CURSOR));
+
+        let mut out = Vec::new();
+        paint_header(&mut out, &[], MarkerProtocol::VsCode, 2).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!("{SAVE_CURSOR}{CSI}2A\r\x1b]633;A\x07{RESTORE_CURSOR}")
+        );
     }
 
     #[test]
     fn removes_only_the_extra_reflow_rows_above_the_header() {
         let mut out = Vec::new();
-        remove_reflowed_rows(&mut out, 3, 2).unwrap();
+        remove_reflowed_rows(&mut out, 3, 2, 0).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
             format!("{CSI}5A{CSI}2M{CSI}3B")
         );
 
         let mut out = Vec::new();
-        remove_reflowed_rows(&mut out, 0, 2).unwrap();
+        remove_reflowed_rows(&mut out, 0, 2, 0).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), format!("{CSI}2A{CSI}2M"));
 
         let mut out = Vec::new();
-        remove_reflowed_rows(&mut out, 3, 0).unwrap();
+        remove_reflowed_rows(&mut out, 3, 0, 0).unwrap();
         assert!(out.is_empty());
+
+        let mut out = Vec::new();
+        remove_reflowed_rows(&mut out, 3, 2, 1).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!("{CSI}6A{CSI}2M{CSI}4B")
+        );
     }
 }
