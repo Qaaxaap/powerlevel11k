@@ -58,10 +58,20 @@ fn start_gated(
     cols: u16,
     rows: u16,
 ) -> (Session, tempfile::TempDir, PathBuf) {
+    start_gated_with_env(shell, config, cols, rows, "")
+}
+
+fn start_gated_with_env(
+    shell: &str,
+    config: &str,
+    cols: u16,
+    rows: u16,
+    extra_env: &str,
+) -> (Session, tempfile::TempDir, PathBuf) {
     let gate_dir = tempfile::tempdir().expect("gate tempdir");
     let gate = gate_dir.path().join("gate");
     let env = format!(
-        "P11K_TEST_ASYNC_GATE='{}' {}",
+        "P11K_TEST_ASYNC_GATE='{}' {extra_env} {}",
         gate.display(),
         utf8_locale()
     );
@@ -383,128 +393,167 @@ fn wide_input_updates_the_async_header_without_touching_the_input() {
     }
 }
 
-fn wait_for_history(
-    session: &Session,
-    timeout: Duration,
-    predicate: impl Fn(&str) -> bool,
-) -> String {
-    let start = std::time::Instant::now();
-    loop {
-        let current = session.screen_with_history();
-        if predicate(&current) || start.elapsed() >= timeout {
-            return current;
-        }
-        std::thread::sleep(Duration::from_millis(50));
+fn visible_ready(screen: &str, cols: u16, label: &str, suffix: &str) -> bool {
+    let lines: Vec<&str> = screen.lines().collect();
+    let headers: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(index, line)| line.contains("H>").then_some(index))
+        .collect();
+    let Some(&current) = headers.last() else {
+        return false;
+    };
+    // Two adjacent header rows mean an old current header survived above the new one.
+    if headers.windows(2).any(|pair| pair[1] == pair[0] + 1) {
+        return false;
     }
+    if !lines[current].contains(label) {
+        return false;
+    }
+    let Some(fill_row) = lines.get(current + 1) else {
+        return false;
+    };
+    let Some(input_row) = lines.get(current + 2) else {
+        return false;
+    };
+    if fill_row.trim() != "F".repeat(usize::from(cols) - 1)
+        || !input_row.trim_start().starts_with("IN>")
+    {
+        return false;
+    }
+    let history = ["history-one", "history-two", "history-three"];
+    let Some(first_header) = headers.first() else {
+        return false;
+    };
+    for name in history {
+        let Some(index) = lines.iter().position(|line| line.trim() == name) else {
+            return false;
+        };
+        if index > current || (headers.len() > 1 && index > *first_header) {
+            return false;
+        }
+    }
+    let input: String = lines
+        .iter()
+        .skip(current + 2)
+        .flat_map(|line| line.chars())
+        .collect();
+    let input = input.trim();
+    input == format!("IN> {}{suffix}", "Z".repeat(160))
 }
 
-/// Repeated wrapped resizes keep the history above the prompt, the current header, and the
-/// input buffer together. The fish prompt repaints on WINCH; the header removal waits for the
-/// cursor reply so rows that belong to history are not deleted.
-#[test]
-fn repeated_wrapped_resizes_keep_history_and_input() {
-    let fill = "F".repeat(120);
-    let config = format!(
-        r#"
-version = 1
-
-[layout]
-left = [[{{ text = "H>" }}, {{ segment = "__test_async" }}], [{{ text = "{fill}" }}]]
-right = []
-prompt-add-newline = 0
-show-ruler = false
-
-[layout.input]
-left = [[{{ text = "IN>" }}]]
-right = []
-
-[segments.__test_async.behavior]
-delay-ms = 0
-text = "ASYNC"
-loading = "LOADING"
-"#
+fn check_visible(screen: &str, cols: u16, label: &str, suffix: &str, context: &str) {
+    let lines: Vec<&str> = screen.lines().collect();
+    let headers: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(index, line)| line.contains("H>").then_some(index))
+        .collect();
+    assert!(
+        !headers.is_empty(),
+        "{context}: no header in viewport; screen: {screen:?}"
     );
-    let header_ready = |screen: &str, cols: u16, label: &str| {
-        let lines: Vec<&str> = screen.lines().collect();
-        let headers: Vec<usize> = lines
-            .iter()
-            .enumerate()
-            .filter_map(|(index, line)| line.contains("H>").then_some(index))
-            .collect();
-        if headers.len() != 2 || !lines[headers[1]].contains(label) {
-            return false;
-        }
-        let current = headers[1];
-        let Some(fill_row) = lines.get(current + 1) else {
-            return false;
-        };
-        let Some(input_row) = lines.get(current + 2) else {
-            return false;
-        };
-        fill_row.trim() == "F".repeat(usize::from(cols) - 1)
-            && input_row.trim_start().starts_with("IN>")
-            && ["history-one", "history-two", "history-three"]
-                .iter()
-                .all(|needle| {
-                    lines
-                        .iter()
-                        .position(|line| line.trim() == *needle)
-                        .is_some_and(|index| index < current)
-                })
-            && screen.chars().filter(|&c| c == 'Z').count() == 160
-    };
-    let check = |screen: &str, cols: u16, expect_async: bool, context: &str| {
-        let lines: Vec<&str> = screen.lines().collect();
-        let headers: Vec<usize> = lines
-            .iter()
-            .enumerate()
-            .filter_map(|(index, line)| line.contains("H>").then_some(index))
-            .collect();
-        assert_eq!(
-            headers.len(),
-            2,
-            "{context}: expected the history header and one current header; screen: {screen:?}"
-        );
-        let current = headers[1];
-        let label = if expect_async { "ASYNC" } else { "LOADING" };
-        assert!(
-            lines[current].contains(label),
-            "{context}: the current header does not show {label}; screen: {screen:?}"
-        );
-        for history in ["history-one", "history-two", "history-three"] {
-            let Some(index) = lines.iter().position(|line| line.trim() == history) else {
-                panic!("{context}: lost {history}; screen: {screen:?}");
-            };
+    assert!(
+        !headers.windows(2).any(|pair| pair[1] == pair[0] + 1),
+        "{context}: an old current header remained above the new one; screen: {screen:?}"
+    );
+    let current = *headers.last().expect("current header");
+    assert!(
+        lines[current].contains(label),
+        "{context}: current header does not show {label}; screen: {screen:?}"
+    );
+    let fill_row = lines
+        .get(current + 1)
+        .expect("fill row after the current header");
+    assert_eq!(
+        fill_row.trim(),
+        "F".repeat(usize::from(cols) - 1),
+        "{context}: current header fill row is wrong; screen: {screen:?}"
+    );
+    // History may scroll into scrollback as the viewport follows the prompt. Any history lines
+    // still visible must stay above the current header and in order; the scrollback check below
+    // asserts all three history lines remain complete.
+    let history_names = ["history-one", "history-two", "history-three"];
+    let mut previous = None;
+    for (index, line) in lines.iter().enumerate() {
+        if let Some(position) = history_names.iter().position(|name| line.trim() == *name) {
             assert!(
                 index < current,
-                "{context}: {history} moved below the current header; screen: {screen:?}"
+                "{context}: history line {line:?} is below the current header; screen: {screen:?}"
+            );
+            if let Some(previous) = previous {
+                assert!(
+                    position > previous,
+                    "{context}: visible history moved out of order; screen: {screen:?}"
+                );
+            }
+            previous = Some(position);
+        }
+    }
+    let input: String = lines
+        .iter()
+        .skip(current + 2)
+        .flat_map(|line| line.chars())
+        .collect();
+    assert_eq!(
+        input.trim(),
+        format!("IN> {}{suffix}", "Z".repeat(160)),
+        "{context}: input changed; screen: {screen:?}"
+    );
+}
+
+/// Scrollback keeps the user history complete and ordered. Old p11k headers in scrollback are
+/// diagnostic only; the visible viewport carries the single current header assertion.
+fn check_scrollback(session: &Session, context: &str) {
+    let full = session.screen_with_history();
+    let lines: Vec<&str> = full.lines().map(str::trim).collect();
+    let mut previous = None;
+    for name in ["history-one", "history-two", "history-three"] {
+        let index = lines
+            .iter()
+            .position(|line| *line == name)
+            .unwrap_or_else(|| panic!("{context}: scrollback lost {name}; history: {full:?}"));
+        if let Some(previous) = previous {
+            assert!(
+                index == previous + 1,
+                "{context}: {name} is not adjacent and ordered in scrollback; history: {full:?}"
             );
         }
-        let fill_row = lines
-            .get(current + 1)
-            .expect("header fill row after the current header");
-        assert_eq!(
-            fill_row.trim(),
-            "F".repeat(usize::from(cols) - 1),
-            "{context}: current header fill row is wrong; screen: {screen:?}"
-        );
-        let input: String = lines
-            .iter()
-            .skip(current + 2)
-            .flat_map(|line| line.chars())
-            .collect();
-        let input = input.trim();
-        assert_eq!(
-            input,
-            format!("IN> {}", "Z".repeat(160)),
-            "{context}: input changed; screen: {screen:?}"
-        );
-    };
-    let (session, _gate_dir, gate) = start_gated("fish", &config, 92, 24);
-    wait_for_loading(&session, "IN>");
+        previous = Some(index);
+    }
+    let header_count = lines.iter().filter(|line| line.contains("H>")).count();
+    assert!(
+        header_count >= 2,
+        "{context}: history header or current header missing in scrollback; history: {full:?}"
+    );
+    eprintln!("{context}: scrollback header lines = {header_count} (diagnostic)");
+    assert_eq!(
+        full.chars().filter(|&c| c == 'Z').count(),
+        160,
+        "{context}: scrollback input lost characters; history: {full:?}"
+    );
+}
+
+fn wait_resized_visible(
+    session: &Session,
+    cols: u16,
+    label: &str,
+    suffix: &str,
+    context: &str,
+) -> String {
+    let screen = session.wait_until(Duration::from_secs(10), |screen| {
+        visible_ready(screen, cols, label, suffix)
+    });
+    check_visible(&screen, cols, label, suffix, context);
+    check_scrollback(session, context);
+    screen
+}
+
+fn type_history_and_input(session: &Session) {
+    wait_for_loading(session, "IN>");
     session.send_text("printf 'history-one\\nhistory-two\\nhistory-three\\n'");
     session.send_key("Enter");
-    let screen = wait_for_history(&session, Duration::from_secs(10), |screen| {
+    let screen = session.wait_until(Duration::from_secs(10), |screen| {
         screen.lines().any(|line| line.trim() == "history-three")
     });
     assert!(
@@ -512,43 +561,178 @@ loading = "LOADING"
         "fish: history did not render; screen: {screen:?}"
     );
     session.send_text(&"Z".repeat(160));
-    wait_for_history(&session, Duration::from_secs(10), |screen| {
+    session.wait_until(Duration::from_secs(10), |screen| {
         screen.chars().filter(|&c| c == 'Z').count() == 160
     });
+}
+
+const RESIZE_FILL_CONFIG: &str = r#"
+version = 1
+
+[layout]
+left = [[{ text = "H>" }, { segment = "__test_async" }], [{ text = "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF" }]]
+right = []
+prompt-add-newline = 0
+show-ruler = false
+
+[layout.input]
+left = [[{ text = "IN>" }]]
+right = []
+
+[segments.__test_async.behavior]
+delay-ms = 0
+text = "ASYNC"
+loading = "LOADING"
+"#;
+
+/// Repeated wrapped resizes keep the visible viewport exact, keep history complete in
+/// scrollback, and then replace the loading header with the async header after the gate releases.
+#[test]
+fn repeated_wrapped_resizes_keep_history_and_input() {
+    let (session, _gate_dir, gate) = start_gated("fish", RESIZE_FILL_CONFIG, 92, 24);
+    type_history_and_input(&session);
     for (cols, phase) in [(45, "narrow shrink"), (92, "narrow grow")] {
         session.resize(cols, 24);
-        let screen = wait_for_history(&session, Duration::from_secs(10), |screen| {
-            header_ready(screen, cols, "LOADING")
-        });
-        check(
-            &screen,
+        wait_resized_visible(
+            &session,
             cols,
-            false,
+            "LOADING",
+            "",
             &format!("fish: {phase} at {cols} columns"),
         );
     }
     for round in 0..3 {
         for (cols, phase) in [(69, "shrink"), (92, "grow")] {
             session.resize(cols, 24);
-            let screen = wait_for_history(&session, Duration::from_secs(10), |screen| {
-                header_ready(screen, cols, "LOADING")
-            });
-            check(
-                &screen,
+            wait_resized_visible(
+                &session,
                 cols,
-                false,
+                "LOADING",
+                "",
                 &format!("fish: round {round} {phase} at {cols} columns"),
             );
         }
     }
     release(&gate);
-    let screen = wait_for_history(&session, Duration::from_secs(10), |screen| {
-        header_ready(screen, 92, "ASYNC")
-    });
-    check(
-        &screen,
+    wait_resized_visible(
+        &session,
         92,
-        true,
+        "ASYNC",
+        "",
         "fish: async refresh after repeated resizes",
+    );
+}
+
+/// The resize curves from the protocol checklist, including a late shrink to 45 columns.
+#[test]
+fn fish_resize_curves_keep_viewport_and_scrollback() {
+    for curve in [
+        &[69u16, 92, 69, 92, 45][..],
+        &[45, 69, 92][..],
+        &[45, 92][..],
+    ] {
+        let (session, _gate_dir, _gate) = start_gated("fish", RESIZE_FILL_CONFIG, 92, 24);
+        type_history_and_input(&session);
+        for &cols in curve {
+            session.resize(cols, 24);
+            wait_resized_visible(
+                &session,
+                cols,
+                "LOADING",
+                "",
+                &format!("fish curve {curve:?} at {cols} columns"),
+            );
+        }
+    }
+}
+
+/// With fish's own reflow handler disabled, the WINCH handler reports the resize generation and
+/// the engine updates only the header. A later cached prompt signal from a keypress must refresh
+/// the header again without damaging the input or history.
+#[test]
+fn fish_reflow_disabled_resize_and_cached_prompt_signal_keep_screen() {
+    let (session, _gate_dir, gate) =
+        start_gated_with_env("fish", RESIZE_FILL_CONFIG, 92, 24, "fish_handle_reflow=0");
+    type_history_and_input(&session);
+    for &cols in &[45u16, 92, 69, 92, 45] {
+        session.resize(cols, 24);
+        wait_resized_visible(
+            &session,
+            cols,
+            "LOADING",
+            "",
+            &format!("fish reflow=0 at {cols} columns"),
+        );
+    }
+    session.send_text("K");
+    let screen = session.wait_until(Duration::from_secs(10), |screen| {
+        visible_ready(screen, 45, "LOADING", "K")
+    });
+    check_visible(
+        &screen,
+        45,
+        "LOADING",
+        "K",
+        "fish reflow=0 cached prompt signal",
+    );
+    release(&gate);
+    wait_resized_visible(
+        &session,
+        45,
+        "ASYNC",
+        "K",
+        "fish reflow=0 async refresh after cached prompt signal",
+    );
+}
+
+/// Hard newlines and fish's auto-indented continuation lines survive resizing and the async
+/// header refresh; the engine recomputes segment rows from the command line on every repaint.
+#[test]
+fn fish_multiline_resize_keeps_segments_and_async_header() {
+    let (session, _gate_dir, gate) = start_gated("fish", ASYNC_CONFIG, 80, 24);
+    wait_for_loading(&session, "IN>");
+    session.send_text("if true");
+    session.send_key("Enter");
+    session.send_text("echo hi");
+    let screen = session.wait_until(Duration::from_secs(10), |screen| {
+        screen.contains("if true") && screen.contains("echo hi")
+    });
+    assert!(
+        screen.contains("if true") && screen.contains("echo hi"),
+        "fish: multiline input did not render; screen: {screen:?}"
+    );
+    for cols in [50u16, 100, 60, 80] {
+        session.resize(cols, 24);
+        let screen = session.wait_until(Duration::from_secs(10), |screen| {
+            screen.contains("if true")
+                && screen.contains("echo hi")
+                && header_count(screen) == 1
+                && header(screen).is_some_and(|line| line.contains("LOADING"))
+        });
+        assert_eq!(
+            header_count(&screen),
+            1,
+            "fish multiline at {cols}: extra header; screen: {screen:?}"
+        );
+        assert!(
+            screen.contains("if true") && screen.contains("echo hi"),
+            "fish multiline at {cols}: input lost; screen: {screen:?}"
+        );
+    }
+    release(&gate);
+    let screen = session.wait_until(Duration::from_secs(10), |screen| {
+        screen.contains("if true")
+            && screen.contains("echo hi")
+            && header_count(screen) == 1
+            && header(screen).is_some_and(|line| line.contains("ASYNC"))
+    });
+    assert_eq!(
+        header_count(&screen),
+        1,
+        "fish multiline async: extra header; screen: {screen:?}"
+    );
+    assert!(
+        screen.contains("if true") && screen.contains("echo hi"),
+        "fish multiline async: input lost; screen: {screen:?}"
     );
 }

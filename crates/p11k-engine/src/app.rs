@@ -22,11 +22,13 @@ use crate::config;
 use crate::config::compile::CompiledTheme;
 use crate::config::raw::TransientPrompt;
 use crate::env::EnvironmentSnapshot;
-use crate::escape::{CSI, ESC, MarkerProtocol};
+use crate::escape::{CSI, ERASE_LINE, ESC, MarkerProtocol};
 use crate::i18n;
 use crate::logging;
 use crate::prompt_state::PromptState;
-use crate::protocol::{Announcement, Announcements, PromptAck, PromptPiece, PromptSignal};
+use crate::protocol::{
+    Announcement, Announcements, PromptAck, PromptPiece, PromptSignal, ResizeSignal,
+};
 use crate::pty::{RawMode, tty_size};
 use crate::refresh::{PromptRefresh, RefreshOutcome, SignalAction};
 use crate::render;
@@ -256,6 +258,13 @@ pub fn run() -> anyhow::Result<()> {
     // A resize repaint waits for its cursor query before deciding which old header rows are
     // visible and may be removed. The plan holds the rendered header and the old header height.
     let mut pending_refresh: Option<PendingRefresh> = None;
+    // The newest WINCH notification from the fish prompt handler. It is consumed by the prompt
+    // signal it belongs to and checked against the terminal size and prompt generation.
+    let mut pending_resize: Option<ResizeSignal> = None;
+    // The most recent fish resize notification for the current prompt. Fish can repaint a cached
+    // prompt marker on a later keypress before it invokes fish_prompt again; that signal is still
+    // checked against this notification and the prompt generation.
+    let mut last_resize: Option<ResizeSignal> = None;
     let mut async_runtime = AsyncRuntime::new().map_err(|error| {
         anyhow::anyhow!(i18n::t_args(
             "engine-async-wake-failed",
@@ -342,6 +351,9 @@ pub fn run() -> anyhow::Result<()> {
                 terminal_rows = rows;
                 terminal.resize(rows, cols)?;
                 pending_refresh = None;
+                pending_resize = pending_resize.take().filter(|signal| {
+                    signal.columns == terminal_cols && signal.rows == terminal_rows
+                });
                 deferred_refresh = false;
                 // pwsh cannot hook the resize and has no redraw without a keypress. F12 is
                 // bound to InvokePrompt in the pwsh template, so the prompt function runs
@@ -505,9 +517,10 @@ pub fn run() -> anyhow::Result<()> {
             if !prompt.at_prompt() {
                 terminal.stop_tracking()?;
                 pending_refresh = None;
+                pending_resize = None;
             }
         }
-        if let Some((row, _col)) = terminal.take_refresh_reply()
+        if let Some((row, col)) = terminal.take_refresh_reply()
             && let Some(pending) = pending_refresh.take()
         {
             complete_refresh(
@@ -515,6 +528,7 @@ pub fn run() -> anyhow::Result<()> {
                 &mut prompt,
                 pending,
                 row as usize,
+                col as usize,
                 terminal_cols,
                 terminal_rows,
                 osc,
@@ -534,11 +548,38 @@ pub fn run() -> anyhow::Result<()> {
                     PromptPiece::CommandStart(generation) => {
                         prompt.record_command_started(generation)
                     }
+                    PromptPiece::Resize(signal) => {
+                        log::debug!(
+                            "fish resize signal gen={} prompt={} size={}x{} offset={} reflow={} pending={} known={}",
+                            signal.generation,
+                            signal.prompt_generation,
+                            signal.columns,
+                            signal.rows,
+                            signal.cursor_offset,
+                            signal.reflow,
+                            signal.pending_wrap,
+                            signal.geometry_known,
+                        );
+                        if prompt.at_prompt() && signal.prompt_generation == prompt_generation {
+                            pending_resize = Some(signal);
+                            last_resize = Some(signal);
+                        } else {
+                            pending_resize = Some(signal);
+                        }
+                    }
                     PromptPiece::Signal(generation) => {
                         if pending_refresh.is_some() {
                             terminal.stop_tracking()?;
                             pending_refresh = None;
                         }
+                        let resize_signal = pending_resize.take().or_else(|| {
+                            last_resize.filter(|signal| {
+                                signal.geometry_known
+                                    && signal.prompt_generation == generation
+                                    && signal.columns == terminal_cols
+                                    && signal.rows == terminal_rows
+                            })
+                        });
                         match prompt.signal(generation) {
                             SignalAction::Paint(mut rendered) => {
                                 terminal.begin_prompt_anchor()?;
@@ -596,13 +637,15 @@ pub fn run() -> anyhow::Result<()> {
                                         }
                                     }
                                 }
-                                paint_prompt_header(
+                                let auto_wrap = terminal.auto_wrap();
+                                paint_prompt_header_after_ack(
                                     &mut terminal,
                                     &mut prompt,
                                     &rendered,
                                     terminal_cols,
                                     osc,
                                     0,
+                                    auto_wrap,
                                 )?;
                                 terminal.note_paint(0);
                                 if async_runtime.cache().revision() != request_revision {
@@ -644,10 +687,30 @@ pub fn run() -> anyhow::Result<()> {
                                         let old_header_rows = prompt
                                             .painted_header_total_rows(terminal_cols)
                                             .unwrap_or(rendered.header_rows);
+                                        let resize_confirmed = match (selected_shell, resize_signal)
+                                        {
+                                            (Some(shell::Shell::Fish), Some(signal)) => {
+                                                signal.geometry_known
+                                                    && signal.prompt_generation == generation
+                                                    && signal.columns == terminal_cols
+                                                    && signal.rows == terminal_rows
+                                            }
+                                            (Some(shell::Shell::Fish), None) => false,
+                                            _ => true,
+                                        };
+                                        let pending_wrap = resize_signal
+                                            .filter(|signal| {
+                                                !signal.reflow && signal.cursor_offset == 0
+                                            })
+                                            .is_some_and(|signal| signal.pending_wrap);
                                         if terminal.begin_refresh_anchor()? {
                                             pending_refresh = Some(PendingRefresh {
                                                 rendered,
                                                 old_header_rows,
+                                                generation,
+                                                resize: resize_signal,
+                                                resize_confirmed,
+                                                pending_wrap,
                                             });
                                             if async_runtime.cache().revision() != request_revision
                                             {
@@ -655,12 +718,16 @@ pub fn run() -> anyhow::Result<()> {
                                                 request_revision = async_runtime.cache().revision();
                                             }
                                         } else {
+                                            let auto_wrap = terminal.auto_wrap();
                                             paint_prompt_header(
                                                 &mut terminal,
                                                 &mut prompt,
                                                 &rendered,
                                                 terminal_cols,
                                                 osc,
+                                                0,
+                                                false,
+                                                auto_wrap,
                                                 0,
                                             )?;
                                             terminal.note_paint(0);
@@ -1039,6 +1106,14 @@ fn paint_refreshed_header(
                     return Ok(PaintOutcome::Skipped);
                 }
             };
+            let old_total = prompt
+                .painted_header_total_rows(refresh.columns)
+                .unwrap_or(rendered.header_rows);
+            let allow_delete = terminal
+                .prompt_screen_row()
+                .is_some_and(|row| row >= old_total);
+            let auto_wrap = terminal.auto_wrap();
+            let caret_col = terminal.cursor_col();
             paint_prompt_header(
                 terminal,
                 prompt,
@@ -1046,6 +1121,9 @@ fn paint_refreshed_header(
                 refresh.columns,
                 refresh.osc,
                 below,
+                allow_delete,
+                auto_wrap,
+                caret_col,
             )?;
             terminal.note_paint(below);
             Ok(PaintOutcome::Painted)
@@ -1068,6 +1146,15 @@ struct PendingRefresh {
     rendered: render::RenderedPrompt,
     /// Painted header rows plus reflow extras at the current width, before this repaint.
     old_header_rows: usize,
+    /// Prompt generation that requested the resize repaint.
+    generation: u64,
+    /// Fish WINCH geometry notification associated with this signal, when one was sent.
+    resize: Option<ResizeSignal>,
+    /// Whether the signal was paired with a valid fish resize notification or this shell does not
+    /// emit one (the legacy resize redraw path for zsh, bash and pwsh).
+    resize_confirmed: bool,
+    /// Terminal cursor had a pending wrap at the signal and no cursor movement cleared it.
+    pending_wrap: bool,
 }
 
 /// Write engine-generated terminal control bytes to the output without feeding them through the
@@ -1085,15 +1172,83 @@ impl<W: Write> Write for DirectWriter<'_, W> {
     }
 }
 
-/// Paint a resize refresh after the cursor reply confirmed the signal row. Extra reflowed rows
-/// are soft-cleared and deleted only when they are visible below the old header's top rows;
-/// rows already in scrollback stay untouched. If the signal is too close to the top for the new
-/// header, lines are opened above the prompt instead of deleting history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResizePlan {
+    /// Delete extra old header rows above the prompt, then paint the new header at `prompt_row`.
+    Delete { rows: usize, prompt_row: usize },
+    /// The old header top is in scrollback: erase the confirmed visible old-header cells above
+    /// the rows the new header will cover, without DL, and keep the prompt row unchanged.
+    EraseOnly {
+        new_top: usize,
+        owned_start: usize,
+        prompt_row: usize,
+    },
+    /// No old header rows overlap the new header; only paint the new header.
+    PaintOnly { prompt_row: usize },
+    /// Geometry or ownership is not confirmed: preserve the screen until a fresh prompt ack.
+    Preserve,
+}
+
+/// Decide what a resize refresh may do at `signal_row`. Deletion is allowed only when the old
+/// header is fully visible, every extra row is owned by the current p11k header, the new header
+/// fits above the prompt row, and the resize notification/geometry is confirmed. A partially
+/// scrolled old header may only erase its visible confirmed cells without DL; anything less
+/// confirmed preserves the screen.
+fn plan_resize_refresh(
+    signal_row: usize,
+    header_rows: usize,
+    old_header_rows: usize,
+    geometry_ok: bool,
+    rows: u16,
+) -> ResizePlan {
+    let signal_row = signal_row.min(usize::from(rows.saturating_sub(1)));
+    if !geometry_ok {
+        return ResizePlan::Preserve;
+    }
+    let extra = old_header_rows.saturating_sub(header_rows);
+    let old_header_top = signal_row as isize - old_header_rows as isize;
+    let available_above = signal_row.saturating_sub(header_rows);
+    if old_header_rows > 0 && extra > 0 {
+        if old_header_top >= 0 && signal_row >= header_rows {
+            let removable = extra.min(available_above);
+            if removable > 0 {
+                return ResizePlan::Delete {
+                    rows: removable,
+                    prompt_row: signal_row - removable,
+                };
+            }
+            return ResizePlan::Preserve;
+        }
+        if old_header_top < 0 && signal_row >= header_rows {
+            return ResizePlan::EraseOnly {
+                new_top: signal_row - header_rows,
+                owned_start: old_header_top.max(0) as usize,
+                prompt_row: signal_row,
+            };
+        }
+        return ResizePlan::Preserve;
+    }
+    if signal_row >= header_rows {
+        ResizePlan::PaintOnly {
+            prompt_row: signal_row,
+        }
+    } else {
+        ResizePlan::Preserve
+    }
+}
+
+/// Paint a resize refresh after the cursor reply confirmed the signal row.
+///
+/// The plan decides whether rows may be deleted. Unknown geometry or a prompt row that cannot
+/// hold the new header preserves the screen; a partially scrolled old header erases only its
+/// confirmed visible old-header cells without DL.
+#[allow(clippy::too_many_arguments)]
 fn complete_refresh(
     terminal: &mut TerminalState<impl Write>,
     prompt: &mut PromptRefresh,
     pending: PendingRefresh,
     signal_row: usize,
+    signal_col: usize,
     columns: u16,
     rows: u16,
     osc: MarkerProtocol,
@@ -1101,29 +1256,128 @@ fn complete_refresh(
     let rendered = pending.rendered;
     let header_rows = rendered.header_rows;
     let signal_row = signal_row.min(usize::from(rows.saturating_sub(1)));
-    let extra = pending.old_header_rows.saturating_sub(header_rows);
-    let prompt_row = if signal_row < header_rows {
-        let open = header_rows - signal_row;
-        let insert = format!("{CSI}{open}L{CSI}{open}B");
-        terminal.write_direct(insert.as_bytes())?;
-        header_rows
-    } else {
-        let remove = extra.min(signal_row - header_rows);
-        if remove > 0 {
-            let mut out = DirectWriter(terminal);
-            render::remove_reflowed_rows_for_refresh(&mut out, columns, remove)?;
+    let geometry_ok = pending.resize_confirmed
+        && pending.resize.as_ref().is_none_or(|signal| {
+            signal.geometry_known
+                && signal.columns == columns
+                && signal.rows == rows
+                && signal.prompt_generation == pending.generation
+        });
+    let plan = plan_resize_refresh(
+        signal_row,
+        header_rows,
+        pending.old_header_rows,
+        geometry_ok,
+        rows,
+    );
+    log::debug!(
+        "resize refresh row={signal_row} col={signal_col} new_rows={header_rows} old_rows={} geometry={geometry_ok} plan={plan:?}",
+        pending.old_header_rows
+    );
+    let reflow0_marker = pending.resize.is_some_and(|signal| !signal.reflow);
+    let model_col = if reflow0_marker { signal_col } else { 0 };
+    let auto_wrap = terminal.auto_wrap();
+    match plan {
+        ResizePlan::Delete { rows, prompt_row } => {
+            {
+                let mut out = DirectWriter(terminal);
+                render::delete_reflowed_rows(&mut out, columns, rows, 0, 0, auto_wrap)?;
+            }
+            {
+                let mut out = DirectWriter(terminal);
+                render::paint_header(&mut out, &rendered.header, osc, 0)?;
+            }
+            if reflow0_marker || signal_col > 0 {
+                terminal.write_direct(format!("{CSI}{}G", signal_col + 1).as_bytes())?;
+            }
+            terminal.complete_refresh_at(prompt_row, model_col, auto_wrap, pending.pending_wrap)?;
+            prompt.record_paint(&rendered);
+            if rows < pending.old_header_rows.saturating_sub(header_rows) {
+                log::debug!(
+                    "degraded resize refresh: removed {rows} confirmed rows; waiting for a fresh prompt"
+                );
+            }
         }
-        signal_row - remove
-    };
-    {
-        let mut out = DirectWriter(terminal);
-        render::paint_header(&mut out, &rendered.header, osc, 0)?;
+        ResizePlan::EraseOnly {
+            new_top,
+            owned_start,
+            prompt_row,
+        } => {
+            let mut out = String::new();
+            if new_top > owned_start {
+                out.push_str(&format!("{CSI}1;1H"));
+                for row in owned_start..new_top {
+                    out.push_str(ERASE_LINE);
+                    if row + 1 < new_top {
+                        out.push_str(&format!("{CSI}1B"));
+                    }
+                }
+            }
+            out.push_str(&format!("{CSI}{};{}H", prompt_row + 1, signal_col + 1));
+            terminal.write_direct(out.as_bytes())?;
+            {
+                let mut out = DirectWriter(terminal);
+                render::paint_header(&mut out, &rendered.header, osc, 0)?;
+            }
+            if reflow0_marker || signal_col > 0 {
+                terminal.write_direct(format!("{CSI}{}G", signal_col + 1).as_bytes())?;
+            }
+            terminal.complete_refresh_at(prompt_row, model_col, auto_wrap, pending.pending_wrap)?;
+            prompt.record_paint(&rendered);
+            log::debug!(
+                "degraded resize refresh: old header top is in scrollback; erased confirmed cells without DL"
+            );
+        }
+        ResizePlan::PaintOnly { prompt_row } => {
+            {
+                let mut out = DirectWriter(terminal);
+                render::paint_header(&mut out, &rendered.header, osc, 0)?;
+            }
+            if reflow0_marker || signal_col > 0 {
+                terminal.write_direct(format!("{CSI}{}G", signal_col + 1).as_bytes())?;
+            }
+            terminal.complete_refresh_at(prompt_row, model_col, auto_wrap, pending.pending_wrap)?;
+            prompt.record_paint(&rendered);
+        }
+        ResizePlan::Preserve => {
+            log::debug!(
+                "resize refresh without confirmed prompt geometry or header space; preserving screen"
+            );
+            terminal.abandon_refresh()?;
+        }
     }
-    terminal.complete_refresh(prompt_row)?;
-    prompt.record_paint(&rendered);
     Ok(())
 }
 
+/// Paint the header after a prompt signal created a new ack. The shell's redraw may have reused
+/// a cached prompt row while the previous header reflowed above it, so row removal uses the
+/// top-clamped ack path rather than the confirmed resize-refresh path.
+fn paint_prompt_header_after_ack(
+    stdout: &mut impl Write,
+    prompt: &mut PromptRefresh,
+    rendered: &render::RenderedPrompt,
+    columns: u16,
+    osc: MarkerProtocol,
+    below: usize,
+    auto_wrap: bool,
+) -> std::io::Result<usize> {
+    let clear_rows = prompt.rows_to_clear(columns, rendered.header_rows);
+    if clear_rows > 0 {
+        render::delete_reflowed_rows_from_top(
+            stdout,
+            columns,
+            rendered.header_rows,
+            clear_rows,
+            below,
+            auto_wrap,
+        )?;
+    }
+    render::paint_header(stdout, &rendered.header, osc, below)?;
+    prompt.record_paint(rendered);
+    Ok(clear_rows)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn paint_prompt_header(
     stdout: &mut impl Write,
     prompt: &mut PromptRefresh,
@@ -1131,10 +1385,23 @@ fn paint_prompt_header(
     columns: u16,
     osc: MarkerProtocol,
     below: usize,
+    allow_delete: bool,
+    auto_wrap: bool,
+    caret_col: usize,
 ) -> std::io::Result<usize> {
     let clear_rows = prompt.rows_to_clear(columns, rendered.header_rows);
+    log::debug!(
+        "paint prompt header rows={} clear={clear_rows} below={below} allow_delete={allow_delete} cols={columns} caret_col={caret_col} auto_wrap={auto_wrap}",
+        rendered.header_rows
+    );
     if clear_rows > 0 {
-        render::remove_reflowed_rows(stdout, rendered.header_rows, clear_rows, below)?;
+        if allow_delete {
+            render::delete_reflowed_rows(stdout, columns, clear_rows, below, caret_col, auto_wrap)?;
+        } else {
+            log::debug!(
+                "header refresh skipped deletion of {clear_rows} rows without confirmed ownership"
+            );
+        }
     }
     render::paint_header(stdout, &rendered.header, osc, below)?;
     prompt.record_paint(rendered);
@@ -1308,11 +1575,14 @@ mod tests {
             60,
             MarkerProtocol::FinalTerm,
             0,
+            true,
+            true,
+            0,
         )
         .expect("paint");
 
         let mut expected = Vec::new();
-        render::remove_reflowed_rows(&mut expected, new.header_rows, extra, 0).expect("remove");
+        render::delete_reflowed_rows(&mut expected, 60, extra, 0, 0, true).expect("remove");
         render::paint_header(&mut expected, &new.header, MarkerProtocol::FinalTerm, 0)
             .expect("paint");
         assert_eq!(painted, expected);
@@ -1512,5 +1782,50 @@ mod tests {
         let no_session = load_edit_state(None, &base, 2);
         assert_eq!(no_session.keymap(), Some("main"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resize_plan_deletes_only_a_fully_visible_old_header() {
+        // Old header rows 2..5, prompt at 5, new header 2 rows: one extra row is removable.
+        assert_eq!(
+            plan_resize_refresh(5, 2, 3, true, 24),
+            ResizePlan::Delete {
+                rows: 1,
+                prompt_row: 4
+            }
+        );
+        // Same geometry without a confirmed resize notification or with unknown geometry.
+        assert_eq!(
+            plan_resize_refresh(5, 2, 3, false, 24),
+            ResizePlan::Preserve
+        );
+        // Prompt row too high for the new header: no deletion.
+        assert_eq!(plan_resize_refresh(1, 2, 3, true, 24), ResizePlan::Preserve);
+    }
+
+    #[test]
+    fn resize_plan_erases_confirmed_cells_when_old_header_top_is_in_scrollback() {
+        // Old header spans rows -1..4 (5 rows), prompt at 4, new header 2 rows. Rows 0..2 are
+        // confirmed old-header cells; no DL is permitted because the old top is not visible.
+        assert_eq!(
+            plan_resize_refresh(4, 2, 5, true, 24),
+            ResizePlan::EraseOnly {
+                new_top: 2,
+                owned_start: 0,
+                prompt_row: 4
+            }
+        );
+        // New header taller than the prompt row: nothing can be erased or painted safely.
+        assert_eq!(plan_resize_refresh(1, 2, 5, true, 24), ResizePlan::Preserve);
+    }
+
+    #[test]
+    fn resize_plan_repaints_without_deletion_when_header_height_is_unchanged() {
+        assert_eq!(
+            plan_resize_refresh(5, 2, 2, true, 24),
+            ResizePlan::PaintOnly { prompt_row: 5 }
+        );
+        // A missing header snapshot with no room above the prompt still preserves the screen.
+        assert_eq!(plan_resize_refresh(0, 2, 0, true, 24), ResizePlan::Preserve);
     }
 }

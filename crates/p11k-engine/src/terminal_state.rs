@@ -70,6 +70,7 @@ pub(crate) struct TerminalState<W: Write> {
     warned_timeout: bool,
     anchor_disabled: bool,
     pending_paint_end: Option<usize>,
+    last_auto_wrap: bool,
 }
 
 enum ScreenState {
@@ -119,6 +120,7 @@ impl<W: Write> TerminalState<W> {
             warned_timeout: false,
             anchor_disabled: false,
             pending_paint_end: None,
+            last_auto_wrap: true,
         }
     }
 
@@ -154,6 +156,9 @@ impl<W: Write> TerminalState<W> {
     /// false when the terminal already failed to answer a cursor query; the caller then paints
     /// without geometry tracking, as before.
     pub(crate) fn begin_refresh_anchor(&mut self) -> io::Result<bool> {
+        if let ScreenState::Tracking { model, .. } = &self.screen {
+            self.last_auto_wrap = model.auto_wrap;
+        }
         if matches!(self.screen, ScreenState::WaitingRefresh { .. }) {
             let held = std::mem::take(&mut self.anchor_bytes);
             self.output.write_all(&held)?;
@@ -197,15 +202,47 @@ impl<W: Write> TerminalState<W> {
         std::mem::take(&mut self.refresh_failed)
     }
 
+    /// Write any bytes held after a refresh signal without painting, and stop tracking until a
+    /// fresh prompt anchor is available.
+    pub(crate) fn abandon_refresh(&mut self) -> io::Result<()> {
+        let held = std::mem::take(&mut self.anchor_bytes);
+        self.output.write_all(&held)?;
+        self.screen = ScreenState::Unanchored;
+        self.anchor_bytes.clear();
+        self.anchor_ready = false;
+        self.refresh_reply = None;
+        self.refresh_failed = false;
+        self.pending_paint_end = None;
+        Ok(())
+    }
+
     /// Finish a deferred refresh after the header has been painted at `prompt_row`. Forward the
     /// held bytes after the signal and resume tracking from the new prompt first input row.
+    #[cfg(test)]
     pub(crate) fn complete_refresh(&mut self, prompt_row: usize) -> io::Result<()> {
+        self.complete_refresh_at(prompt_row, 0, true, false)
+    }
+
+    /// Finish a deferred refresh with the cursor column from the refresh reply. `auto_wrap` is the
+    /// terminal mode in effect when the reply was taken; `pending_wrap` keeps a pending wrap
+    /// reported by the fish handler when the prompt marker was emitted without moving the cursor.
+    pub(crate) fn complete_refresh_at(
+        &mut self,
+        prompt_row: usize,
+        prompt_col: usize,
+        auto_wrap: bool,
+        pending_wrap: bool,
+    ) -> io::Result<()> {
         let rows = self.rows.max(1);
         let cols = self.cols.max(1);
         let held = std::mem::take(&mut self.anchor_bytes);
         self.output.write_all(&held)?;
         let row = prompt_row.min(usize::from(rows) - 1);
-        let mut model = CursorModel::new(rows, cols, row, 0);
+        let col = prompt_col.min(usize::from(cols) - 1);
+        let mut model = CursorModel::new(rows, cols, row, col);
+        model.auto_wrap = auto_wrap;
+        model.wrap_pending = pending_wrap && col + 1 == usize::from(cols);
+        self.last_auto_wrap = auto_wrap;
         let mut processor = Parser::new();
         processor.advance(&mut model, &held);
         self.screen = ScreenState::Tracking {
@@ -220,8 +257,39 @@ impl<W: Write> TerminalState<W> {
         Ok(())
     }
 
+    /// The terminal's current auto-wrap mode, or the last tracked value after a resize.
+    pub(crate) fn auto_wrap(&self) -> bool {
+        match &self.screen {
+            ScreenState::Tracking { model, .. } => model.auto_wrap,
+            _ => self.last_auto_wrap,
+        }
+    }
+
+    /// Current cursor column while cursor tracking is active.
+    pub(crate) fn cursor_col(&self) -> usize {
+        match &self.screen {
+            ScreenState::Tracking { model, .. } => model.effective_cursor().col,
+            _ => 0,
+        }
+    }
+
+    /// Visible screen row of the first input row while cursor tracking is active.
+    pub(crate) fn prompt_screen_row(&self) -> Option<usize> {
+        let ScreenState::Tracking {
+            model, prompt_abs, ..
+        } = &self.screen
+        else {
+            return None;
+        };
+        let scrollback = model.effective_cursor().scrollback;
+        usize::try_from(*prompt_abs - scrollback).ok()
+    }
+
     /// Stop tracking after the prompt leaves the editable phase.
     pub(crate) fn stop_tracking(&mut self) -> io::Result<()> {
+        if let ScreenState::Tracking { model, .. } = &self.screen {
+            self.last_auto_wrap = model.auto_wrap;
+        }
         if matches!(self.screen, ScreenState::WaitingRefresh { .. }) {
             let held = std::mem::take(&mut self.anchor_bytes);
             self.output.write_all(&held)?;
@@ -1569,5 +1637,35 @@ mod tests {
         assert!(!terminal.take_anchor_ready());
         assert!(terminal.filter_input(b"\x1b[4;1R").is_empty());
         assert!(terminal.take_anchor_ready());
+    }
+
+    #[test]
+    fn refresh_at_keeps_the_reported_column_auto_wrap_and_cursor_offset() {
+        let mut terminal = terminal(12, 80);
+        assert!(terminal.begin_refresh_anchor().unwrap());
+        terminal.write_all(b"\x1b[1B").unwrap();
+        assert!(terminal.filter_input(b"\x1b[4;6R").is_empty());
+        assert_eq!(terminal.take_refresh_reply(), Some((3, 5)));
+        terminal.complete_refresh_at(2, 5, false, true).unwrap();
+        assert!(!terminal.auto_wrap());
+        assert_eq!(terminal.prompt_screen_row(), Some(2));
+        // The held down move is one row below the prompt row, at the reported cursor column.
+        assert_eq!(terminal.repaint_offset(1), Ok(1));
+        assert_eq!(terminal.cursor_col(), 5);
+    }
+
+    #[test]
+    fn auto_wrap_follows_the_tracked_terminal_mode_across_refresh() {
+        let mut terminal = terminal(12, 80);
+        terminal.begin_prompt_anchor().unwrap();
+        reply_anchor(&mut terminal, 4, 0);
+        terminal.write_shell(b"\x1b[?7l").unwrap();
+        assert!(!terminal.auto_wrap());
+        terminal.resize(12, 60).unwrap();
+        assert!(!terminal.auto_wrap());
+        assert!(terminal.begin_refresh_anchor().unwrap());
+        assert!(terminal.filter_input(b"\x1b[4;1R").is_empty());
+        terminal.complete_refresh_at(3, 0, false, false).unwrap();
+        assert!(!terminal.auto_wrap());
     }
 }

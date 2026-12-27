@@ -51,60 +51,91 @@ pub(crate) fn paint_header(
     write!(stdout, "{RESTORE_CURSOR}")
 }
 
-/// Remove the rows that terminal reflow added above the old header before a resize repaint.
+/// Delete `extra_rows` reflowed header rows immediately above the prompt row.
 ///
-/// The cursor is on the input row. Move above the new header and the extra rows, delete the extra
-/// rows with DL (`CSI M`), and move back down to the input row. Unlike erasing them in place, DL
-/// closes the gap: the new header and the input row move up, so no blank rows remain between the
-/// history and the prompt. The caller then paints the new header over the surviving rows.
-pub(crate) fn remove_reflowed_rows(
-    stdout: &mut impl Write,
-    header_rows: usize,
-    extra_rows: usize,
-    below: usize,
-) -> std::io::Result<()> {
-    if extra_rows == 0 {
-        return Ok(());
-    }
-    write!(
-        stdout,
-        "{CSI}{}A{CSI}{}M",
-        header_rows + extra_rows + below,
-        extra_rows
-    )?;
-    let down = header_rows + below;
-    if down > 0 {
-        write!(stdout, "{CSI}{down}B")?;
-    }
-    Ok(())
-}
-
-/// Remove reflowed rows from the bottom of the old header during a resize refresh.
-///
-/// The cursor is at the first input row. Before deleting the extra rows, each is filled, soft
-/// wrapped, and erased, so the deleted row carries no content and no hard line break. Terminals
-/// whose line deletion moves the row into scrollback then reflow a blank continuation instead of
-/// resurrecting old header text on a later grow.
-pub(crate) fn remove_reflowed_rows_for_refresh(
+/// The caller may only invoke this after confirming that those rows belong to the current p11k
+/// header. The cursor is at the input cursor `below` rows under the first input row. Each deleted
+/// row is filled and soft-wrapped before `DL`, so the deleted row carries no content and no hard
+/// line break; terminals that move deleted rows into scrollback therefore reflow a blank
+/// continuation instead of resurrecting old header text on a later grow. When auto-wrap is off,
+/// the primitive enables it for the soft-wrap trigger and restores it afterwards.
+pub(crate) fn delete_reflowed_rows(
     stdout: &mut impl Write,
     columns: u16,
     extra_rows: usize,
+    below: usize,
+    caret_col: usize,
+    auto_wrap: bool,
 ) -> std::io::Result<()> {
     if extra_rows == 0 {
         return Ok(());
     }
-    let columns = usize::from(columns);
+    let columns = usize::from(columns).max(1);
+    if !auto_wrap {
+        write!(stdout, "{CSI}?7h")?;
+    }
+    let ascent = extra_rows + below;
+    write!(stdout, "{CSI}{ascent}A\r")?;
     let spaces = vec![b' '; columns];
-    write!(stdout, "{CSI}{extra_rows}A\r")?;
     for _ in 0..extra_rows {
         stdout.write_all(&spaces)?;
         stdout.write_all(b" \x1b[1A\r")?;
         stdout.write_all(ERASE_LINE.as_bytes())?;
-        stdout.write_all(format!("{CSI}1B").as_bytes())?;
+        write!(stdout, "{CSI}1B")?;
     }
-    // The soft-wrap trigger leaves one space on the prompt row; remove it.
     stdout.write_all(b"\x1b[1X")?;
     write!(stdout, "{CSI}{extra_rows}A{CSI}{extra_rows}M")?;
+    if below > 0 {
+        write!(stdout, "{CSI}{below}B{CSI}{}G", caret_col + 1)?;
+    }
+    if !auto_wrap {
+        write!(stdout, "{CSI}?7l")?;
+    }
+    Ok(())
+}
+
+/// Delete `extra_rows` reflowed header rows for a repaint whose prompt signal row is not
+/// confirmed to be the reflowed prompt row (a shell redraw that reuses its cached initial row,
+/// such as a pwsh F12 prompt invocation after a resize).
+///
+/// The cursor is on the input row `below` rows under the first input row. Moving up by the new
+/// header rows, extra rows and `below` clamps at the top of the screen, where the extra rows are
+/// deleted one at a time. This matches the pre-reflow-ownership behaviour for ack-driven
+/// repaints; the caller then paints the complete new header from the top. Each deleted row is
+/// soft-cleared before DL so terminals that move deleted rows into scrollback keep no old header
+/// text. `below` rows are restored before returning.
+pub(crate) fn delete_reflowed_rows_from_top(
+    stdout: &mut impl Write,
+    columns: u16,
+    header_rows: usize,
+    extra_rows: usize,
+    below: usize,
+    auto_wrap: bool,
+) -> std::io::Result<()> {
+    if extra_rows == 0 {
+        return Ok(());
+    }
+    let columns = usize::from(columns).max(1);
+    if !auto_wrap {
+        write!(stdout, "{CSI}?7h")?;
+    }
+    let ascent = header_rows + extra_rows + below;
+    write!(stdout, "{CSI}{ascent}A\r")?;
+    let spaces = vec![b' '; columns];
+    for _ in 0..extra_rows {
+        stdout.write_all(&spaces)?;
+        stdout.write_all(b" \x1b[1A\r")?;
+        stdout.write_all(ERASE_LINE.as_bytes())?;
+        stdout.write_all(b"\x1b[1B\r\x1b[1X\x1b[1A\r")?;
+        write!(stdout, "{CSI}1M")?;
+    }
+    let down = header_rows + below;
+    if down > 0 {
+        write!(stdout, "{CSI}{down}B")?;
+    }
+    if !auto_wrap {
+        write!(stdout, "{CSI}?7l")?;
+    }
     Ok(())
 }
 
@@ -190,33 +221,9 @@ mod tests {
     }
 
     #[test]
-    fn removes_only_the_extra_reflow_rows_above_the_header() {
+    fn deletes_only_extra_reflow_rows_and_soft_clears_each_one() {
         let mut out = Vec::new();
-        remove_reflowed_rows(&mut out, 3, 2, 0).unwrap();
-        assert_eq!(
-            String::from_utf8(out).unwrap(),
-            format!("{CSI}5A{CSI}2M{CSI}3B")
-        );
-
-        let mut out = Vec::new();
-        remove_reflowed_rows(&mut out, 0, 2, 0).unwrap();
-        assert_eq!(String::from_utf8(out).unwrap(), format!("{CSI}2A{CSI}2M"));
-
-        let mut out = Vec::new();
-        remove_reflowed_rows(&mut out, 3, 0, 0).unwrap();
-        assert!(out.is_empty());
-
-        let mut out = Vec::new();
-        remove_reflowed_rows(&mut out, 3, 2, 1).unwrap();
-        assert_eq!(
-            String::from_utf8(out).unwrap(),
-            format!("{CSI}6A{CSI}2M{CSI}4B")
-        );
-    }
-    #[test]
-    fn refresh_removal_soft_clears_each_extra_row_before_deleting_it() {
-        let mut out = Vec::new();
-        remove_reflowed_rows_for_refresh(&mut out, 4, 2).unwrap();
+        delete_reflowed_rows(&mut out, 4, 2, 0, 0, true).unwrap();
         let clear_row = format!("     \x1b[1A\r{ERASE_LINE}{CSI}1B");
         assert_eq!(
             String::from_utf8(out).unwrap(),
@@ -224,7 +231,36 @@ mod tests {
         );
 
         let mut out = Vec::new();
-        remove_reflowed_rows_for_refresh(&mut out, 4, 0).unwrap();
+        delete_reflowed_rows(&mut out, 4, 0, 0, 0, true).unwrap();
         assert!(out.is_empty());
+
+        let mut out = Vec::new();
+        delete_reflowed_rows(&mut out, 4, 1, 1, 2, true).unwrap();
+        let clear_row = format!("     \x1b[1A\r{ERASE_LINE}{CSI}1B");
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!("{CSI}2A\r{clear_row}\x1b[1X{CSI}1A{CSI}1M{CSI}1B{CSI}3G")
+        );
+    }
+
+    #[test]
+    fn deletion_enables_auto_wrap_for_the_soft_wrap_trigger_and_restores_it() {
+        let mut out = Vec::new();
+        delete_reflowed_rows(&mut out, 4, 1, 0, 0, false).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.starts_with(&format!("{CSI}?7h{CSI}1A\r")));
+        assert!(text.ends_with(&format!("{CSI}1A{CSI}1M{CSI}?7l")));
+    }
+
+    #[test]
+    fn an_ack_repaint_deletes_extra_rows_from_the_top_and_restores_the_input_row() {
+        let mut out = Vec::new();
+        delete_reflowed_rows_from_top(&mut out, 10, 2, 1, 0, true).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.starts_with(&format!("{CSI}3A\r")));
+        assert!(text.contains(&" ".repeat(10)));
+        assert!(text.contains(ERASE_LINE));
+        assert!(text.contains(&format!("{CSI}1M")));
+        assert!(text.ends_with(&format!("{CSI}2B")));
     }
 }

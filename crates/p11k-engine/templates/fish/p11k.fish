@@ -19,8 +19,16 @@ set -g _p11k_prompt_text ''
 set -g _p11k_markers 0
 set -g _p11k_cmd_started 0
 set -g _p11k_after_command 0
-set -g _hard 0
 set -g _p11k_last_status 0
+# Header physical rows reserved by the last ack. The resize redraw preserves this value; only an
+# explicit geometry failure clears it. Input row counts are recomputed from the command line.
+set -g _p11k_model_rows 0
+set -g _p11k_model_known 0
+set -g _p11k_fish_prompt_rows 0
+set -g _p11k_resize_first 0
+set -g _p11k_resize_hard_head 0
+set -g _p11k_resize_gen 0
+set -g _p11k_fish_indent_path ''
 set -g _p11k_last_pipes
 set -g _p11k_last_duration ''
 set -g fish_transient_prompt 0
@@ -183,6 +191,117 @@ function _p11k_read_ack
     return 1
 end
 
+function _p11k_find_fish_indent
+    if test -n "$_p11k_fish_indent_path"
+        return 0
+    end
+    set -l _fish (status fish-path 2>/dev/null)
+    set -l _sibling (string replace -r '/fish$' '/fish_indent' -- "$_fish")
+    if test -x "$_sibling"
+        set -g _p11k_fish_indent_path "$_sibling"
+        return 0
+    end
+    set -l _found (command -s fish_indent 2>/dev/null)
+    if test -n "$_found"; and test -x "$_found"
+        set -g _p11k_fish_indent_path "$_found"
+        return 0
+    end
+    return 1
+end
+
+# Print three values: rows before the cursor, pending-wrap flag, and the visible cursor width from
+# the prompt start. Hard-newline segments are measured from the command line. Fish adds prompt
+# width plus syntax indentation to continuation lines; fish_indent --only-indent supplies the
+# same indentation the line editor renders. Returns non-zero when the geometry cannot be read.
+function _p11k_cursor_metrics --argument-names _cols _left
+    if test -z "$_cols"; or not string match -qr '^[1-9][0-9]*$' -- "$_cols"
+        return 1
+    end
+    # commandline prints the buffer followed by one newline. Keep that newline while splitting
+    # into lines and drop the final artificial line after each split so a buffer that really ends
+    # in a newline keeps its trailing empty line.
+    set -l _raw (commandline | string collect -N)
+    or return 1
+    set -l _cursor (commandline -C)
+    if test -z "$_cursor"; or not string match -qr '^[0-9]+$' -- "$_cursor"
+        return 1
+    end
+    set -l _nl (printf '\n' | string collect -N)
+    set -l _orig_lines (string split -- $_nl "$_raw")
+    set -e _orig_lines[-1]
+    set -l _before (string sub -l $_cursor -- "$_raw" | string collect -N)
+    or return 1
+    set -l _before_lines (string split -- $_nl "$_before")
+    set -e _before_lines[-1]
+    if test (count $_before_lines) -lt 1; or test (count $_orig_lines) -lt 1
+        return 1
+    end
+    set -l _cursor_line (math (count $_before_lines) - 1)
+    set -l _indented_lines $_orig_lines
+    if test (count $_orig_lines) -gt 1
+        if not _p11k_find_fish_indent
+            return 1
+        end
+        set -l _indented (printf '%s' "$_raw" | "$_p11k_fish_indent_path" --only-indent 2>/dev/null | string collect -N)
+        if test $status -ne 0
+            return 1
+        end
+        set -l _candidate (string split -- $_nl "$_indented")
+        set -e _candidate[-1]
+        if test (count $_candidate) -ne (count $_orig_lines)
+            return 1
+        end
+        set _indented_lines $_candidate
+    end
+    set -l _left_width (string length --visible -- "$_left")
+    or return 1
+    set -l _sum 0
+    set -l _i 0
+    while test $_i -lt $_cursor_line
+        set -l _idx (math $_i + 1)
+        set -l _line "$_indented_lines[$_idx]"
+        set -l _vis (string length --visible -- "$_line")
+        set -l _width (math "$_left_width + $_vis")
+        set -l _rows 1
+        if test $_width -gt 0
+            set _rows (math "ceil($_width / $_cols)")
+        end
+        set _sum (math "$_sum + $_rows")
+        set _i (math $_i + 1)
+    end
+    set -l _full_idx (math $_cursor_line + 1)
+    if test $_full_idx -gt (count $_orig_lines); or test $_full_idx -gt (count $_indented_lines)
+        return 1
+    end
+    set -l _orig_full "$_orig_lines[$_full_idx]"
+    set -l _ind_full "$_indented_lines[$_full_idx]"
+    set -l _added (math (string length -- "$_ind_full") - (string length -- "$_orig_full"))
+    if test $_added -lt 0
+        return 1
+    end
+    set -l _before_current "$_before_lines[-1]"
+    set -l _vis (string length --visible -- "$_before_current")
+    set -l _prefix (math "$_left_width + $_added + $_vis")
+    if test $_prefix -lt 1
+        set _prefix 1
+    end
+    set -l _cursor_rows (math "floor(($_prefix - 1) / $_cols)")
+    set -l _rows (math "$_sum + $_cursor_rows")
+    set -l _pending 0
+    if test $_prefix -gt 0; and test (math "$_prefix % $_cols") -eq 0
+        set _pending 1
+    end
+    printf '%s\n%s\n%s\n' "$_rows" "$_pending" "$_prefix"
+end
+
+function _p11k_rows_before_cursor --argument-names _cols _left
+    set -l _metrics (_p11k_cursor_metrics $_cols "$_left")
+    if test $status -ne 0; or test (count $_metrics) -ne 3
+        return 1
+    end
+    echo $_metrics[1]
+end
+
 function fish_prompt
     set -l _p11k_status $status
     set -l _p11k_pipes $pipestatus
@@ -250,31 +369,64 @@ function fish_prompt
         end
         printf '\r'
         # The engine paints the header, so a resize redraw prints no reserved rows. Fish's
-        # screen reset leaves the cursor above the input at an offset that depends on the
-        # previous prompt height and the wrapped input segments. Move it by the row difference
-        # the reset did not apply. `_hard` counts the hard line breaks fish introduced when the
-        # prompt height last changed: those segments stay separate when the input reflows,
-        # while the rest of the input moves between the old and new wrap count.
-        if test -n "$_cols"
-            set -l _buffer (commandline)
-            set -l _cursor (commandline -C)
-            set -l _before (string sub -l $_cursor -- "$_buffer")
-            set -f _prefix (math (string length --visible -- "$_old_left") + (string length --visible -- "$_before"))
+        # screen reset moves the prompt by the difference between the cursor's old model row and
+        # the terminal-reflowed row. A hard first-row break left by the first prompt-height change
+        # reflows as a separate segment; later repaints leave the input soft-wrapped.
+        set -l _old_metrics (_p11k_cursor_metrics $_old_cols "$_old_left")
+        set -l _old_ok 0
+        if test $status -eq 0; and test (count $_old_metrics) -eq 3
+            set _old_ok 1
         end
-        if not set -q _p11k_model_rows
-            set -g _p11k_model_rows $_p11k_rows
+        set -l _new_metrics (_p11k_cursor_metrics $_cols "$_old_left")
+        set -l _new_ok 0
+        if test $status -eq 0; and test (count $_new_metrics) -eq 3
+            set _new_ok 1
         end
-        set -l _old_wrap (math "floor(($_prefix - 1) / $_old_cols)")
-        set -l _new_wrap (math "floor(($_prefix - 1) / $_cols)")
-        set -l _prev $_p11k_model_rows
-        set -g _p11k_model_rows 0
-        set -l _k (math "min($_old_wrap, $_hard)")
-        set -l _projected (math "$_k * ceil($_old_cols / $_cols) + floor(($_prefix - $_k * $_old_cols - 1) / $_cols)")
-        set -l _delta (math "$_prev + $_old_wrap - $_projected")
-        if test $_prev -gt 0
-            set -g _hard (math "max($_new_wrap - $_old_wrap, 0)")
+        set -l _delta 0
+        if test $_old_ok -eq 1; and test $_new_ok -eq 1
+            set -l _old_rows $_old_metrics[1]
+            set -l _old_prefix $_old_metrics[3]
+            set -l _new_rows $_new_metrics[1]
+            set -l _prompt_rows $_p11k_fish_prompt_rows
+            set -l _reflow_rows $_new_rows
+            if test "$_p11k_resize_hard_head" = 1; and test $_old_rows -gt 0
+                set -l _rem (math "$_old_prefix - $_old_cols")
+                if test $_rem -lt 1
+                    set _rem 1
+                end
+                set _reflow_rows (math "1 + floor(($_rem - 1) / $_cols)")
+            end
+            set _delta (math "$_prompt_rows + $_old_rows - $_reflow_rows")
+            set -g _p11k_model_known 1
+            set -g _p11k_fish_prompt_rows 0
+            if test "$_p11k_resize_first" = 1; and test $_new_rows -gt 0
+                set -g _p11k_resize_hard_head 1
+            else
+                set -g _p11k_resize_hard_head 0
+            end
+            set -g _p11k_resize_first 0
         else
-            set -g _hard 0
+            # Geometry failure: clear the Header row model and tell the engine not to delete
+            # rows; only a fresh prompt ack may restore it.
+            set -g _p11k_model_rows 0
+            set -g _p11k_model_known 0
+            set -g _p11k_fish_prompt_rows 0
+            set -g _p11k_resize_first 0
+            set -g _p11k_resize_hard_head 0
+            set -l _reflow 0
+            if test "$fish_handle_reflow" = 1
+                set _reflow 1
+            end
+            printf '\e]1337;p11k;r;%s;%s;%s;%s;%s;%s;%s;%s\a' \
+                "$_p11k_resize_gen" "$_p11k_gen" "$_cols" "$_rows" 0 "$_reflow" 0 0
+        end
+        if test $_old_ok -eq 1; and test $_new_ok -eq 1
+            set -l _reflow 0
+            if test "$fish_handle_reflow" = 1
+                set _reflow 1
+            end
+            printf '\e]1337;p11k;r;%s;%s;%s;%s;%s;%s;%s;%s\a' \
+                "$_p11k_resize_gen" "$_p11k_gen" "$_cols" "$_rows" 0 "$_reflow" 0 1
         end
         if test $_delta -lt 0
             printf '\e[%sA' (math "0 - $_delta")
@@ -333,8 +485,16 @@ function fish_prompt
     if test "$_p11k_fold" = 1; and test -n "$_p11k_transient"
         set -g fish_transient_prompt 1
     end
-    set -g _p11k_model_rows $_p11k_rows
-    set -g _hard 0
+    if test $_acked -eq 1
+        set -g _p11k_model_rows $_p11k_rows
+        set -g _p11k_model_known 1
+    else
+        set -g _p11k_model_rows 0
+        set -g _p11k_model_known 0
+    end
+    set -g _p11k_fish_prompt_rows $_p11k_rows
+    set -g _p11k_resize_first 1
+    set -g _p11k_resize_hard_head 0
     set -l _left '❯ '
     set -l _right ''
     if test "$_p11k_input" = 1
@@ -375,10 +535,55 @@ function fish_right_prompt
     end
 end
 
-# Fish disables its own WINCH repaint for some terminals. Repaint once on the same signal when
-# that handler leaves the prompt untouched, so native and supplementary paths never both run.
+# Record the resize generation and geometry for the engine. When fish disables its own WINCH
+# reflow the handler emits a prompt marker at the prompt row without repainting the prompt or
+# input; the engine then performs only a guarded header refresh. With fish_handle_reflow=1 the
+# native fish handler still calls commandline -f repaint; this handler only notifies the engine.
 function _p11k_winch --on-signal WINCH
-    if test "$fish_handle_reflow" = 0
-        commandline -f repaint
+    if test "$_p11k_gen" -lt 1; or test "$_p11k_prompted" != 1
+        return
+    end
+    if test "$_p11k_cmd_started" = 1; or test "$_p11k_after_command" = 1
+        return
+    end
+    set -g _p11k_resize_gen (math $_p11k_resize_gen + 1)
+    set -l _size (stty size 2>/dev/null | string split ' ')
+    set -l _rows 0
+    set -l _cols 0
+    if test (count $_size) -ge 2; and string match -qr '^[0-9]+$' -- $_size[1] $_size[2]
+        set _rows $_size[1]
+        set _cols $_size[2]
+    end
+    set -l _left '❯ '
+    if test "$_p11k_input" = 1
+        set _left "$_p11k_left"
+    end
+    set -l _reflow 0
+    if test "$fish_handle_reflow" = 1
+        set _reflow 1
+    end
+    set -l _offset 0
+    set -l _pending 0
+    set -l _known 0
+    if test $_cols -gt 0; and test $_rows -gt 0
+        set -l _metrics (_p11k_cursor_metrics $_cols "$_left")
+        if test $status -eq 0; and test (count $_metrics) -eq 3
+            set _known 1
+            set _offset $_metrics[1]
+            set _pending $_metrics[2]
+        end
+    end
+    if test $_reflow = 0; and test $_known = 1
+        if test $_offset -gt 0
+            printf '\e[%sA' $_offset
+        end
+        printf '\e]1337;p11k;r;%s;%s;%s;%s;%s;%s;%s;%s\a\e]1337;p11k;p;%s\a' \
+            "$_p11k_resize_gen" "$_p11k_gen" "$_cols" "$_rows" "$_offset" "$_reflow" "$_pending" "$_known" "$_p11k_gen"
+        if test $_offset -gt 0
+            printf '\e[%sB' $_offset
+        end
+    else
+        printf '\e]1337;p11k;r;%s;%s;%s;%s;%s;%s;%s;%s\a' \
+            "$_p11k_resize_gen" "$_p11k_gen" "$_cols" "$_rows" "$_offset" "$_reflow" "$_pending" "$_known"
     end
 end
