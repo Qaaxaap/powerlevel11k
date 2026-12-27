@@ -73,6 +73,64 @@ printf '%s %s %s\n' $metrics[1] $metrics[2] $metrics[3]
     )
 }
 
+struct KonsolePre<'a> {
+    old_cols: &'a str,
+    new_cols: &'a str,
+    old_offset: usize,
+    model_rows: usize,
+    model_known: bool,
+    resize_first: bool,
+    input_hard_head: bool,
+}
+
+fn run_konsole_pre(dir: &TempDir, case: &KonsolePre<'_>) -> usize {
+    let script_path = dir.path().join("konsole_pre.fish");
+    let script = r#"
+source "$P11K_TEST_TEMPLATE"
+_p11k_konsole_pre "$P11K_TEST_OLD_COLS" "$P11K_TEST_NEW_COLS" "$P11K_TEST_OLD_OFFSET" \
+    "$P11K_TEST_MODEL_ROWS" "$P11K_TEST_MODEL_KNOWN" "$P11K_TEST_RESIZE_FIRST" \
+    "$P11K_TEST_INPUT_HARD_HEAD"
+"#;
+    std::fs::write(&script_path, script).expect("write script");
+    let output = Command::new("fish")
+        .arg(&script_path)
+        .env("HOME", dir.path())
+        .env("P11K_ANNOUNCE", dir.path().join("announce"))
+        .env("P11K_ACK", dir.path().join("ack"))
+        .env(
+            "P11K_TEST_TEMPLATE",
+            format!("{}/templates/fish/p11k.fish", env!("CARGO_MANIFEST_DIR")),
+        )
+        .env("P11K_TEST_OLD_COLS", case.old_cols)
+        .env("P11K_TEST_NEW_COLS", case.new_cols)
+        .env("P11K_TEST_OLD_OFFSET", case.old_offset.to_string())
+        .env("P11K_TEST_MODEL_ROWS", case.model_rows.to_string())
+        .env(
+            "P11K_TEST_MODEL_KNOWN",
+            if case.model_known { "1" } else { "0" },
+        )
+        .env(
+            "P11K_TEST_RESIZE_FIRST",
+            if case.resize_first { "1" } else { "0" },
+        )
+        .env(
+            "P11K_TEST_INPUT_HARD_HEAD",
+            if case.input_hard_head { "1" } else { "0" },
+        )
+        .output()
+        .expect("run konsole pre check");
+    assert!(
+        output.status.success(),
+        "fish konsole pre check failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .expect("utf-8 output")
+        .trim()
+        .parse()
+        .expect("pre-move row count")
+}
+
 #[test]
 fn fish_cursor_metrics_follow_segment_rows_and_pending_wrap() {
     assert_on_path("fish");
@@ -200,4 +258,42 @@ fn fish_cursor_metrics_follow_segment_rows_and_pending_wrap() {
             case.name
         );
     }
+}
+
+#[test]
+fn fish_konsole_pre_move_cancels_the_input_reflow_break() {
+    assert_on_path("fish");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pre =
+        |old_cols, new_cols, old_offset, model_rows, model_known, resize_first, input_hard_head| {
+            run_konsole_pre(
+                &dir,
+                &KonsolePre {
+                    old_cols,
+                    new_cols,
+                    old_offset,
+                    model_rows,
+                    model_known,
+                    resize_first,
+                    input_hard_head,
+                },
+            )
+        };
+    // The first resize after a fresh prompt also cancels the reserved header rows in fish's
+    // prompt block.
+    assert_eq!(pre("80", "38", 2, 2, true, true, false), 4);
+    // The first resize leaves a hard break after the prompt row. Growing out of it places the
+    // terminal cursor one row below the reflowed prompt row; shrinking splits that row by width.
+    assert_eq!(pre("38", "80", 4, 2, true, false, true), 3);
+    assert_eq!(pre("38", "30", 4, 2, true, false, true), 2);
+    assert_eq!(pre("38", "20", 4, 2, true, false, true), 2);
+    // Later redraws leave the input soft-wrapped, so the old cursor offset lands on the prompt row.
+    assert_eq!(pre("80", "59", 2, 2, true, false, false), 2);
+    assert_eq!(pre("59", "80", 2, 2, true, false, false), 2);
+    assert_eq!(pre("80", "38", 2, 2, true, false, false), 2);
+    assert_eq!(pre("38", "80", 4, 2, true, false, false), 4);
+    // A fresh resize without a geometry model must not move the cursor.
+    assert_eq!(pre("80", "38", 2, 2, false, true, false), 0);
+    // The offset subtraction never goes below the prompt row.
+    assert_eq!(pre("38", "20", 1, 2, true, false, true), 0);
 }

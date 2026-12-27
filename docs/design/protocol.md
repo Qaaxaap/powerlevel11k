@@ -538,10 +538,17 @@ clears its visible prompt lines and, for a multi-line prompt, redraws only the l
 signal sits on that line. zsh resets and redraws the prompt when the window size changes. fish
 keeps its native WINCH handler when `fish_handle_reflow=1`: the handler records the resize
 generation and dimensions and emits the resize notification, and the native handler runs
-`commandline -f repaint`. When `fish_handle_reflow=0` the template does not call
-`commandline -f repaint` and does not use F12, `CSI 18 t`, or `SIGUSR1`; its handler records the
-generation and dimensions, emits the notification and a prompt marker at the prompt row without
-repainting the prompt or input. For a visible-prompt redraw fish prints no reserved header rows
+`commandline -f repaint`. When `fish_handle_reflow=0` the template does not use F12, `CSI 18 t`,
+or `SIGUSR1`; its handler records the generation and dimensions, emits the notification and a
+prompt marker at the prompt row without repainting the prompt or input. Konsole is the
+exception: it reflows completed lines but leaves the active wrapped input row and its cursor on
+the first row. The template detects Konsole through `KONSOLE_VERSION`, moves the cursor down by
+the rows fish's repaint moves up, and calls `commandline -f repaint` so the input is redrawn at
+the reflowed prompt row. The pre-move is the old cursor offset plus the reserved header rows
+after a fresh prompt; after the first redraw it subtracts the hard first-row break Konsole
+leaves between the prompt row and the continuation rows (`1` when growing, `ceil(old / new)`
+when shrinking), and later redraws subtract nothing because the input stays soft-wrapped. The
+redraw branch suppresses its own delta while that repaint runs. For a visible-prompt redraw fish prints no reserved header rows
 because the engine owns them; it emits the signal and `B` against the existing ack (`A` is
 painted by the engine) and moves the cursor by the difference the prompt reset did not apply.
 The template computes the input rows from the current command line on every resize repaint:
@@ -600,10 +607,14 @@ moved into scrollback remain there and are diagnostic only. The visible viewport
 single current header, complete input and the terminal's cursor position. Terminals can also
 scroll reflowed history into scrollback to keep the cursor row; Alacritty, tmux and the other
 tested terminals do this at some widths. Konsole 26.12 reflows completed lines but leaves the
-active wrapped input line on its first row and keeps the cursor on that row; with fish's
-detection setting `fish_handle_reflow=0`, the handler's cursor offset lands inside the old
-header, so the tested 38/80/59/80/38/80 run loses history or leaves old header rows. This
-terminal-specific mixed reflow behaviour needs a Konsole path before it can be marked supported.
+active wrapped input line on its first row and keeps the cursor on that row; the fish template
+compensates by moving the cursor before `commandline -f repaint`, so the 38/80/59/80/38/80 and
+38/30/59/80/38/80 column runs keep the current header, history and wrapped input. In a
+controlled Alacritty run starting at 92 columns with the 45/92/69/92/45/92 curve, the previous
+header's first row stayed in scrollback and reappeared above the current header after the final
+grow, separated by one blank row; the scrollback retained the full history. This scrollback
+residue in Alacritty is not removed by a resize refresh and is not covered by the matrix claim
+below.
 
 Known limit: a terminal that restores scrollback rows when its height grows (tmux) can bring
 earlier clipped header rows back above the prompt. When a prompt was painted in a terminal

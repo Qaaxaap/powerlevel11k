@@ -27,7 +27,9 @@ set -g _p11k_model_known 0
 set -g _p11k_fish_prompt_rows 0
 set -g _p11k_resize_first 0
 set -g _p11k_resize_hard_head 0
+set -g _p11k_input_hard_head 0
 set -g _p11k_resize_gen 0
+set -g _p11k_konsole_repaint 0
 set -g _p11k_fish_indent_path ''
 set -g _p11k_last_pipes
 set -g _p11k_last_duration ''
@@ -302,6 +304,27 @@ function _p11k_rows_before_cursor --argument-names _cols _left
     echo $_metrics[1]
 end
 
+function _p11k_konsole_pre --argument-names _old_cols _new_cols _old_offset _model_rows _model_known _resize_first _input_hard_head
+    # The first redraw after a fresh prompt leaves Konsole splitting the prompt row from the
+    # continuation rows; growing then leaves the cursor one row below the prompt row, shrinking
+    # splits the prompt row into ceil(old/new) rows.
+    set -l _pre $_old_offset
+    if test "$_resize_first" = 1
+        if test "$_model_known" = 1
+            set _pre (math "$_pre + $_model_rows")
+        else
+            set _pre 0
+        end
+    else if test "$_input_hard_head" = 1; and test $_pre -gt 0
+        set -l _delta 1
+        if test -n "$_old_cols"; and test "$_old_cols" -gt 0; and test "$_new_cols" -gt 0; and test "$_new_cols" -lt "$_old_cols"
+            set _delta (math "ceil($_old_cols / $_new_cols)")
+        end
+        set _pre (math "max(0, $_pre - $_delta)")
+    end
+    echo $_pre
+end
+
 function fish_prompt
     set -l _p11k_status $status
     set -l _p11k_pipes $pipestatus
@@ -397,12 +420,18 @@ function fish_prompt
                 set _reflow_rows (math "1 + floor(($_rem - 1) / $_cols)")
             end
             set _delta (math "$_prompt_rows + $_old_rows - $_reflow_rows")
+            if test "$_p11k_konsole_repaint" = 1
+                set -g _p11k_konsole_repaint 0
+                set _delta 0
+            end
             set -g _p11k_model_known 1
             set -g _p11k_fish_prompt_rows 0
             if test "$_p11k_resize_first" = 1; and test $_new_rows -gt 0
                 set -g _p11k_resize_hard_head 1
+                set -g _p11k_input_hard_head 1
             else
                 set -g _p11k_resize_hard_head 0
+                set -g _p11k_input_hard_head 0
             end
             set -g _p11k_resize_first 0
         else
@@ -413,6 +442,7 @@ function fish_prompt
             set -g _p11k_fish_prompt_rows 0
             set -g _p11k_resize_first 0
             set -g _p11k_resize_hard_head 0
+            set -g _p11k_input_hard_head 0
             set -l _reflow 0
             if test "$fish_handle_reflow" = 1
                 set _reflow 1
@@ -495,6 +525,7 @@ function fish_prompt
     set -g _p11k_fish_prompt_rows $_p11k_rows
     set -g _p11k_resize_first 1
     set -g _p11k_resize_hard_head 0
+    set -g _p11k_input_hard_head 0
     set -l _left '❯ '
     set -l _right ''
     if test "$_p11k_input" = 1
@@ -572,6 +603,25 @@ function _p11k_winch --on-signal WINCH
             set _offset $_metrics[1]
             set _pending $_metrics[2]
         end
+    end
+    # Konsole reflows completed lines but leaves the active wrapped input row on its first row.
+    # Move the cursor down by the rows fish's commandline repaint moves up so the repaint starts
+    # at the reflowed prompt row, then let the repaint redraw the input.
+    if test $_reflow = 0; and test $_known = 1; and set -q KONSOLE_VERSION
+        set -l _old_offset 0
+        if test -n "$_p11k_last_cols"; and test "$_p11k_last_cols" -gt 0
+            set -l _old_metrics (_p11k_cursor_metrics $_p11k_last_cols "$_left")
+            if test $status -eq 0; and test (count $_old_metrics) -eq 3
+                set _old_offset $_old_metrics[1]
+            end
+        end
+        set -l _pre (_p11k_konsole_pre "$_p11k_last_cols" "$_cols" "$_old_offset" "$_p11k_model_rows" "$_p11k_model_known" "$_p11k_resize_first" "$_p11k_input_hard_head")
+        if test $_pre -gt 0
+            printf '\e[%sB' $_pre
+        end
+        set -g _p11k_konsole_repaint 1
+        commandline -f repaint
+        return
     end
     if test $_reflow = 0; and test $_known = 1
         if test $_offset -gt 0
