@@ -34,6 +34,7 @@ use crate::segments::RenderContext;
 use crate::session;
 use crate::shell;
 use crate::terminal::warn_on_degraded_terminal;
+use crate::terminal_state::{RepaintBlock, TerminalState};
 
 /// PSReadLine has no resize event. The pwsh template binds F12 to `InvokePrompt`, which reruns
 /// the prompt function and redraws the current input without submitting it. The engine writes
@@ -227,7 +228,7 @@ pub fn run() -> anyhow::Result<()> {
     // `as_raw_fd`, not `AsFd`, so the borrow cannot be checked by the compiler.
     let master_fd = unsafe { BorrowedFd::borrow_raw(master_fd) };
 
-    let mut stdout = std::io::stdout();
+    let mut terminal = TerminalState::new(std::io::stdout(), terminal_rows, terminal_cols);
     let mut buf = [0u8; 4096];
     let startup_cwd = std::env::current_dir().map_err(|error| {
         anyhow::anyhow!(i18n::t_args(
@@ -250,6 +251,9 @@ pub fn run() -> anyhow::Result<()> {
     // An editing update can arrive before the prompt-ready signal while zle and the engine
     // drain the same announce batch. Keep it so the signal paints the updated header.
     let mut edit_pending = false;
+    // An async or edit refresh that arrived before the prompt's cursor anchor was available is
+    // retried once the anchor reply arrives.
+    let mut deferred_refresh = false;
     let mut async_runtime = AsyncRuntime::new().map_err(|error| {
         anyhow::anyhow!(i18n::t_args(
             "engine-async-wake-failed",
@@ -260,6 +264,11 @@ pub fn run() -> anyhow::Result<()> {
     let osc = MarkerProtocol::detect();
     let mut terminated = false;
     loop {
+        let released = terminal.expire();
+        if !released.is_empty() {
+            writer.write_all(&released)?;
+            writer.flush()?;
+        }
         let (stdin_ready, master_ready, resize_ready, terminate_ready, async_ready, announce_ready) = {
             let stdin_fd = stdin.as_fd();
             let announce_fd = announce.as_ref().map(session::Announce::fd);
@@ -273,8 +282,12 @@ pub fn run() -> anyhow::Result<()> {
             if let Some(fd) = announce_fd.as_ref() {
                 fds.push(PollFd::new(fd, PollFlags::IN));
             }
-            let timeout = async_runtime
-                .next_timeout(prompt.at_prompt())
+            let async_timeout = async_runtime.next_timeout(prompt.at_prompt());
+            let terminal_timeout = terminal.next_timeout();
+            let timeout = [async_timeout, terminal_timeout]
+                .into_iter()
+                .flatten()
+                .min()
                 .map(|duration| Timespec {
                     tv_sec: duration.as_secs() as i64,
                     tv_nsec: duration.subsec_nanos() as i64,
@@ -322,6 +335,8 @@ pub fn run() -> anyhow::Result<()> {
                 })?;
                 terminal_cols = cols;
                 terminal_rows = rows;
+                terminal.resize(rows, cols);
+                deferred_refresh = false;
                 // pwsh cannot hook the resize and has no redraw without a keypress. F12 is
                 // bound to InvokePrompt in the pwsh template, so the prompt function runs
                 // again, requests a new ack and redraws the current input.
@@ -382,8 +397,12 @@ pub fn run() -> anyhow::Result<()> {
                                 osc,
                                 cache: async_runtime.cache(),
                             };
-                            paint_refreshed_header(&mut prompt, &mut stdout, &refresh)?;
-                            stdout.flush()?;
+                            if paint_refreshed_header(&mut prompt, &mut terminal, &refresh)?
+                                == PaintOutcome::Deferred
+                            {
+                                deferred_refresh = true;
+                            }
+                            terminal.flush()?;
                         }
                         continue;
                     }
@@ -471,10 +490,17 @@ pub fn run() -> anyhow::Result<()> {
             if n == 0 {
                 break;
             }
+            let forwarded = terminal.filter_input(&buf[..n]);
             prompt.input(&buf[..n]);
-            writer.write_all(&buf[..n])?;
-            writer.flush()?;
+            if !forwarded.is_empty() {
+                writer.write_all(&forwarded)?;
+                writer.flush()?;
+            }
+            if !prompt.at_prompt() {
+                terminal.stop_tracking();
+            }
         }
+        let anchor_ready = terminal.take_anchor_ready();
 
         if master_ready {
             let n = reader.read(&mut buf)?;
@@ -483,12 +509,14 @@ pub fn run() -> anyhow::Result<()> {
             }
             for piece in prompt_signal.push(&buf[..n]) {
                 match piece {
-                    PromptPiece::Bytes(bytes) => stdout.write_all(&bytes)?,
+                    PromptPiece::Bytes(bytes) => terminal.write_shell(&bytes)?,
                     PromptPiece::CommandStart(generation) => {
                         prompt.record_command_started(generation)
                     }
                     PromptPiece::Signal(generation) => match prompt.signal(generation) {
                         SignalAction::Paint(mut rendered) => {
+                            terminal.begin_prompt_anchor()?;
+                            deferred_refresh = false;
                             if edit_pending {
                                 if let Some(cwd) =
                                     prompt.current_prompt_cwd().map(Path::to_path_buf)
@@ -503,6 +531,7 @@ pub fn run() -> anyhow::Result<()> {
                                         &prompt_state,
                                         async_runtime.cache(),
                                     )
+                                    && fresh.header_rows <= rendered.header_rows
                                 {
                                     rendered = fresh;
                                 }
@@ -538,12 +567,14 @@ pub fn run() -> anyhow::Result<()> {
                                 }
                             }
                             paint_prompt_header(
-                                &mut stdout,
+                                &mut terminal,
                                 &mut prompt,
                                 &rendered,
                                 terminal_cols,
                                 osc,
+                                0,
                             )?;
+                            terminal.note_paint(0);
                             if async_runtime.cache().revision() != request_revision {
                                 let refresh = HeaderRefresh {
                                     config: &config,
@@ -556,11 +587,17 @@ pub fn run() -> anyhow::Result<()> {
                                     osc,
                                     cache: async_runtime.cache(),
                                 };
-                                paint_refreshed_header(&mut prompt, &mut stdout, &refresh)?;
+                                if paint_refreshed_header(&mut prompt, &mut terminal, &refresh)?
+                                    == PaintOutcome::Deferred
+                                {
+                                    deferred_refresh = true;
+                                }
                                 request_revision = async_runtime.cache().revision();
                             }
                         }
                         SignalAction::Refresh => {
+                            terminal.begin_prompt_anchor()?;
+                            deferred_refresh = false;
                             match prompt.refresh(|cwd| {
                                 render_current(
                                     &config,
@@ -576,12 +613,14 @@ pub fn run() -> anyhow::Result<()> {
                             }) {
                                 RefreshOutcome::Painted(rendered) => {
                                     paint_prompt_header(
-                                        &mut stdout,
+                                        &mut terminal,
                                         &mut prompt,
                                         &rendered,
                                         terminal_cols,
                                         osc,
+                                        0,
                                     )?;
+                                    terminal.note_paint(0);
                                 }
                                 RefreshOutcome::NeedsHandshake {
                                     current_rows,
@@ -598,7 +637,33 @@ pub fn run() -> anyhow::Result<()> {
                     },
                 }
             }
-            stdout.flush()?;
+            terminal.flush()?;
+        }
+
+        if (anchor_ready || master_ready)
+            && deferred_refresh
+            && prompt.at_prompt()
+            && config.is_some()
+            && selected_shell.is_some()
+        {
+            deferred_refresh = false;
+            let refresh = HeaderRefresh {
+                config: &config,
+                shell: selected_shell,
+                columns: terminal_cols,
+                rows: terminal_rows,
+                env: &prompt_env,
+                env_static: &env_static,
+                state: &prompt_state,
+                osc,
+                cache: async_runtime.cache(),
+            };
+            if paint_refreshed_header(&mut prompt, &mut terminal, &refresh)?
+                == PaintOutcome::Deferred
+            {
+                deferred_refresh = true;
+            }
+            terminal.flush()?;
         }
 
         if async_ready {
@@ -617,8 +682,12 @@ pub fn run() -> anyhow::Result<()> {
                     osc,
                     cache: async_runtime.cache(),
                 };
-                paint_refreshed_header(&mut prompt, &mut stdout, &refresh)?;
-                stdout.flush()?;
+                if paint_refreshed_header(&mut prompt, &mut terminal, &refresh)?
+                    == PaintOutcome::Deferred
+                {
+                    deferred_refresh = true;
+                }
+                terminal.flush()?;
             }
         }
 
@@ -647,9 +716,16 @@ pub fn run() -> anyhow::Result<()> {
                     osc,
                     cache: async_runtime.cache(),
                 };
-                paint_refreshed_header(&mut prompt, &mut stdout, &refresh)?;
-                stdout.flush()?;
+                if paint_refreshed_header(&mut prompt, &mut terminal, &refresh)?
+                    == PaintOutcome::Deferred
+                {
+                    deferred_refresh = true;
+                }
+                terminal.flush()?;
             }
+        }
+        if !prompt.at_prompt() {
+            terminal.stop_tracking();
         }
     }
 
@@ -861,15 +937,31 @@ struct HeaderRefresh<'a> {
     cache: &'a crate::async_runtime::AsyncCache,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PaintOutcome {
+    Painted,
+    Deferred,
+    Skipped,
+}
+
 /// Paint the header over the rows the shell reserved, after removing rows of the previous header
 /// that the new header does not cover. Clearing before the paint keeps the result correct whether
 /// the terminal kept those rows above the prompt or already moved them into scrollback: the paint
 /// rewrites the complete header in either case.
 fn paint_refreshed_header(
     prompt: &mut PromptRefresh,
-    stdout: &mut impl Write,
+    terminal: &mut TerminalState<impl Write>,
     refresh: &HeaderRefresh<'_>,
-) -> std::io::Result<()> {
+) -> std::io::Result<PaintOutcome> {
+    // Avoid rebuilding the header while the prompt's cursor anchor is still on its way.
+    if let Err(block) = terminal.repaint_offset(0) {
+        if block == RepaintBlock::PendingAnchor {
+            log::debug!("header refresh deferred: {}", block.reason());
+            return Ok(PaintOutcome::Deferred);
+        }
+        log::debug!("header refresh skipped: {}", block.reason());
+        return Ok(PaintOutcome::Skipped);
+    }
     match prompt.refresh_if_changed(|cwd| {
         render_current(
             refresh.config,
@@ -884,7 +976,30 @@ fn paint_refreshed_header(
         )
     }) {
         RefreshOutcome::Painted(rendered) => {
-            paint_prompt_header(stdout, prompt, &rendered, refresh.columns, refresh.osc)?;
+            let below = match terminal.repaint_offset(rendered.header_rows) {
+                Ok(below) => below,
+                Err(RepaintBlock::PendingAnchor) => {
+                    log::debug!(
+                        "header refresh deferred: {}",
+                        RepaintBlock::PendingAnchor.reason()
+                    );
+                    return Ok(PaintOutcome::Deferred);
+                }
+                Err(block) => {
+                    log::debug!("header refresh skipped: {}", block.reason());
+                    return Ok(PaintOutcome::Skipped);
+                }
+            };
+            paint_prompt_header(
+                terminal,
+                prompt,
+                &rendered,
+                refresh.columns,
+                refresh.osc,
+                below,
+            )?;
+            terminal.note_paint(below);
+            Ok(PaintOutcome::Painted)
         }
         RefreshOutcome::NeedsHandshake {
             current_rows,
@@ -893,10 +1008,10 @@ fn paint_refreshed_header(
             log::debug!(
                 "async header needs {rendered_rows} rows, ack reserved {current_rows}; waiting for a prompt ack"
             );
+            Ok(PaintOutcome::Skipped)
         }
-        RefreshOutcome::Skipped | RefreshOutcome::Unchanged => {}
+        RefreshOutcome::Skipped | RefreshOutcome::Unchanged => Ok(PaintOutcome::Skipped),
     }
-    Ok(())
 }
 
 fn paint_prompt_header(
@@ -905,14 +1020,15 @@ fn paint_prompt_header(
     rendered: &render::RenderedPrompt,
     columns: u16,
     osc: MarkerProtocol,
-) -> std::io::Result<()> {
+    below: usize,
+) -> std::io::Result<usize> {
     let clear_rows = prompt.rows_to_clear(columns, rendered.header_rows);
     if clear_rows > 0 {
-        render::remove_reflowed_rows(stdout, rendered.header_rows, clear_rows)?;
+        render::remove_reflowed_rows(stdout, rendered.header_rows, clear_rows, below)?;
     }
-    render::paint_header(stdout, &rendered.header, osc)?;
+    render::paint_header(stdout, &rendered.header, osc, below)?;
     prompt.record_paint(rendered);
-    Ok(())
+    Ok(clear_rows)
 }
 
 fn clean_shell() -> PathBuf {
@@ -1081,12 +1197,14 @@ mod tests {
             &new,
             60,
             MarkerProtocol::FinalTerm,
+            0,
         )
         .expect("paint");
 
         let mut expected = Vec::new();
-        render::remove_reflowed_rows(&mut expected, new.header_rows, extra).expect("remove");
-        render::paint_header(&mut expected, &new.header, MarkerProtocol::FinalTerm).expect("paint");
+        render::remove_reflowed_rows(&mut expected, new.header_rows, extra, 0).expect("remove");
+        render::paint_header(&mut expected, &new.header, MarkerProtocol::FinalTerm, 0)
+            .expect("paint");
         assert_eq!(painted, expected);
     }
 

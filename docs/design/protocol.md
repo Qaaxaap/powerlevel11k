@@ -275,8 +275,9 @@ GENERATION=<current prompt generation>\0KEYMAP=<keymap>\0OVERWRITE=<0|1>\0REGION
 After writing the file, the shell appends `v<TAB><generation>` to `P11K_ANNOUNCE`. The engine
 accepts the update only when the generation equals the current prompt generation and the prompt
 is still editable. It overlays `KEYMAP`, `OVERWRITE` and `REGION` on the prompt state and
-repaints the header in place. No new ack is written. A missing, malformed or stale edit snapshot
-leaves the previous editing fields in place and logs the failure reason.
+repaints the header in place using the tracked cursor offset (see Refresh). No new ack is
+written. A missing, malformed or stale edit snapshot leaves the previous editing fields in place
+and logs the failure reason.
 
 zsh wraps `zle-line-init`, `zle-keymap-select`, `zle-line-pre-redraw` and the `overwrite-mode`
 widget, and reports only when the normalized keymap, overwrite bit, region bit or generation
@@ -306,8 +307,9 @@ Three events share the FIFO:
   records the prompt's working directory for `same-dir` and leaves the editable prompt phase. A
   stale generation is ignored.
 - `v<TAB><generation>` says the shell updated the editing state for the current prompt. The
-  engine reads `P11K_EDIT`, validates its generation, updates the prompt state and repaints the
-  header without an ack. A stale generation is ignored.
+  engine reads `P11K_EDIT`, validates its generation and updates the prompt state. It repaints
+  the header without an ack, moving up by the tracked cursor offset when the input is wrapped. A
+  stale generation is ignored.
 
 Prompt requests, capability and command events are processed in FIFO order. For the event-reporting
 shells the `c` event is written by the preexec/accept hook, so typeahead, Ctrl-O, custom accept
@@ -424,11 +426,41 @@ shrink can paint fewer rows than the shell reserved; the reserved count
 stays with the current prompt, so growing back within it needs no new handshake. Growing past
 the reserved count reports that a new handshake is required and paints nothing.
 
-Known issue: in-place refresh while the input wraps across rows is not safe. The engine does not
-track the cursor row within a soft-wrapped input, so an asynchronous result, TTL timer,
-edit-state update or resize refresh in that state can address the wrong row and corrupt or erase
-input text. Wrapped-input header refresh is not part of the current phase; restoring it is
-planned for a later phase after the segment work. See the [wrapped-input refresh note](notes/2026-12-27-deferred-wrapped-input-refresh.md) for the decision and scope.
+### In-place repaint geometry
+
+Moving up from the cursor reaches the header only when the move accounts for the cursor row
+below the first input row. The shell line editors do not report that row, so the engine tracks
+the terminal output during the editable phase. After a prompt signal the engine writes a
+cursor-position query (`CSI 6n`). The prompt output, header paint and input output that follow
+are buffered until the reply arrives, then replayed into a cursor model built on the ANSI parser
+from `vte`. The model follows cursor movement, wrapping, scrollback, scroll regions, origin and
+autowrap modes, saved cursors and the alternate screen. Text is measured by grapheme cluster
+with the renderer's width function, so emoji modifiers and joined emoji advance by their
+terminal cell width.
+
+The prompt row is recorded when the initial header paint ends. An asynchronous result, TTL timer
+or edit-state refresh moves up by the header rows plus the tracked cursor offset, writes a
+carriage return before the prompt-start marker, paints the header from its top and restores the
+cursor, so the wrapped input rows below remain intact. A carriage return precedes the marker
+because terminals that treat `133;A` as a semantic prompt start (Ghostty) move the cursor down
+when the marker arrives in a non-zero column. A refresh is skipped when the header top has
+scrolled above the screen, the cursor is above the first input row or a full-screen application
+is on the alternate screen. A refresh that arrives while the cursor anchor is pending is
+deferred and retried when the reply arrives. A resize drops the model until a shell redraw
+signal starts a new anchor.
+
+Shell and application cursor queries share the reply stream. The engine records every
+cursor-position query in the pty output with the ANSI parser and forwards their replies to the
+pty unchanged; only the reply to its own prompt query is consumed. A terminal must answer
+cursor-position queries. If no reply arrives within one second, the anchor is dropped, a warning
+is logged once, and in-place refreshes stay disabled until a resize changes the layout.
+
+The initial prompt paint, shell redraws (Ctrl-L, `zle reset-prompt`) and resize repaints still
+count rows from the first input row. With wrapped input those paths do not use the tracked
+offset and can misplace the header or leave an old header row above the prompt. Asynchronous,
+timer and edit-state refreshes use the tracked offset. Resize remains best effort; no
+terminal-specific detection or optimisation is part of this phase. See the [wrapped-input
+refresh note](notes/2026-12-27-deferred-wrapped-input-refresh.md) for the decision and scope.
 
 Synchronous segments render at prompt time. An asynchronous segment renders from the cache owned
 by the main thread and computes on its own worker; a result for the current prompt is another
@@ -506,10 +538,11 @@ row. The new header, input row and buffer are correct, and command output above 
 preserved. The old rows stay on screen until later output or scrolling moves them out of view; a
 new prompt does not remove them. The earlier implementation also left a fragment in this case.
 
-Known limit: a wrapped input buffer moves the cursor off the first input row. The row removal and
-paint count rows from the input row, so an old ruler row can stay above the new prompt in that
-case. The new header and typed buffer remain correct; only the old row is left behind. These
-rows are also what ends up in scrollback when the terminal has already reflowed them.
+Known limit: a wrapped input buffer moves the cursor off the first input row. Resize repaints
+count rows from the first input row, so an old ruler row can stay above the new prompt in that
+case; the header geometry is best effort. Asynchronous, timer and edit-state refreshes use the
+tracked cursor offset and leave the wrapped input intact. The leftover rows are also what ends
+up in scrollback when the terminal has already reflowed them.
 
 The pwsh template binds F12 to `InvokePrompt`, so F12 is reserved while p11k runs; rebinding it
 after startup disables the automatic resize redraw until the next prompt.
