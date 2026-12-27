@@ -1238,7 +1238,6 @@ dependencies = [
  "toml",
  "unicode-segmentation",
  "unicode-width",
- "vte",
  "wait-timeout",
  "walkdir",
  "xdg",

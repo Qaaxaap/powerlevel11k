@@ -272,22 +272,15 @@ impl PromptRefresh {
         self.interrupted = false;
     }
 
-    /// Physical rows occupied by the painted header at `columns` after terminal reflow. The
-    /// count is an estimate used only to bound deletion; the screen row of the repaint signal
-    /// decides how much of it is visible and may be removed.
-    pub(crate) fn painted_header_total_rows(&self, columns: u16) -> Option<usize> {
-        self.painted
-            .as_ref()
-            .map(|painted| painted.header_rows + painted.reflow_extra_rows(columns))
-    }
-
     /// Rows to remove above the new header before painting it. The previous header occupies
     /// physical rows at `columns` after reflow; the new header covers `new_header_rows` of them.
     /// Removing the rest keeps a height change from leaving rows above the header or erasing rows
     /// the new header does not cover.
     pub(crate) fn rows_to_clear(&self, columns: u16, new_header_rows: usize) -> usize {
-        self.painted_header_total_rows(columns)
-            .map_or(0, |rows| rows.saturating_sub(new_header_rows))
+        self.painted.as_ref().map_or(0, |painted| {
+            (painted.header_rows + painted.reflow_extra_rows(columns))
+                .saturating_sub(new_header_rows)
+        })
     }
 
     /// Update the prompt phase from input sent to the shell. Terminal replies are not typing, and

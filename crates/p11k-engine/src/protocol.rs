@@ -17,20 +17,8 @@ const MAX_GENERATION_DIGITS: usize = 20;
 const COMMAND_SIGNAL_PREFIX: &[u8] = &[
     ESC, b']', b'1', b'3', b'3', b'7', b';', b'p', b'1', b'1', b'k', b';', b'c', b';',
 ];
-/// `ESC ] 1337 ; p11k ; r ; <resize generation> ; <prompt generation> ; <columns> ; <rows> ;
-/// <cursor row offset> ; <reflow flag> ; <pending wrap> ; <geometry known> BEL`. Fish emits this
-/// from its WINCH handler; the terminal ignores the private OSC and the engine removes it before
-/// forwarding. The prompt generation pins the notification to the prompt it describes.
-const RESIZE_SIGNAL_PREFIX: &[u8] = &[
-    ESC, b']', b'1', b'3', b'3', b'7', b';', b'p', b'1', b'1', b'k', b';', b'r', b';',
-];
-const SIGNAL_PREFIXES: [&[u8]; 3] = [
-    PROMPT_SIGNAL_PREFIX,
-    COMMAND_SIGNAL_PREFIX,
-    RESIZE_SIGNAL_PREFIX,
-];
+const SIGNAL_PREFIXES: [&[u8]; 2] = [PROMPT_SIGNAL_PREFIX, COMMAND_SIGNAL_PREFIX];
 const SIGNAL_PREFIX_LEN: usize = PROMPT_SIGNAL_PREFIX.len();
-const MAX_RESIZE_SIGNAL_LEN: usize = 96;
 
 /// The prompt shape returned to the shell after a render.
 ///
@@ -213,26 +201,6 @@ impl Default for Announcements {
     }
 }
 
-/// The resize notification emitted by the fish WINCH handler.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ResizeSignal {
-    /// Monotonic counter incremented by the fish handler for each WINCH at the prompt.
-    pub(crate) generation: u64,
-    /// Prompt generation whose layout this notification describes.
-    pub(crate) prompt_generation: u64,
-    pub(crate) columns: u16,
-    pub(crate) rows: u16,
-    /// Rows from the first input row down to the cursor. Zero when the notification is emitted
-    /// at the prompt row after moving there, as the reflow-disabled handler does.
-    pub(crate) cursor_offset: usize,
-    /// Whether fish disabled its own reflow handling (`fish_handle_reflow=1`).
-    pub(crate) reflow: bool,
-    /// Whether the terminal cursor is on a pending wrap at the reported position.
-    pub(crate) pending_wrap: bool,
-    /// False when the handler could not read the command line or terminal size.
-    pub(crate) geometry_known: bool,
-}
-
 /// Streams pty output while removing prompt-ready signals and reporting their generations.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum PromptPiece {
@@ -240,46 +208,6 @@ pub(crate) enum PromptPiece {
     Signal(u64),
     /// The plain-bash PS0 fallback reports that a command for this generation has started.
     CommandStart(u64),
-    /// The fish WINCH handler reported the new geometry for the current prompt.
-    Resize(ResizeSignal),
-}
-
-fn parse_resize_signal(digits: &[u8]) -> Option<ResizeSignal> {
-    let text = std::str::from_utf8(digits).ok()?;
-    let mut fields = text.split(';');
-    let generation = fields.next()?.parse().ok()?;
-    let prompt_generation = fields.next()?.parse().ok()?;
-    let columns = fields.next()?.parse().ok()?;
-    let rows = fields.next()?.parse().ok()?;
-    let cursor_offset = fields.next()?.parse().ok()?;
-    let reflow = match fields.next()? {
-        "0" => false,
-        "1" => true,
-        _ => return None,
-    };
-    let pending_wrap = match fields.next()? {
-        "0" => false,
-        "1" => true,
-        _ => return None,
-    };
-    let geometry_known = match fields.next()? {
-        "0" => false,
-        "1" => true,
-        _ => return None,
-    };
-    if fields.next().is_some() {
-        return None;
-    }
-    Some(ResizeSignal {
-        generation,
-        prompt_generation,
-        columns,
-        rows,
-        cursor_offset,
-        reflow,
-        pending_wrap,
-        geometry_known,
-    })
 }
 
 pub struct PromptSignal {
@@ -307,15 +235,12 @@ impl PromptSignal {
                 }
                 continue;
             }
-            let resize = self.pending.starts_with(RESIZE_SIGNAL_PREFIX);
             let valid = if self.pending.len() < SIGNAL_PREFIX_LEN {
                 SIGNAL_PREFIXES
                     .iter()
                     .any(|prefix| prefix.get(self.pending.len()) == Some(&byte))
             } else if self.pending.len() == SIGNAL_PREFIX_LEN {
                 byte.is_ascii_digit()
-            } else if resize {
-                byte.is_ascii_digit() || byte == b';' || byte == PROMPT_SIGNAL_END
             } else {
                 byte.is_ascii_digit() || byte == PROMPT_SIGNAL_END
             };
@@ -324,37 +249,23 @@ impl PromptSignal {
                 if byte == PROMPT_SIGNAL_END {
                     let command = self.pending.starts_with(COMMAND_SIGNAL_PREFIX);
                     let digits = &self.pending[SIGNAL_PREFIX_LEN..self.pending.len() - 1];
-                    let piece = if resize {
-                        parse_resize_signal(digits).map(PromptPiece::Resize)
-                    } else {
-                        std::str::from_utf8(digits)
-                            .ok()
-                            .and_then(|text| text.parse::<u64>().ok())
-                            .map(|generation| {
-                                if command {
-                                    PromptPiece::CommandStart(generation)
-                                } else {
-                                    PromptPiece::Signal(generation)
-                                }
-                            })
-                    };
-                    if let Some(piece) = piece {
+                    if let Ok(text) = std::str::from_utf8(digits)
+                        && let Ok(generation) = text.parse::<u64>()
+                    {
                         if !out.is_empty() {
                             pieces.push(PromptPiece::Bytes(std::mem::take(&mut out)));
                         }
-                        pieces.push(piece);
+                        if command {
+                            pieces.push(PromptPiece::CommandStart(generation));
+                        } else {
+                            pieces.push(PromptPiece::Signal(generation));
+                        }
                         self.pending.clear();
                         continue;
                     }
                     out.extend_from_slice(&self.pending);
                     self.pending.clear();
-                } else if self.pending.len()
-                    > if resize {
-                        MAX_RESIZE_SIGNAL_LEN
-                    } else {
-                        SIGNAL_PREFIX_LEN + MAX_GENERATION_DIGITS
-                    }
-                {
+                } else if self.pending.len() > SIGNAL_PREFIX_LEN + MAX_GENERATION_DIGITS {
                     out.extend_from_slice(&self.pending);
                     self.pending.clear();
                 }
@@ -558,51 +469,5 @@ mod tests {
         events.push(b"v\t12\nv\tx\n");
         assert_eq!(events.take_events(), vec![Announcement::Editing(12)]);
         assert!(events.take_events().is_empty());
-    }
-
-    fn resize_signal(generation: u64, prompt: u64, columns: u16, rows: u16) -> Vec<u8> {
-        let mut out = RESIZE_SIGNAL_PREFIX.to_vec();
-        out.extend_from_slice(format!("{generation};{prompt};{columns};{rows};2;0;1;1").as_bytes());
-        out.push(PROMPT_SIGNAL_END);
-        out
-    }
-
-    #[test]
-    fn a_resize_signal_carries_geometry_and_can_be_split_across_reads() {
-        let mut bytes = b"a".to_vec();
-        bytes.extend(resize_signal(6, 2, 45, 24));
-        bytes.push(b'b');
-        for split in 1..bytes.len() {
-            let mut scanner = PromptSignal::new();
-            let mut pieces = scanner.push(&bytes[..split]);
-            pieces.extend(scanner.push(&bytes[split..]));
-            assert_eq!(
-                pieces,
-                vec![
-                    PromptPiece::Bytes(b"a".to_vec()),
-                    PromptPiece::Resize(ResizeSignal {
-                        generation: 6,
-                        prompt_generation: 2,
-                        columns: 45,
-                        rows: 24,
-                        cursor_offset: 2,
-                        reflow: false,
-                        pending_wrap: true,
-                        geometry_known: true,
-                    }),
-                    PromptPiece::Bytes(b"b".to_vec()),
-                ],
-                "split {split}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_malformed_resize_signal_is_forwarded_as_bytes() {
-        let mut scanner = PromptSignal::new();
-        let mut input = RESIZE_SIGNAL_PREFIX.to_vec();
-        input.extend_from_slice(b"6;2;45;;2;0;1;1");
-        input.push(PROMPT_SIGNAL_END);
-        assert_eq!(scanner.push(&input), vec![PromptPiece::Bytes(input)]);
     }
 }

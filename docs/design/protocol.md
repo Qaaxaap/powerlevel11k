@@ -11,20 +11,6 @@ input row. The generation is the prompt request that produced the header. The te
 unknown OSC; the engine removes it from the forwarded stream and paints the header only when its
 generation matches the pending or most recently acked header.
 
-Fish also prints a resize notification from its WINCH handler:
-`ESC ] 1337 ; p11k ; r ; <resize generation> ; <prompt generation> ; <columns> ; <rows> ;
-<cursor offset> ; <reflow> ; <pending wrap> ; <geometry known> BEL`. The fields are decimal
-numbers; `reflow` is 1 when `fish_handle_reflow=1`, `pending wrap` reports a cursor pending at the
-last column, and `geometry known` is 0 when the handler could not read the terminal size or
-command line. The engine removes the marker and associates the notification with its prompt
-generation and the current terminal size. When `fish_handle_reflow=0` the handler emits the
-notification and a prompt marker at the prompt row without repainting the prompt or input; when
-`fish_handle_reflow=1` the native fish handler still runs `commandline -f repaint` and emits the
-prompt marker. A prompt marker that fish reprints from its cached prompt string on a later
-keypress is matched against the most recent resize notification for the same prompt generation.
-A notification whose prompt generation, size or geometry does not match the prompt signal cannot
-authorise row deletion.
-
 ## Shell-integration markers
 
 The engine and the shell templates emit terminal shell-integration markers for every prompt and
@@ -289,9 +275,8 @@ GENERATION=<current prompt generation>\0KEYMAP=<keymap>\0OVERWRITE=<0|1>\0REGION
 After writing the file, the shell appends `v<TAB><generation>` to `P11K_ANNOUNCE`. The engine
 accepts the update only when the generation equals the current prompt generation and the prompt
 is still editable. It overlays `KEYMAP`, `OVERWRITE` and `REGION` on the prompt state and
-repaints the header in place using the tracked cursor offset (see Refresh). No new ack is written.
-A missing, malformed or stale edit snapshot leaves the previous editing fields in place and logs
-the failure reason.
+repaints the header in place. No new ack is written. A missing, malformed or stale edit snapshot
+leaves the previous editing fields in place and logs the failure reason.
 
 zsh wraps `zle-line-init`, `zle-keymap-select`, `zle-line-pre-redraw` and the `overwrite-mode`
 widget, and reports only when the normalized keymap, overwrite bit, region bit or generation
@@ -321,9 +306,8 @@ Three events share the FIFO:
   records the prompt's working directory for `same-dir` and leaves the editable prompt phase. A
   stale generation is ignored.
 - `v<TAB><generation>` says the shell updated the editing state for the current prompt. The
-  engine reads `P11K_EDIT`, validates its generation and updates the prompt state. It repaints
-  the header without an ack, moving up by the tracked cursor offset when the input is wrapped. A
-  stale generation is ignored.
+  engine reads `P11K_EDIT`, validates its generation, updates the prompt state and repaints the
+  header without an ack. A stale generation is ignored.
 
 Prompt requests, capability and command events are processed in FIFO order. For the event-reporting
 shells the `c` event is written by the preexec/accept hook, so typeahead, Ctrl-O, custom accept
@@ -440,153 +424,60 @@ shrink can paint fewer rows than the shell reserved; the reserved count
 stays with the current prompt, so growing back within it needs no new handshake. Growing past
 the reserved count reports that a new handshake is required and paints nothing.
 
-### In-place repaint geometry
-
-Moving up from the cursor reaches the header only when the move accounts for the cursor's row
-below the first input row. The shell line editors do not report that row, so the engine tracks
-the terminal cursor during the editable phase. Immediately after a prompt signal that paints or
-refreshes, it writes a cursor-position query (`CSI 6n`). The left prompt, header paint and input
-output that follow are buffered until the reply arrives, then replayed into a cursor model built
-on the ANSI parser from `vte`. The model follows cursor movement, wrapping, scrollback, scroll
-regions, origin and autowrap modes, saved cursors and the alternate screen. Text is measured by
-grapheme cluster with the same width function as the renderer, so emoji modifiers and joined
-emoji advance by their terminal cell width instead of the sum of their code points.
-
-The prompt row is recorded when the prompt's initial header paint ends. A paint can remove
-reflowed rows above the header or hit the top of the screen, so the row at the prompt signal and
-the final first input row can differ; recording the cursor after the paint keeps the anchor in
-step with the rows that are actually on screen. The model treats the last text grapheme as
-pending until the next character or control sequence proves the cluster complete; its effective
-cursor includes that cluster when a refresh computes the offset.
-
-An in-place refresh computes the cursor offset from the prompt's first input row. When the
-cursor is on that row the movement is `header rows`; when the input, left prompt or a prior
-paste has moved it down, the movement is `header rows + offset`. The paint starts at the header
-top, rewrites the header rows, restores the cursor, and leaves the input rows below untouched.
-A carriage return precedes the prompt-start marker because Ghostty moves the cursor down when
-`133;A` arrives in a non-zero column, which happens after the upward move when the cursor is
-wrapped. A refresh is skipped when the header top has scrolled above the screen, the cursor is
-above the prompt row or a full-screen application has switched to the alternate screen, and
-deferred while the cursor anchor is still pending. A resize drops the model until a shell redraw
-signal starts a new anchor. When the shell starts a command, tracking ends; command output and
-full-screen programs are not tracked.
-
-Shell and application cursor queries share the reply stream with the engine's query. The engine
-records every cursor-position query in the pty output with the ANSI parser, including split
-sequences and parameter forms such as `CSI 06 n`, `CSI 6;1 n` and `CSI 6;n`, and forwards their
-replies to the pty unchanged; only the reply to its own prompt query is consumed. Replies to other
-queries are passed through as ordinary terminal input. The terminal must answer cursor-position
-queries. If no reply arrives within one second, the anchor is dropped, a warning is logged once,
-and in-place refreshes stay disabled until a resize changes the layout. Expired expectations are
-removed from the front of the query queue only: an older shell query timing out keeps a newer
-pending anchor, while an expired anchor disables tracking.
+Known issue: in-place refresh while the input wraps across rows is not safe. The engine does not
+track the cursor row within a soft-wrapped input, so an asynchronous result, TTL timer,
+edit-state update or resize refresh in that state can address the wrong row and corrupt or erase
+input text. Wrapped-input header refresh is not part of the current phase; restoring it is
+planned for a later phase after the segment work.
 
 Synchronous segments render at prompt time. An asynchronous segment renders from the cache owned
 by the main thread and computes on its own worker; a result for the current prompt is another
-header refresh, and the input row remains the prompt-time snapshot. A result or timer refresh
-arriving while the cursor anchor is pending is retried when the reply arrives. A result that
-arrives while the prompt signal or a command is in flight updates the cache without painting,
-and the prompt paint or the next prompt uses it. A timer refresh starts only while the prompt is
-idle and first re-plans the due behavior with the current context. A prompt re-request while the
-prompt is
+header refresh, and the input row remains the prompt-time snapshot. A result that arrives while
+the prompt signal or a command is in flight updates the cache without painting, and the prompt
+paint or the next prompt uses it. A timer refresh starts only while the prompt is idle and first
+re-plans the due behavior with the current context. A prompt re-request while the prompt is
 already visible (bash + ble.sh startup redraw, pwsh F12) keeps the prompt phase only when the new
 ack reserves no more rows than the painted header and no command was submitted; a taller
 re-request or a submitted command waits for the prompt signal. Generation matching makes a late
-ack safe to discard. On a resize the engine keeps the current prompt snapshot, resizes the pty
-immediately, and records the header snapshot last painted on screen. The previous header's
-physical rows at the new width are computed from that painted snapshot; a resize back to the
-old width therefore does not remove by a larger intermediate count. The resize refresh sends a
-cursor-position query at the shell signal and holds the signal-following bytes until the reply
-confirms the signal row. The reply row is the current prompt row for a resize prompt marker
-placed at the first input row; fish's reflow-disabled handler moves to that row, emits the prompt
-marker and restores the cursor below it. A resize refresh may delete rows only under one guard:
-the prompt generation matches, a fish resize notification with known geometry matches the
-terminal size and signal generation (or the shell has no resize notification), the old header
-top is visible (`old_prompt_row - old_header_rows >= 0`), the old header has rows, and every row
-to delete is confirmed to belong to the current p11k header. A missing cursor reply, stale
-generation, unknown geometry, or a prompt row that cannot fit the new header preserves the
-screen until a fresh prompt.
-
-The unified deletion primitive soft-clears each extra row and deletes it with DL (`CSI M`) from
-the bottom of the old header. Soft-clearing fills the row with spaces, writes one wrap-triggering
-space and erases the cleared cells (`CSI K`, not `CSI 2K`: VTE pads a `2K` row to the full
-terminal width, which would turn a short header row into an extra blank row on the next reflow),
-leaving no content and a soft-continuation flag. With `DECAWM` off the primitive enables
-auto-wrap around the soft-clear trigger and restores the previous mode afterwards. Soft-clearing
-keeps a terminal that stores a deleted row in scrollback (foot) from bringing old header text
-back when it later grows and reflows. The surviving top header rows are overwritten by the new
-header. The terminal reflows the old prompt first; `133;A;redraw=0` keeps prompt-clearing
-terminals on that reflow path.
-
-A prompt signal that creates a fresh ack can be printed at a shell-cached prompt row rather
-than the row the old header reflowed to (pwsh F12 after a resize). That repaint cannot treat
-the signal row as the confirmed prompt row. It moves up by the new header rows, extra rows and
-cursor offset with the terminal's top clamp, soft-clears and deletes the extra rows one at a
-time from the top with the same soft-clear+DL primitive, restores the input row and paints the
-complete new header from the top. This is the only repaint path that does not wait for a
-cursor reply before deleting; it belongs to the fresh-ack paint path, not to the confirmed
-resize refresh, and it never relies on the signal row being the reflowed prompt row.
-
-If the old header top has already entered scrollback, DL is forbidden: the engine may only erase
-the confirmed visible old-header cells above the rows the new header will cover, without
-deleting or moving history, and leaves the prompt row unchanged. If the visible rows are not
-confirmed to be old header cells, nothing is erased. A removal that reaches the top of the screen
-before the new header fits is not performed.
+ack safe to discard. On a resize the engine keeps the current prompt snapshot, resizes the pty immediately,
+and records the header snapshot last painted on screen. The previous header's physical rows are
+computed at paint time from that painted snapshot and the current width, not from an earlier
+resize; a resize back to the old width therefore does not remove by a larger intermediate count.
+A pending header rendered for an older terminal size is re-rendered before it is painted. A
+repaint removes the rows of the previous header that the new header does not cover with DL
+(`CSI M`), so the history, the new header and the input row close up instead of leaving blank
+rows. The terminal reflows the old prompt first; `133;A;redraw=0` keeps prompt-clearing terminals
+on that reflow path, so every reflowing terminal presents the same old-header geometry to the
+engine. Removing before the paint absorbs the different cursor and scrollback behaviour of kitty,
+tmux and other terminals: after DL the input row is back at the cursor and the paint fills the
+header rows above it. A removal that reaches rows already in scrollback and one that stops at the top of
+the screen both end with the new header complete.
 
 bash and zsh reprint their old prompt and signal, which reaches the refresh path above. readline
 clears its visible prompt lines and, for a multi-line prompt, redraws only the last line, so the
-signal sits on that line. zsh resets and redraws the prompt when the window size changes. fish
-keeps its native WINCH handler when `fish_handle_reflow=1`: the handler records the resize
-generation and dimensions and emits the resize notification, and the native handler runs
-`commandline -f repaint`. When `fish_handle_reflow=0` the template does not use F12, `CSI 18 t`,
-or `SIGUSR1`; its handler records the generation and dimensions, emits the notification and a
-prompt marker at the prompt row without repainting the prompt or input. Konsole is the
-exception: it reflows completed lines but leaves the active wrapped input row and its cursor on
-the first row. The template detects Konsole through `KONSOLE_VERSION`, moves the cursor down by
-the rows fish's repaint moves up, and calls `commandline -f repaint` so the input is redrawn at
-the reflowed prompt row. The pre-move is the old cursor offset plus the reserved header rows
-after a fresh prompt; after the first redraw it subtracts the hard first-row break Konsole
-leaves between the prompt row and the continuation rows (`1` when growing, `ceil(old / new)`
-when shrinking), and later redraws subtract nothing because the input stays soft-wrapped. The
-redraw branch suppresses its own delta while that repaint runs. For a visible-prompt redraw fish prints no reserved header rows
-because the engine owns them; it emits the signal and `B` against the existing ack (`A` is
-painted by the engine) and moves the cursor by the difference the prompt reset did not apply.
-The template computes the input rows from the current command line on every resize repaint:
-each hard-newline segment has its own visible width (including fish's prompt width and the
-syntax indentation supplied by `fish_indent --only-indent`), the current segment has a prefix
-width through the prompt, `segment_rows = max(1, ceil(width / cols))`, and
-`cursor_rows = floor((prefix - 1) / cols)` preserves the terminal's pending-wrap semantics.
-`rows_before_cursor` sums the completed segment rows and the current cursor row. The cursor
-movement combines those rows with fish's previous prompt-row count and the terminal-reflowed
-hard first-row break; no scalar hard-break count is carried between resizes. `_p11k_model_rows`
-tracks only the Header physical rows reserved by the ack, is set after a fresh ack and
-preserved on resize, and is cleared only when geometry is unknown; an unknown geometry
-notification forbids deletion until a fresh prompt. A resize while a command runs is detected at
-the next prompt, because fish may not have seen the new size in `fish_postexec`; that prompt
-always requests a fresh ack and re-emits properties, so the header, `P;Cwd` and `E` reflect the
-final width. pwsh has no resize event, so its template binds F12 to PSReadLine's `InvokePrompt`;
-the engine writes the standard F12 sequence while the prompt is active. F12 is retained only for
-pwsh. The handler marks that prompt invocation as a redraw, so the prompt function keeps the
-rows already on screen and prints only the rows a taller terminal added; it requests a new ack
-for the new height, the engine recomputes the same fold decision because the previous prompt's
-directory only changes when a command line finishes, and paints the new header over the old
-header rows; `InvokePrompt` redraws the current input without submitting the buffer. The extra
-rows keep a taller header from covering the line above the prompt, which can be command output.
-`InvokePrompt` takes no Y argument: PSReadLine's cached initial row is the first input row, also
-when the input wraps, so the prompt is redrawn from that row and the new header covers the old
-header rows. This keeps repeated width changes from stacking one header per resize. Resize is
-ignored while a command runs, because the header must not move over its output. The resize
-repaint decisions and the limits behind this order are recorded in the
+signal sits on that line. zsh resets and redraws the prompt when the window size changes. fish 4.9 passes terminal width
+and height as prompt arguments; its prompt function compares those arguments and, on a
+visible-prompt resize, reprints the rows and generation from the previous ack, emits the signal
+and `B` (the engine paints `A` when it repaints the header, so a burst that ends at the original
+width may have `B` without a new `A`), and returns without a new ack. A resize while a command
+runs is detected at the next prompt, because fish may not have seen the new size in
+`fish_postexec`; that prompt always requests a fresh ack and re-emits properties, so the header,
+`P;Cwd` and `E` reflect the final width. pwsh has no
+resize event, so its template binds F12 to PSReadLine's `InvokePrompt`; the engine writes the
+standard F12 sequence while the prompt is active. The handler marks that prompt invocation as a
+redraw, so the prompt function keeps the rows already on screen and prints only the rows a taller
+terminal added; it requests a new ack for the new height, the engine recomputes the same fold decision because
+the previous prompt's directory only changes when a command line finishes, and paints the new
+header over the old header rows; `InvokePrompt` redraws the current input without submitting the
+buffer.
+The extra rows keep a taller header from covering the line above the prompt, which can be command
+output. The handler passes `[Console]::CursorTop` as the Y argument: without it `InvokePrompt`
+uses PSReadLine's cached initial row, which is stale after a resize reflowed lines above the
+prompt, and writes the new prompt below the old header. This keeps repeated width changes from
+stacking one header per resize. Resize is ignored while a command runs, because the header must
+not move over its output. The resize repaint
+decisions and the limits behind this order are recorded in the
 [resize repaint note](notes/2026-12-18-resize-repaint.md).
-
-A fish WINCH emits the resize notification and leaves the previous header geometry to the
-engine. With `fish_handle_reflow=1` the native handler repaints the prompt string from the
-existing ack and emits the prompt signal. With `fish_handle_reflow=0` the template's handler
-does not call `commandline -f repaint`; it moves the cursor to the reflowed prompt row, emits
-the notification and prompt signal, then restores the cursor to the input row. The template
-does not bind F12 for fish and the engine has no fixed-delay fallback. A later prompt signal
-reprinted from fish's cached prompt string on a keypress reuses the latest matching resize
-notification for that prompt generation so the engine can refresh the header again.
 
 Known limit: a prompt started in a short terminal reserves a clipped header height. Growing the
 terminal later needs a new prompt request before the extra rows exist; bash and zsh do not
@@ -600,21 +491,12 @@ current prompt keeps the fold from the old ack until the next prompt. pwsh's PSR
 re-prompt has not been verified. The shell-specific line-finish behavior is the reason for the
 difference; the next prompt always uses the recorded directory.
 
-Known limit: rows that terminal reflow has already moved into scrollback are not removed. When
-the old header top is in scrollback, the engine only erases confirmed old-header cells in the
-visible overlap above the new header and forbids DL; earlier copies that terminal reflow already
-moved into scrollback remain there and are diagnostic only. The visible viewport carries the
-single current header, complete input and the terminal's cursor position. Terminals can also
-scroll reflowed history into scrollback to keep the cursor row; Alacritty, tmux and the other
-tested terminals do this at some widths. Konsole 26.12 reflows completed lines but leaves the
-active wrapped input line on its first row and keeps the cursor on that row; the fish template
-compensates by moving the cursor before `commandline -f repaint`, so the 38/80/59/80/38/80 and
-38/30/59/80/38/80 column runs keep the current header, history and wrapped input. In a
-controlled Alacritty run starting at 92 columns with the 45/92/69/92/45/92 curve, the previous
-header's first row stayed in scrollback and reappeared above the current header after the final
-grow, separated by one blank row; the scrollback retained the full history. This scrollback
-residue in Alacritty is not removed by a resize refresh and is not covered by the matrix claim
-below.
+Known limit: rows that terminal reflow has already moved into scrollback cannot be removed.
+Resizing narrower wraps the previous header before the engine can repaint it; the engine removes
+the extra rows above the visible prompt with DL (`CSI M`), but earlier copies can remain in
+scrollback. zsh shows one copy per distinct width when the width is stepped and each step settles
+before the next. Terminals can also scroll reflowed history into scrollback to keep the cursor row;
+Alacritty does this in the tested setup.
 
 Known limit: a terminal that restores scrollback rows when its height grows (tmux) can bring
 earlier clipped header rows back above the prompt. When a prompt was painted in a terminal
@@ -624,16 +506,13 @@ row. The new header, input row and buffer are correct, and command output above 
 preserved. The old rows stay on screen until later output or scrolling moves them out of view; a
 new prompt does not remove them. The earlier implementation also left a fragment in this case.
 
-A wrapped input buffer moves the cursor off the first input row. Edit, asynchronous and timer
-refreshes include that offset in their upward movement, so the header updates and the wrapped
-input rows remain intact. A resize uses the row-removal path above and records the prompt row
-after the initial paint, so row removal and clamping are reflected in later in-place refreshes;
-the wrapped input and the previous command output remain in place. The resize tests cover all
-four shells at a width that reflows the header, and the GUI terminal checks cover the same
-shrink path in tmux, foot, kitty, Alacritty and Ghostty.
+Known limit: a wrapped input buffer moves the cursor off the first input row. The row removal and
+paint count rows from the input row, so an old ruler row can stay above the new prompt in that
+case. The new header and typed buffer remain correct; only the old row is left behind. These
+rows are also what ends up in scrollback when the terminal has already reflowed them.
 
-The pwsh template binds F12 for the resize redraw, so F12 is reserved while p11k runs with
-pwsh; rebinding it after startup disables the automatic resize redraw until the next prompt.
+The pwsh template binds F12 to `InvokePrompt`, so F12 is reserved while p11k runs; rebinding it
+after startup disables the automatic resize redraw until the next prompt.
 
 Known limit: the row-removal path requires the terminal to reflow content when its width
 changes. `133;A;redraw=0` only stops a shell-redraw terminal from clearing the live prompt; it
@@ -641,10 +520,9 @@ does not make a non-reflowing terminal wrap old lines. On a terminal that keeps 
 shell redraw leaves only `new_header_rows` above the cursor while the engine still counts
 `old_header_rows + reflow_extra_rows`; DL (`CSI M`) then removes history rows above the prompt. The
 old in-place clearing had the same assumption. Modern GUI terminals checked here reflow: kitty,
-foot, Alacritty, GNOME Terminal (VTE), Ghostty and tmux were run. Classic non-reflowing
-terminals such as xterm, st without a reflow patch, and GNU screen are not supported; urxvt
-reflows only in some modes. A geometry unknown notification from the fish handler forbids the
-row-removal path until a fresh prompt. A
+foot, Alacritty, Konsole, tmux and xterm.js/VSCodium were run; Ghostty, iTerm2, WezTerm and VTE
+were checked from sources and reports only. Classic non-reflowing terminals such as xterm, st
+without a reflow patch, and GNU screen are not supported; urxvt reflows only in some modes. A
 terminal that clears the live prompt on resize without honouring `redraw=0` has the same failure
 mode; kitty has supported `redraw=0` in every version that clears prompts, and Ghostty implements
 the extension (not run). A terminal without DL would fail differently; DL is part of ANSI/VT and

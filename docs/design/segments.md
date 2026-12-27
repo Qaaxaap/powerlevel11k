@@ -405,18 +405,19 @@ non-repository or a disabled workdir) stays hidden while pending instead of show
 placeholder.
 
 An asynchronous result is another header event. While the prompt is visible, a changed result
-re-renders the current prompt and repaints the header in place through the existing refresh path,
-using the tracked cursor offset so the input row is not touched even when it wraps; the offset is
-computed by the same grapheme-aware terminal cursor model as prompt-time refreshes. The in-place
-path compares the rendered header rows, content and geometry with the header already on screen
-and skips the terminal write when they are identical, as the previous async git result path did.
-Shell redraws such as Ctrl-L and `zle reset-prompt` still paint unconditionally because the
-terminal rows may have been cleared. A result that arrives before the prompt signal or while a
-command runs updates the cache without painting; the prompt paint or the next prompt uses it.
-The one exception is a visible prompt re-request (bash + ble.sh startup redraw, pwsh F12): that
-prompt is already on screen and no command was submitted, so a result may repaint before the
-re-request's prompt signal. A result that changes the header row count reports that a new
-handshake is needed and paints nothing; the next prompt carries the new rows.
+re-renders the current prompt and repaints the header in place through the existing refresh path;
+the input row is not touched while it fits on one row. A soft-wrapped input is the known issue
+recorded in [header.md](header.md#known-limits): an in-place refresh can corrupt it, and
+wrapped-input header refresh is planned after the segment work. The in-place path compares the rendered header rows, content and
+geometry with the header already on screen and skips the terminal write when they are identical,
+as the previous async git result path did. Shell redraws such as Ctrl-L and `zle reset-prompt`
+still paint unconditionally because the terminal rows may have been cleared. A result that arrives before the prompt signal or while a command
+runs updates the cache without painting; the prompt paint or the next prompt uses it. The one
+exception is a visible prompt re-request (bash + ble.sh startup redraw, pwsh F12): that prompt is
+already on screen and no command was submitted, so a result may repaint before the re-request's
+prompt signal. A result that changes the header row count reports that a new handshake is needed
+and paints nothing; the next prompt carries the new rows. Input-row async refresh remains out of
+scope: the input row stays a prompt-time snapshot.
 
 A prompt re-request while the current prompt is already visible (bash + ble.sh startup redraw,
 pwsh F12) keeps the current prompt phase when the new ack reserves no more rows than the painted

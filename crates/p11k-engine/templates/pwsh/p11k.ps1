@@ -409,7 +409,8 @@ if (Get-Command Set-PSReadLineKeyHandler -ErrorAction SilentlyContinue) {
     }
     Set-PSReadLineKeyHandler -Chord 'F12' -ScriptBlock {
         $global:P11kRedraw = $true
-        # The cached initial row is the first input row, also when the input wraps.
-        [Microsoft.PowerShell.PSConsoleReadLine]::InvokePrompt()
+        # Without the Y argument InvokePrompt uses PSReadLine's cached initial row, which is
+        # stale after a resize reflowed the screen. Redraw on the physical cursor row instead.
+        [Microsoft.PowerShell.PSConsoleReadLine]::InvokePrompt($null, [Console]::CursorTop)
     }
 }
