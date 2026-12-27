@@ -61,6 +61,8 @@ pub(crate) struct TerminalState<W: Write> {
     screen: ScreenState,
     anchor_bytes: Vec<u8>,
     anchor_ready: bool,
+    refresh_reply: Option<(u16, u16)>,
+    refresh_failed: bool,
     next_generation: u64,
     pending: VecDeque<PendingQuery>,
     queries: QueryScanner,
@@ -73,6 +75,11 @@ pub(crate) struct TerminalState<W: Write> {
 enum ScreenState {
     Unanchored,
     Waiting {
+        generation: u64,
+    },
+    /// A resize repaint signal: hold output until the cursor query reply confirms the signal's
+    /// row so the header boundary can be checked before removing rows.
+    WaitingRefresh {
         generation: u64,
     },
     Tracking {
@@ -103,6 +110,8 @@ impl<W: Write> TerminalState<W> {
             screen: ScreenState::Unanchored,
             anchor_bytes: Vec::new(),
             anchor_ready: false,
+            refresh_reply: None,
+            refresh_failed: false,
             next_generation: 0,
             pending: VecDeque::new(),
             queries: QueryScanner::default(),
@@ -117,10 +126,16 @@ impl<W: Write> TerminalState<W> {
     /// output until the reply arrives. Call immediately after a prompt-ready signal, before the
     /// header paint and before forwarding the bytes that follow the signal.
     pub(crate) fn begin_prompt_anchor(&mut self) -> io::Result<()> {
+        if matches!(self.screen, ScreenState::WaitingRefresh { .. }) {
+            let held = std::mem::take(&mut self.anchor_bytes);
+            self.output.write_all(&held)?;
+        }
         self.next_generation = self.next_generation.wrapping_add(1);
         let generation = self.next_generation;
         self.anchor_bytes.clear();
         self.anchor_ready = false;
+        self.refresh_reply = None;
+        self.refresh_failed = false;
         self.pending_paint_end = None;
         if self.anchor_disabled {
             self.screen = ScreenState::Unanchored;
@@ -134,21 +149,100 @@ impl<W: Write> TerminalState<W> {
         self.write_all(QUERY)
     }
 
+    /// Start a resize repaint anchor. Unlike a first prompt paint, no output after the signal is
+    /// forwarded until the caller finishes the bound-checked removal and header paint. Returns
+    /// false when the terminal already failed to answer a cursor query; the caller then paints
+    /// without geometry tracking, as before.
+    pub(crate) fn begin_refresh_anchor(&mut self) -> io::Result<bool> {
+        if matches!(self.screen, ScreenState::WaitingRefresh { .. }) {
+            let held = std::mem::take(&mut self.anchor_bytes);
+            self.output.write_all(&held)?;
+        }
+        self.next_generation = self.next_generation.wrapping_add(1);
+        let generation = self.next_generation;
+        self.anchor_bytes.clear();
+        self.anchor_ready = false;
+        self.refresh_reply = None;
+        self.refresh_failed = false;
+        self.pending_paint_end = None;
+        if self.anchor_disabled {
+            self.screen = ScreenState::Unanchored;
+            return Ok(false);
+        }
+        self.screen = ScreenState::WaitingRefresh { generation };
+        self.pending.push_back(PendingQuery {
+            owner: QueryOwner::Anchor(generation),
+            deadline: Instant::now() + QUERY_TIMEOUT,
+        });
+        self.output.write_all(QUERY)?;
+        Ok(true)
+    }
+
+    /// Write engine-generated terminal control bytes without feeding them to the cursor model.
+    pub(crate) fn write_direct(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.output.write_all(bytes)
+    }
+
+    pub(crate) fn flush_direct(&mut self) -> io::Result<()> {
+        self.output.flush()
+    }
+
+    /// Return the cursor row and column from the refresh anchor reply, once received.
+    pub(crate) fn take_refresh_reply(&mut self) -> Option<(u16, u16)> {
+        self.refresh_reply.take()
+    }
+
+    /// Whether a pending refresh anchor timed out without a cursor reply.
+    pub(crate) fn take_refresh_failed(&mut self) -> bool {
+        std::mem::take(&mut self.refresh_failed)
+    }
+
+    /// Finish a deferred refresh after the header has been painted at `prompt_row`. Forward the
+    /// held bytes after the signal and resume tracking from the new prompt first input row.
+    pub(crate) fn complete_refresh(&mut self, prompt_row: usize) -> io::Result<()> {
+        let rows = self.rows.max(1);
+        let cols = self.cols.max(1);
+        let held = std::mem::take(&mut self.anchor_bytes);
+        self.output.write_all(&held)?;
+        let row = prompt_row.min(usize::from(rows) - 1);
+        let mut model = CursorModel::new(rows, cols, row, 0);
+        let mut processor = Parser::new();
+        processor.advance(&mut model, &held);
+        self.screen = ScreenState::Tracking {
+            processor: Box::new(processor),
+            model: Box::new(model),
+            prompt_abs: row as i64,
+        };
+        self.anchor_ready = true;
+        self.refresh_reply = None;
+        self.refresh_failed = false;
+        self.warned_timeout = false;
+        Ok(())
+    }
+
     /// Stop tracking after the prompt leaves the editable phase.
-    pub(crate) fn stop_tracking(&mut self) {
+    pub(crate) fn stop_tracking(&mut self) -> io::Result<()> {
+        if matches!(self.screen, ScreenState::WaitingRefresh { .. }) {
+            let held = std::mem::take(&mut self.anchor_bytes);
+            self.output.write_all(&held)?;
+        }
         self.screen = ScreenState::Unanchored;
         self.anchor_bytes.clear();
         self.anchor_ready = false;
+        self.refresh_reply = None;
+        self.refresh_failed = false;
         self.pending_paint_end = None;
+        Ok(())
     }
 
     /// Update the terminal size and drop any state that depended on the old layout.
-    pub(crate) fn resize(&mut self, rows: u16, cols: u16) {
+    pub(crate) fn resize(&mut self, rows: u16, cols: u16) -> io::Result<()> {
         self.rows = rows.max(1);
         self.cols = cols.max(1);
-        self.stop_tracking();
+        self.stop_tracking()?;
         // A terminal that missed the query may answer after the layout change.
         self.anchor_disabled = false;
+        Ok(())
     }
 
     /// Record that a header paint finished. While the anchor is pending the paint ends at the
@@ -159,6 +253,7 @@ impl<W: Write> TerminalState<W> {
             ScreenState::Waiting { .. } => {
                 self.pending_paint_end = Some(self.anchor_bytes.len());
             }
+            ScreenState::WaitingRefresh { .. } => {}
             ScreenState::Tracking {
                 model, prompt_abs, ..
             } => {
@@ -179,7 +274,9 @@ impl<W: Write> TerminalState<W> {
         else {
             return Err(match self.screen {
                 ScreenState::Unanchored => RepaintBlock::Untracked,
-                ScreenState::Waiting { .. } => RepaintBlock::PendingAnchor,
+                ScreenState::Waiting { .. } | ScreenState::WaitingRefresh { .. } => {
+                    RepaintBlock::PendingAnchor
+                }
                 ScreenState::Tracking { .. } => unreachable!(),
             });
         };
@@ -214,11 +311,11 @@ impl<W: Write> TerminalState<W> {
 
     /// Drop pending query expectations whose reply never arrived and return any held input bytes
     /// that must still be forwarded to the pty.
-    pub(crate) fn expire(&mut self) -> Vec<u8> {
+    pub(crate) fn expire(&mut self) -> io::Result<Vec<u8>> {
         self.expire_at(Instant::now())
     }
 
-    fn expire_at(&mut self, now: Instant) -> Vec<u8> {
+    fn expire_at(&mut self, now: Instant) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
         while let Some(front) = self.pending.front() {
             if front.deadline > now {
@@ -237,14 +334,25 @@ impl<W: Write> TerminalState<W> {
                 self.anchor_disabled = true;
                 self.pending
                     .retain(|query| matches!(query.owner, QueryOwner::Shell));
-                if matches!(self.screen, ScreenState::Waiting { .. }) {
-                    self.stop_tracking();
+                let refresh_timed_out = matches!(self.screen, ScreenState::WaitingRefresh { .. });
+                if refresh_timed_out {
+                    let held = std::mem::take(&mut self.anchor_bytes);
+                    self.output.write_all(&held)?;
+                }
+                if matches!(
+                    self.screen,
+                    ScreenState::Waiting { .. } | ScreenState::WaitingRefresh { .. }
+                ) {
+                    self.stop_tracking()?;
+                }
+                if refresh_timed_out {
+                    self.refresh_failed = true;
                 }
                 self.filter.cancel_into(&mut out);
                 break;
             }
         }
-        out
+        Ok(out)
     }
 
     /// Feed the pty's output through the query scanner and terminal model.
@@ -291,16 +399,22 @@ impl<W: Write> TerminalState<W> {
     }
 
     fn finish_anchor(&mut self, generation: u64, row: u16, col: u16) {
-        if !matches!(
-            self.screen,
-            ScreenState::Waiting { generation: waiting } if waiting == generation
-        ) {
-            return;
-        }
         let rows = self.rows.max(1);
         let cols = self.cols.max(1);
         let row = row.saturating_sub(1).min(rows - 1);
         let col = col.saturating_sub(1).min(cols - 1);
+        match self.screen {
+            ScreenState::WaitingRefresh {
+                generation: waiting,
+            } if waiting == generation => {
+                self.refresh_reply = Some((row, col));
+                return;
+            }
+            ScreenState::Waiting {
+                generation: waiting,
+            } if waiting == generation => {}
+            _ => return,
+        }
         let mut model = CursorModel::new(rows, cols, row as usize, col as usize);
         let mut processor = Parser::new();
         let bytes = std::mem::take(&mut self.anchor_bytes);
@@ -328,13 +442,19 @@ impl<W: Write> TerminalState<W> {
 
 impl<W: Write> Write for TerminalState<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.output.write_all(buf)?;
         match &mut self.screen {
-            ScreenState::Waiting { .. } => self.anchor_bytes.extend_from_slice(buf),
+            ScreenState::WaitingRefresh { .. } => self.anchor_bytes.extend_from_slice(buf),
+            ScreenState::Waiting { .. } => {
+                self.output.write_all(buf)?;
+                self.anchor_bytes.extend_from_slice(buf);
+            }
             ScreenState::Tracking {
                 processor, model, ..
-            } => processor.advance(&mut **model, buf),
-            ScreenState::Unanchored => {}
+            } => {
+                self.output.write_all(buf)?;
+                processor.advance(&mut **model, buf);
+            }
+            ScreenState::Unanchored => self.output.write_all(buf)?,
         }
         Ok(buf.len())
     }
@@ -1341,7 +1461,7 @@ mod tests {
             owner: QueryOwner::Shell,
             deadline: Instant::now(),
         });
-        assert!(terminal.expire_at(Instant::now()).is_empty());
+        assert!(terminal.expire_at(Instant::now()).unwrap().is_empty());
         let reply = b"\x1b[4;1R";
         assert!(terminal.filter_input(reply).is_empty());
         assert!(terminal.take_anchor_ready());
@@ -1352,11 +1472,11 @@ mod tests {
         let mut terminal = terminal(12, 80);
         terminal.begin_prompt_anchor().unwrap();
         let deadline = Instant::now() + QUERY_TIMEOUT + Duration::from_millis(1);
-        assert!(terminal.expire_at(deadline).is_empty());
+        assert!(terminal.expire_at(deadline).unwrap().is_empty());
         assert_eq!(terminal.repaint_offset(1), Err(RepaintBlock::Untracked));
         terminal.begin_prompt_anchor().unwrap();
         assert_eq!(terminal.repaint_offset(1), Err(RepaintBlock::Untracked));
-        terminal.resize(12, 80);
+        terminal.resize(12, 80).unwrap();
         terminal.begin_prompt_anchor().unwrap();
         reply_anchor(&mut terminal, 4, 0);
         assert_eq!(terminal.repaint_offset(1), Ok(0));
@@ -1379,7 +1499,75 @@ mod tests {
         let mut terminal = terminal(12, 80);
         terminal.begin_prompt_anchor().unwrap();
         reply_anchor(&mut terminal, 4, 0);
-        terminal.stop_tracking();
+        terminal.stop_tracking().unwrap();
         assert_eq!(terminal.repaint_offset(1), Err(RepaintBlock::Untracked));
+    }
+
+    #[test]
+    fn refresh_anchor_holds_signal_bytes_until_the_reply_arrives() {
+        let mut terminal = terminal(12, 80);
+        assert!(terminal.begin_refresh_anchor().unwrap());
+        let query_end = terminal.output.len();
+        terminal.write_all(b" body").unwrap();
+        assert_eq!(terminal.output.len(), query_end);
+        assert_eq!(terminal.repaint_offset(1), Err(RepaintBlock::PendingAnchor));
+
+        let reply = b"\x1b[5;1R";
+        assert!(terminal.filter_input(reply).is_empty());
+        assert_eq!(terminal.take_refresh_reply(), Some((4, 0)));
+        assert_eq!(terminal.repaint_offset(1), Err(RepaintBlock::PendingAnchor));
+
+        terminal.write_direct(b"\x1b[1X").unwrap();
+        terminal.complete_refresh(3).unwrap();
+        assert_eq!(&terminal.output[query_end..], b"\x1b[1X body");
+        assert!(terminal.take_anchor_ready());
+        assert_eq!(terminal.repaint_offset(1), Ok(0));
+    }
+
+    #[test]
+    fn refresh_anchor_timeout_forwards_held_bytes_and_disables_repaints() {
+        let mut terminal = terminal(12, 80);
+        terminal.begin_refresh_anchor().unwrap();
+        let query_end = terminal.output.len();
+        terminal.write_all(b" body").unwrap();
+        let deadline = Instant::now() + QUERY_TIMEOUT + Duration::from_millis(1);
+        assert!(terminal.expire_at(deadline).unwrap().is_empty());
+        assert!(terminal.take_refresh_failed());
+        assert_eq!(&terminal.output[query_end..], b" body");
+        assert_eq!(terminal.repaint_offset(1), Err(RepaintBlock::Untracked));
+        assert_eq!(terminal.take_refresh_reply(), None);
+    }
+
+    #[test]
+    fn stopping_or_resizing_a_refresh_anchor_forwards_its_held_bytes() {
+        let mut terminal = terminal(12, 80);
+        terminal.begin_refresh_anchor().unwrap();
+        let query_end = terminal.output.len();
+        terminal.write_all(b" body").unwrap();
+        terminal.stop_tracking().unwrap();
+        assert_eq!(&terminal.output[query_end..], b" body");
+        assert_eq!(terminal.take_refresh_reply(), None);
+
+        terminal.begin_refresh_anchor().unwrap();
+        let query_end = terminal.output.len();
+        terminal.write_all(b" more").unwrap();
+        terminal.resize(12, 60).unwrap();
+        assert_eq!(&terminal.output[query_end..], b" more");
+        assert_eq!(terminal.take_refresh_reply(), None);
+    }
+
+    #[test]
+    fn a_new_prompt_anchor_flushes_unfinished_refresh_bytes() {
+        let mut terminal = terminal(12, 80);
+        terminal.begin_refresh_anchor().unwrap();
+        let query_end = terminal.output.len();
+        terminal.write_all(b" body").unwrap();
+        terminal.begin_prompt_anchor().unwrap();
+        assert!(terminal.output[query_end..].starts_with(b" body"));
+        // The abandoned refresh query and the new prompt query are answered in order.
+        assert!(terminal.filter_input(b"\x1b[3;1R").is_empty());
+        assert!(!terminal.take_anchor_ready());
+        assert!(terminal.filter_input(b"\x1b[4;1R").is_empty());
+        assert!(terminal.take_anchor_ready());
     }
 }

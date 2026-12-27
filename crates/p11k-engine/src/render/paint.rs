@@ -79,6 +79,35 @@ pub(crate) fn remove_reflowed_rows(
     Ok(())
 }
 
+/// Remove reflowed rows from the bottom of the old header during a resize refresh.
+///
+/// The cursor is at the first input row. Before deleting the extra rows, each is filled, soft
+/// wrapped, and erased, so the deleted row carries no content and no hard line break. Terminals
+/// whose line deletion moves the row into scrollback then reflow a blank continuation instead of
+/// resurrecting old header text on a later grow.
+pub(crate) fn remove_reflowed_rows_for_refresh(
+    stdout: &mut impl Write,
+    columns: u16,
+    extra_rows: usize,
+) -> std::io::Result<()> {
+    if extra_rows == 0 {
+        return Ok(());
+    }
+    let columns = usize::from(columns);
+    let spaces = vec![b' '; columns];
+    write!(stdout, "{CSI}{extra_rows}A\r")?;
+    for _ in 0..extra_rows {
+        stdout.write_all(&spaces)?;
+        stdout.write_all(b" \x1b[1A\r")?;
+        stdout.write_all(ERASE_LINE.as_bytes())?;
+        stdout.write_all(format!("{CSI}1B").as_bytes())?;
+    }
+    // The soft-wrap trigger leaves one space on the prompt row; remove it.
+    stdout.write_all(b"\x1b[1X")?;
+    write!(stdout, "{CSI}{extra_rows}A{CSI}{extra_rows}M")?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,5 +212,19 @@ mod tests {
             String::from_utf8(out).unwrap(),
             format!("{CSI}6A{CSI}2M{CSI}4B")
         );
+    }
+    #[test]
+    fn refresh_removal_soft_clears_each_extra_row_before_deleting_it() {
+        let mut out = Vec::new();
+        remove_reflowed_rows_for_refresh(&mut out, 4, 2).unwrap();
+        let clear_row = format!("     \x1b[1A\r{ERASE_LINE}{CSI}1B");
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!("{CSI}2A\r{clear_row}{clear_row}\x1b[1X{CSI}2A{CSI}2M")
+        );
+
+        let mut out = Vec::new();
+        remove_reflowed_rows_for_refresh(&mut out, 4, 0).unwrap();
+        assert!(out.is_empty());
     }
 }

@@ -19,7 +19,7 @@ set -g _p11k_prompt_text ''
 set -g _p11k_markers 0
 set -g _p11k_cmd_started 0
 set -g _p11k_after_command 0
-set -g _p11k_fallback_repaint 0
+set -g _hard 0
 set -g _p11k_last_status 0
 set -g _p11k_last_pipes
 set -g _p11k_last_duration ''
@@ -249,34 +249,37 @@ function fish_prompt
             set _old_left "$_p11k_left"
         end
         printf '\r'
-        # Fish's screen reset leaves the cursor on the first input row only when the input
-        # before the cursor fits there. When the input has wrapped, the reset cursor already
-        # accounts for the header rows; printing them again would move the new prompt down and
-        # leave the old header above it. The F12 fallback repaint also prints no header rows.
-        # The engine then removes the previous header rows and paints the header above the new
-        # prompt row.
-        set -l _wrapped 0
+        # The engine paints the header, so a resize redraw prints no reserved rows. Fish's
+        # screen reset leaves the cursor above the input at an offset that depends on the
+        # previous prompt height and the wrapped input segments. Move it by the row difference
+        # the reset did not apply. `_hard` counts the hard line breaks fish introduced when the
+        # prompt height last changed: those segments stay separate when the input reflows,
+        # while the rest of the input moves between the old and new wrap count.
         if test -n "$_cols"
             set -l _buffer (commandline)
             set -l _cursor (commandline -C)
             set -l _before (string sub -l $_cursor -- "$_buffer")
-            set -l _prefix (math (string length --visible -- "$_old_left") + (string length --visible -- "$_before"))
-            if test $_prefix -gt $_cols
-                set _wrapped 1
-            end
+            set -f _prefix (math (string length --visible -- "$_old_left") + (string length --visible -- "$_before"))
         end
-        if test $_wrapped -eq 1; and test "$_p11k_fallback_repaint" != 1; and test -n "$_old_cols"
-            set -g _p11k_last_cols $_old_cols
-            set -g _p11k_last_rows $_old_rows
-            return
+        if not set -q _p11k_model_rows
+            set -g _p11k_model_rows $_p11k_rows
         end
-        set -l _print_rows 1
-        if test "$_p11k_fallback_repaint" = 1
-            set _print_rows 0
-            set -g _p11k_fallback_repaint 0
+        set -l _old_wrap (math "floor(($_prefix - 1) / $_old_cols)")
+        set -l _new_wrap (math "floor(($_prefix - 1) / $_cols)")
+        set -l _prev $_p11k_model_rows
+        set -g _p11k_model_rows 0
+        set -l _k (math "min($_old_wrap, $_hard)")
+        set -l _projected (math "$_k * ceil($_old_cols / $_cols) + floor(($_prefix - $_k * $_old_cols - 1) / $_cols)")
+        set -l _delta (math "$_prev + $_old_wrap - $_projected")
+        if test $_prev -gt 0
+            set -g _hard (math "max($_new_wrap - $_old_wrap, 0)")
+        else
+            set -g _hard 0
         end
-        if test $_print_rows -eq 1; and test "$_p11k_rows" -gt 0
-            printf '\n%.0s' (seq 1 $_p11k_rows)
+        if test $_delta -lt 0
+            printf '\e[%sA' (math "0 - $_delta")
+        else if test $_delta -gt 0
+            printf '\e[%sB' $_delta
         end
         # The engine repaints the header and its A for a prompt-visible redraw; fish adds the
         # command-start B for the input row. A continuation resize also reaches this branch while
@@ -330,6 +333,8 @@ function fish_prompt
     if test "$_p11k_fold" = 1; and test -n "$_p11k_transient"
         set -g fish_transient_prompt 1
     end
+    set -g _p11k_model_rows $_p11k_rows
+    set -g _hard 0
     set -l _left '❯ '
     set -l _right ''
     if test "$_p11k_input" = 1
@@ -370,17 +375,10 @@ function fish_right_prompt
     end
 end
 
-function _p11k_redraw_on_resize
-    if test "$_p11k_prompted" != 1
-        return
-    end
-    set -l _size (stty size | string split ' ')
-    if test (count $_size) -ge 2
-        if test "$_size[2]" != "$_p11k_last_cols"; or test "$_size[1]" != "$_p11k_last_rows"
-            set -g _p11k_fallback_repaint 1
-            commandline -f repaint
-        end
+# Fish disables its own WINCH repaint for some terminals. Repaint once on the same signal when
+# that handler leaves the prompt untouched, so native and supplementary paths never both run.
+function _p11k_winch --on-signal WINCH
+    if test "$fish_handle_reflow" = 0
+        commandline -f repaint
     end
 end
-
-bind \e\[24~ _p11k_redraw_on_resize

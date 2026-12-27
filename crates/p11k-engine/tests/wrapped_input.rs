@@ -382,3 +382,173 @@ fn wide_input_updates_the_async_header_without_touching_the_input() {
         );
     }
 }
+
+fn wait_for_history(
+    session: &Session,
+    timeout: Duration,
+    predicate: impl Fn(&str) -> bool,
+) -> String {
+    let start = std::time::Instant::now();
+    loop {
+        let current = session.screen_with_history();
+        if predicate(&current) || start.elapsed() >= timeout {
+            return current;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Repeated wrapped resizes keep the history above the prompt, the current header, and the
+/// input buffer together. The fish prompt repaints on WINCH; the header removal waits for the
+/// cursor reply so rows that belong to history are not deleted.
+#[test]
+fn repeated_wrapped_resizes_keep_history_and_input() {
+    let fill = "F".repeat(120);
+    let config = format!(
+        r#"
+version = 1
+
+[layout]
+left = [[{{ text = "H>" }}, {{ segment = "__test_async" }}], [{{ text = "{fill}" }}]]
+right = []
+prompt-add-newline = 0
+show-ruler = false
+
+[layout.input]
+left = [[{{ text = "IN>" }}]]
+right = []
+
+[segments.__test_async.behavior]
+delay-ms = 0
+text = "ASYNC"
+loading = "LOADING"
+"#
+    );
+    let header_ready = |screen: &str, cols: u16, label: &str| {
+        let lines: Vec<&str> = screen.lines().collect();
+        let headers: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(index, line)| line.contains("H>").then_some(index))
+            .collect();
+        if headers.len() != 2 || !lines[headers[1]].contains(label) {
+            return false;
+        }
+        let current = headers[1];
+        let Some(fill_row) = lines.get(current + 1) else {
+            return false;
+        };
+        let Some(input_row) = lines.get(current + 2) else {
+            return false;
+        };
+        fill_row.trim() == "F".repeat(usize::from(cols) - 1)
+            && input_row.trim_start().starts_with("IN>")
+            && ["history-one", "history-two", "history-three"]
+                .iter()
+                .all(|needle| {
+                    lines
+                        .iter()
+                        .position(|line| line.trim() == *needle)
+                        .is_some_and(|index| index < current)
+                })
+            && screen.chars().filter(|&c| c == 'Z').count() == 160
+    };
+    let check = |screen: &str, cols: u16, expect_async: bool, context: &str| {
+        let lines: Vec<&str> = screen.lines().collect();
+        let headers: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(index, line)| line.contains("H>").then_some(index))
+            .collect();
+        assert_eq!(
+            headers.len(),
+            2,
+            "{context}: expected the history header and one current header; screen: {screen:?}"
+        );
+        let current = headers[1];
+        let label = if expect_async { "ASYNC" } else { "LOADING" };
+        assert!(
+            lines[current].contains(label),
+            "{context}: the current header does not show {label}; screen: {screen:?}"
+        );
+        for history in ["history-one", "history-two", "history-three"] {
+            let Some(index) = lines.iter().position(|line| line.trim() == history) else {
+                panic!("{context}: lost {history}; screen: {screen:?}");
+            };
+            assert!(
+                index < current,
+                "{context}: {history} moved below the current header; screen: {screen:?}"
+            );
+        }
+        let fill_row = lines
+            .get(current + 1)
+            .expect("header fill row after the current header");
+        assert_eq!(
+            fill_row.trim(),
+            "F".repeat(usize::from(cols) - 1),
+            "{context}: current header fill row is wrong; screen: {screen:?}"
+        );
+        let input: String = lines
+            .iter()
+            .skip(current + 2)
+            .flat_map(|line| line.chars())
+            .collect();
+        let input = input.trim();
+        assert_eq!(
+            input,
+            format!("IN> {}", "Z".repeat(160)),
+            "{context}: input changed; screen: {screen:?}"
+        );
+    };
+    let (session, _gate_dir, gate) = start_gated("fish", &config, 92, 24);
+    wait_for_loading(&session, "IN>");
+    session.send_text("printf 'history-one\\nhistory-two\\nhistory-three\\n'");
+    session.send_key("Enter");
+    let screen = wait_for_history(&session, Duration::from_secs(10), |screen| {
+        screen.lines().any(|line| line.trim() == "history-three")
+    });
+    assert!(
+        screen.lines().any(|line| line.trim() == "history-three"),
+        "fish: history did not render; screen: {screen:?}"
+    );
+    session.send_text(&"Z".repeat(160));
+    wait_for_history(&session, Duration::from_secs(10), |screen| {
+        screen.chars().filter(|&c| c == 'Z').count() == 160
+    });
+    for (cols, phase) in [(45, "narrow shrink"), (92, "narrow grow")] {
+        session.resize(cols, 24);
+        let screen = wait_for_history(&session, Duration::from_secs(10), |screen| {
+            header_ready(screen, cols, "LOADING")
+        });
+        check(
+            &screen,
+            cols,
+            false,
+            &format!("fish: {phase} at {cols} columns"),
+        );
+    }
+    for round in 0..3 {
+        for (cols, phase) in [(69, "shrink"), (92, "grow")] {
+            session.resize(cols, 24);
+            let screen = wait_for_history(&session, Duration::from_secs(10), |screen| {
+                header_ready(screen, cols, "LOADING")
+            });
+            check(
+                &screen,
+                cols,
+                false,
+                &format!("fish: round {round} {phase} at {cols} columns"),
+            );
+        }
+    }
+    release(&gate);
+    let screen = wait_for_history(&session, Duration::from_secs(10), |screen| {
+        header_ready(screen, 92, "ASYNC")
+    });
+    check(
+        &screen,
+        92,
+        true,
+        "fish: async refresh after repeated resizes",
+    );
+}

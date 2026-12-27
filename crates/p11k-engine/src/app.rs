@@ -22,7 +22,7 @@ use crate::config;
 use crate::config::compile::CompiledTheme;
 use crate::config::raw::TransientPrompt;
 use crate::env::EnvironmentSnapshot;
-use crate::escape::{ESC, MarkerProtocol};
+use crate::escape::{CSI, ESC, MarkerProtocol};
 use crate::i18n;
 use crate::logging;
 use crate::prompt_state::PromptState;
@@ -37,11 +37,8 @@ use crate::terminal::warn_on_degraded_terminal;
 use crate::terminal_state::{RepaintBlock, TerminalState};
 
 /// PSReadLine has no resize event. The pwsh template binds F12 to `InvokePrompt`, which reruns
-/// the prompt function and redraws the current input without submitting it. Fish uses the same
-/// key for a redraw that only runs when its terminal size changed. The engine writes the
-/// standard xterm F12 sequence when a resize happens at the prompt.
+/// the prompt function and redraws the current input without submitting it.
 const REDRAW_KEY: &[u8] = &[ESC, b'[', b'2', b'4', b'~'];
-const FISH_REDRAW_GRACE: Duration = Duration::from_millis(500);
 
 pub fn run() -> anyhow::Result<()> {
     i18n::init();
@@ -256,9 +253,9 @@ pub fn run() -> anyhow::Result<()> {
     // An async or edit refresh that arrived before the prompt's cursor anchor was available is
     // retried once the anchor reply arrives.
     let mut deferred_refresh = false;
-    // Fish normally redraws on SIGWINCH. Some terminals deliver a width-only resize without
-    // rerunning the prompt, so F12 is sent as a fallback if no prompt signal follows the resize.
-    let mut fish_redraw: Option<Instant> = None;
+    // A resize repaint waits for its cursor query before deciding which old header rows are
+    // visible and may be removed. The plan holds the rendered header and the old header height.
+    let mut pending_refresh: Option<PendingRefresh> = None;
     let mut async_runtime = AsyncRuntime::new().map_err(|error| {
         anyhow::anyhow!(i18n::t_args(
             "engine-async-wake-failed",
@@ -269,7 +266,10 @@ pub fn run() -> anyhow::Result<()> {
     let osc = MarkerProtocol::detect();
     let mut terminated = false;
     loop {
-        let released = terminal.expire();
+        let released = terminal.expire()?;
+        if terminal.take_refresh_failed() {
+            pending_refresh = None;
+        }
         if !released.is_empty() {
             writer.write_all(&released)?;
             writer.flush()?;
@@ -289,9 +289,7 @@ pub fn run() -> anyhow::Result<()> {
             }
             let async_timeout = async_runtime.next_timeout(prompt.at_prompt());
             let terminal_timeout = terminal.next_timeout();
-            let fish_timeout =
-                fish_redraw.map(|deadline| deadline.saturating_duration_since(Instant::now()));
-            let timeout = [async_timeout, terminal_timeout, fish_timeout]
+            let timeout = [async_timeout, terminal_timeout]
                 .into_iter()
                 .flatten()
                 .min()
@@ -320,13 +318,6 @@ pub fn run() -> anyhow::Result<()> {
             break;
         }
 
-        if fish_redraw.is_some_and(|deadline| Instant::now() >= deadline) {
-            fish_redraw = None;
-            if matches!(selected_shell, Some(shell::Shell::Fish)) && prompt.at_prompt() {
-                writer.write_all(REDRAW_KEY)?;
-                writer.flush()?;
-            }
-        }
         if resize_ready {
             let mut drain = [0u8; 64];
             loop {
@@ -349,19 +340,15 @@ pub fn run() -> anyhow::Result<()> {
                 })?;
                 terminal_cols = cols;
                 terminal_rows = rows;
-                terminal.resize(rows, cols);
+                terminal.resize(rows, cols)?;
+                pending_refresh = None;
                 deferred_refresh = false;
                 // pwsh cannot hook the resize and has no redraw without a keypress. F12 is
                 // bound to InvokePrompt in the pwsh template, so the prompt function runs
                 // again, requests a new ack and redraws the current input.
-                // Fish also handles width-only resizes without rerunning the prompt in some
-                // terminals. The fish template binds F12 to a redraw guarded by the current
-                // terminal size, so a shell that already repainted leaves it alone.
                 if matches!(selected_shell, Some(shell::Shell::Pwsh)) && prompt.at_prompt() {
                     writer.write_all(REDRAW_KEY)?;
                     writer.flush()?;
-                } else if matches!(selected_shell, Some(shell::Shell::Fish)) && prompt.at_prompt() {
-                    fish_redraw = Some(Instant::now() + FISH_REDRAW_GRACE);
                 }
             }
         }
@@ -516,8 +503,23 @@ pub fn run() -> anyhow::Result<()> {
                 writer.flush()?;
             }
             if !prompt.at_prompt() {
-                terminal.stop_tracking();
+                terminal.stop_tracking()?;
+                pending_refresh = None;
             }
+        }
+        if let Some((row, _col)) = terminal.take_refresh_reply()
+            && let Some(pending) = pending_refresh.take()
+        {
+            complete_refresh(
+                &mut terminal,
+                &mut prompt,
+                pending,
+                row as usize,
+                terminal_cols,
+                terminal_rows,
+                osc,
+            )?;
+            terminal.flush()?;
         }
         let anchor_ready = terminal.take_anchor_ready();
 
@@ -533,7 +535,10 @@ pub fn run() -> anyhow::Result<()> {
                         prompt.record_command_started(generation)
                     }
                     PromptPiece::Signal(generation) => {
-                        fish_redraw = None;
+                        if pending_refresh.is_some() {
+                            terminal.stop_tracking()?;
+                            pending_refresh = None;
+                        }
                         match prompt.signal(generation) {
                             SignalAction::Paint(mut rendered) => {
                                 terminal.begin_prompt_anchor()?;
@@ -621,7 +626,6 @@ pub fn run() -> anyhow::Result<()> {
                                 }
                             }
                             SignalAction::Refresh => {
-                                terminal.begin_prompt_anchor()?;
                                 deferred_refresh = false;
                                 match prompt.refresh(|cwd| {
                                     render_current(
@@ -637,15 +641,30 @@ pub fn run() -> anyhow::Result<()> {
                                     )
                                 }) {
                                     RefreshOutcome::Painted(rendered) => {
-                                        paint_prompt_header(
-                                            &mut terminal,
-                                            &mut prompt,
-                                            &rendered,
-                                            terminal_cols,
-                                            osc,
-                                            0,
-                                        )?;
-                                        terminal.note_paint(0);
+                                        let old_header_rows = prompt
+                                            .painted_header_total_rows(terminal_cols)
+                                            .unwrap_or(rendered.header_rows);
+                                        if terminal.begin_refresh_anchor()? {
+                                            pending_refresh = Some(PendingRefresh {
+                                                rendered,
+                                                old_header_rows,
+                                            });
+                                            if async_runtime.cache().revision() != request_revision
+                                            {
+                                                deferred_refresh = true;
+                                                request_revision = async_runtime.cache().revision();
+                                            }
+                                        } else {
+                                            paint_prompt_header(
+                                                &mut terminal,
+                                                &mut prompt,
+                                                &rendered,
+                                                terminal_cols,
+                                                osc,
+                                                0,
+                                            )?;
+                                            terminal.note_paint(0);
+                                        }
                                     }
                                     RefreshOutcome::NeedsHandshake {
                                         current_rows,
@@ -654,8 +673,11 @@ pub fn run() -> anyhow::Result<()> {
                                         log::debug!(
                                             "header rows changed from {current_rows} to {rendered_rows}; waiting for a prompt ack"
                                         );
+                                        terminal.begin_prompt_anchor()?;
                                     }
-                                    RefreshOutcome::Skipped | RefreshOutcome::Unchanged => {}
+                                    RefreshOutcome::Skipped | RefreshOutcome::Unchanged => {
+                                        terminal.begin_prompt_anchor()?;
+                                    }
                                 }
                             }
                             SignalAction::Ignore => {}
@@ -751,7 +773,8 @@ pub fn run() -> anyhow::Result<()> {
             }
         }
         if !prompt.at_prompt() {
-            terminal.stop_tracking();
+            terminal.stop_tracking()?;
+            pending_refresh = None;
         }
     }
 
@@ -1038,6 +1061,67 @@ fn paint_refreshed_header(
         }
         RefreshOutcome::Skipped | RefreshOutcome::Unchanged => Ok(PaintOutcome::Skipped),
     }
+}
+
+/// A resize repaint deferred until the terminal answers the cursor query at its signal row.
+struct PendingRefresh {
+    rendered: render::RenderedPrompt,
+    /// Painted header rows plus reflow extras at the current width, before this repaint.
+    old_header_rows: usize,
+}
+
+/// Write engine-generated terminal control bytes to the output without feeding them through the
+/// cursor model; the tracker resumes from the confirmed prompt row afterwards.
+struct DirectWriter<'a, W: Write>(&'a mut TerminalState<W>);
+
+impl<W: Write> Write for DirectWriter<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write_direct(buf)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush_direct()
+    }
+}
+
+/// Paint a resize refresh after the cursor reply confirmed the signal row. Extra reflowed rows
+/// are soft-cleared and deleted only when they are visible below the old header's top rows;
+/// rows already in scrollback stay untouched. If the signal is too close to the top for the new
+/// header, lines are opened above the prompt instead of deleting history.
+fn complete_refresh(
+    terminal: &mut TerminalState<impl Write>,
+    prompt: &mut PromptRefresh,
+    pending: PendingRefresh,
+    signal_row: usize,
+    columns: u16,
+    rows: u16,
+    osc: MarkerProtocol,
+) -> std::io::Result<()> {
+    let rendered = pending.rendered;
+    let header_rows = rendered.header_rows;
+    let signal_row = signal_row.min(usize::from(rows.saturating_sub(1)));
+    let extra = pending.old_header_rows.saturating_sub(header_rows);
+    let prompt_row = if signal_row < header_rows {
+        let open = header_rows - signal_row;
+        let insert = format!("{CSI}{open}L{CSI}{open}B");
+        terminal.write_direct(insert.as_bytes())?;
+        header_rows
+    } else {
+        let remove = extra.min(signal_row - header_rows);
+        if remove > 0 {
+            let mut out = DirectWriter(terminal);
+            render::remove_reflowed_rows_for_refresh(&mut out, columns, remove)?;
+        }
+        signal_row - remove
+    };
+    {
+        let mut out = DirectWriter(terminal);
+        render::paint_header(&mut out, &rendered.header, osc, 0)?;
+    }
+    terminal.complete_refresh(prompt_row)?;
+    prompt.record_paint(&rendered);
+    Ok(())
 }
 
 fn paint_prompt_header(

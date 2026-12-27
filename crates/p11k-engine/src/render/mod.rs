@@ -13,5 +13,5 @@ mod transient;
 mod width;
 
 pub(crate) use header::{RenderedPrompt, marker_only_prompt, render_prompt};
-pub(crate) use paint::{paint_header, remove_reflowed_rows};
+pub(crate) use paint::{paint_header, remove_reflowed_rows, remove_reflowed_rows_for_refresh};
 pub(crate) use transient::prompt as transient_prompt;
