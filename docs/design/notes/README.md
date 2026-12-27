@@ -21,3 +21,4 @@
 | 2026-12-06 | [配置设计](2026-12-06-config.md) | 设计 | 生效 |
 | 2026-12-18 | [resize 时的 header 重绘](2026-12-18-resize-repaint.md) | 实现 | 草稿 |
 | 2026-12-24 | [预设与导出预设计](2026-12-24-presets-and-export.md) | 设计 | 草稿 |
+| 2026-12-27 | [关于输入行折行时的 header](2026-12-27-deferred-wrapped-input-refresh.md) | 维护 | 草稿 |

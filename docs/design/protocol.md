@@ -428,7 +428,7 @@ Known issue: in-place refresh while the input wraps across rows is not safe. The
 track the cursor row within a soft-wrapped input, so an asynchronous result, TTL timer,
 edit-state update or resize refresh in that state can address the wrong row and corrupt or erase
 input text. Wrapped-input header refresh is not part of the current phase; restoring it is
-planned for a later phase after the segment work.
+planned for a later phase after the segment work. See the [wrapped-input refresh note](notes/2026-12-27-deferred-wrapped-input-refresh.md) for the decision and scope.
 
 Synchronous segments render at prompt time. An asynchronous segment renders from the cache owned
 by the main thread and computes on its own worker; a result for the current prompt is another

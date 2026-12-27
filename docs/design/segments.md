@@ -407,7 +407,7 @@ placeholder.
 An asynchronous result is another header event. While the prompt is visible, a changed result
 re-renders the current prompt and repaints the header in place through the existing refresh path;
 the input row is not touched while it fits on one row. A soft-wrapped input is the known issue
-recorded in [header.md](header.md#known-limits): an in-place refresh can corrupt it, and
+recorded in [header.md](header.md#known-limits) and the [wrapped-input refresh note](notes/2026-12-27-deferred-wrapped-input-refresh.md): an in-place refresh can corrupt it, and
 wrapped-input header refresh is planned after the segment work. The in-place path compares the rendered header rows, content and
 geometry with the header already on screen and skips the terminal write when they are identical,
 as the previous async git result path did. Shell redraws such as Ctrl-L and `zle reset-prompt`

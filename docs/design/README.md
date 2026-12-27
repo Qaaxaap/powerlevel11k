@@ -7,3 +7,4 @@
 - [Segment catalogue](segments.md): the target segment set, p10k mapping, refresh behavior, platforms and data sources.
 - [Maintenance note](notes/README.md): maintenance, design and implementation notes.
 - [Resize repaint note](notes/2026-12-18-resize-repaint.md): the resize repaint decisions, implementation notes and known limits (Chinese).
+- [Wrapped-input refresh note](notes/2026-12-27-deferred-wrapped-input-refresh.md): why wrapped-input header refresh is deferred and what remains known (Chinese).
