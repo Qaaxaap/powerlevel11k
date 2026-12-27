@@ -92,8 +92,9 @@ pub(crate) fn tmux_command(socket: &str) -> Command {
     // The Nix check sets TERMINFO and TERMINFO_DIRS for the sandbox; the session inside tmux
     // needs both. The engine reads the directory list, while PowerShell's .NET console reads
     // TERMINFO and otherwise falls back to the sandbox's missing system terminfo, losing cursor
-    // positioning in PSReadLine and corrupting repaints.
-    for name in ["TERMINFO", "TERMINFO_DIRS"] {
+    // positioning in PSReadLine and corrupting repaints. LOCALE_ARCHIVE carries the devShell's
+    // locale archive so time fixtures can run under a non-English LC_TIME.
+    for name in ["TERMINFO", "TERMINFO_DIRS", "LOCALE_ARCHIVE"] {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
         }

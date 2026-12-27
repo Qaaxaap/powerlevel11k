@@ -1067,6 +1067,94 @@
     "segments": {
       "additionalProperties": false,
       "properties": {
+        "context": {
+          "additionalProperties": false,
+          "properties": {
+            "behavior": {
+              "additionalProperties": false,
+              "title": "ContextBehaviorConfig",
+              "type": "object"
+            },
+            "bg": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BgColor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "bold": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "content": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fg": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Color"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "icon": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/IconSpec"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "icon-before-content": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/IconBefore"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "icon-fg": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Color"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "parts": {
+              "$ref": "#/$defs/Parts"
+            },
+            "roles": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Role"
+              },
+              "type": "object"
+            },
+            "states": {
+              "additionalProperties": {
+                "$ref": "#/$defs/State"
+              },
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
         "dir": {
           "additionalProperties": false,
           "properties": {
@@ -1248,6 +1336,100 @@
             "behavior": {
               "additionalProperties": false,
               "properties": {},
+              "type": "object"
+            },
+            "bg": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BgColor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "bold": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "content": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fg": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Color"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "icon": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/IconSpec"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "icon-before-content": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/IconBefore"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "icon-fg": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Color"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "parts": {
+              "$ref": "#/$defs/Parts"
+            },
+            "roles": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Role"
+              },
+              "type": "object"
+            },
+            "states": {
+              "additionalProperties": {
+                "$ref": "#/$defs/State"
+              },
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "time": {
+          "additionalProperties": false,
+          "properties": {
+            "behavior": {
+              "additionalProperties": false,
+              "properties": {
+                "format": {
+                  "default": "%H:%M:%S",
+                  "type": "string"
+                }
+              },
+              "title": "TimeBehaviorConfig",
               "type": "object"
             },
             "bg": {

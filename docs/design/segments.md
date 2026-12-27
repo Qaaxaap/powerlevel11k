@@ -71,7 +71,7 @@ still a normal target.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `dir` | same | partial | prompt | yes | all | L/M | announce, file | p10k shortening, classes and writable states; the current renderer paints the unshortened path; writable/class checks use the filesystem |
 | `text` | — | impl | prompt | yes | all | L/M | config | p11k-only static text; literal and `{env:VAR}` |
-| `context` | same | target | prompt | yes | all | L/M | announce, env | `user@host`; root/remote/sudo states; overlaps `user` and `host` |
+| `context` | same | impl | prompt | yes | all | L/M | env, sysinfo | `user@host`; root/remote/sudo states; user/host/root from the engine identity, remote/sudo from the prompt-time environment; overlaps `user` and `host` |
 | `user` | same | target | prompt | yes | all | L/M | announce | p10k source segment; separate from `context` |
 | `host` | same | target | prompt | yes | all | L/M | announce | p10k source segment; `host` and `host_short` variables |
 | `root_indicator` | same | target | prompt | yes | all | L/M | announce | root is the shell's `%#` state, not an environment variable |
@@ -82,7 +82,7 @@ still a normal target.
 | `history` | same | target | prompt | yes | all | L/M | announce | history number; zsh and pwsh report it now, bash/fish need a hook |
 | `per_directory_history` | same | target | prompt | yes | zsh | L/M | announce | oh-my-zsh local/global indicator; reads the shell variable at prompt, there is no hook |
 | `vi_mode` | same | target | event | no | zsh first | L/M | hook, announce | zle keymap event; old p11k implemented it; other shells need their own hook |
-| `time` | same | target | prompt | yes | all | L/M | clock, jiff | strftime; locale-independent; 12-hour format uses English AM/PM; no live timer in the target; see [Time and locale](#time-and-locale) |
+| `time` | same | impl | prompt | yes | all | L/M | clock, jiff | strftime; locale-independent; 12-hour format uses English AM/PM; no live timer; see [Time and locale](#time-and-locale) |
 | `date` | same | target | prompt | yes | all | L/M | clock, jiff | strftime; locale-independent; see [Time and locale](#time-and-locale) |
 | `dir_writable` | same | target | prompt | yes | all | L/M | file | writable check; may overlap `dir` states |
 | `detect_virt` | same | target | prompt | yes | all | L | TBD | p10k uses `systemd-detect-virt`; no `/proc`; macOS detection is TBD |
@@ -214,8 +214,10 @@ The prompt state snapshot carries the logical cwd, exit status, `pipestatus`, co
 duration, background jobs, history number and per-directory-history mode
 ([protocol.md](protocol.md#prompt-state-snapshot)). Live keymap, overwrite and region changes
 arrive through the `edit` snapshot and the `v` announce event; the engine repaints the header
-without a new ack ([protocol.md](protocol.md#editing-state-snapshot)). User/host/root/remote/sudo
-identity is not part of that snapshot yet. A snapshot from another generation is ignored.
+without a new ack ([protocol.md](protocol.md#editing-state-snapshot)). The `context` segment
+reads user, host and root from the engine's effective identity and hostname, and remote and sudo
+from the prompt-time environment snapshot; user/host/root/remote/sudo identity is not part of
+the prompt state snapshot. A snapshot from another generation is ignored.
 Keymap and resize are header events; an async result is another header event. The old p11k
 announce channel (`h` for header state, `r` for resize, `v` for the vi keymap) is a reference
 for the event model, not a wire-format commitment.
@@ -265,7 +267,8 @@ renders English AM/PM. A realtime clock would be a separate timer event, not an
 implicit part of `time`. Tests for these segments must run under a non-English
 `LC_TIME` available in the devShell (`it_IT.UTF-8` or `zh_CN.UTF-8`) and under a
 non-local `TZ`; the fixture launches the shell with `TZ=UTC` and `TZ=Asia/Tokyo`
-and compares the same format.
+and compares the same format. `time` is implemented with the `format` behavior field;
+`date` remains a target segment.
 
 ## Command execution time
 

@@ -398,9 +398,9 @@ Segment names use the identifier grammar `[a-z][a-z0-9_]*`; names starting with 
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `dir` | implemented | `NOT_WRITABLE`, `NON_EXISTENT`, plus class states | `ANCHOR`, `SHORTENED` | `cwd` | current path | `folder` | yes |
 | `text` | implemented | none | none | `env:*` | empty | none | yes |
-| `context` | planned | `ROOT`, `REMOTE_SUDO`, `REMOTE`, `SUDO`, `DEFAULT` | none | `user`, `host`, `host_short` | `{user}@{host_short}` | none | yes |
+| `context` | implemented | `ROOT`, `REMOTE_SUDO`, `REMOTE`, `SUDO`, `DEFAULT` | none | `user`, `host`, `host_short` | `{user}@{host_short}` | none | yes |
 | `vcs` | implemented | `CLEAN`, `MODIFIED`, `UNTRACKED`, `LOADING`, `CONFLICTED`, `MERGING`, `REBASING`, `REVERTING`, `CHERRY_PICKING`, `BISECTING`, `APPLYING` | `COMMIT`, `BRANCH`, `TAG`, `ACTION`, `REMOTE_BRANCH`, `DIRTY`, `STAGED`, `UNSTAGED`, `UNTRACKED`, `INCOMING`, `OUTGOING`, `STASH` | `workdir`, `branch`, `commit`, `commit_short`, `commit_summary`, `commit_encoding`, `tag`, `action`, `remote`, `remote_name`, `remote_branch`, `remote_url`, `ahead`, `behind`, `push_remote_name`, `push_remote_url`, `push_ahead`, `push_behind`, `stash`, `index_size`, `staged`, `staged_new`, `staged_deleted`, `unstaged`, `unstaged_deleted`, `untracked`, `conflicted`, `skip_worktree`, `assume_unchanged`, `has_staged`, `has_unstaged`, `has_untracked`, `has_conflicted`, `state`, `loading` | built-in p10k formatter | `git` (or remote-icon match) | snapshot |
-| `time` | planned | none | none | `time` | `{time}` | `time` | yes |
+| `time` | implemented | none | none | `time` | `{time}` | `time` | yes |
 | `prompt_char` | planned | `OK`, `ERROR`, `OK_VIINS`, `OK_VIOWR`, `OK_VICMD`, `OK_VIVIS`, `ERROR_VIINS`, `ERROR_VIOWR`, `ERROR_VICMD`, `ERROR_VIVIS` | none | none | `❯` | none | yes |
 
 `env:*` means that `text` accepts `{env:VAR}` but declares no ordinary variable names. The `vcs` row is snapshot-only because its data can be expensive and the input row is not refreshed while typing; its input row uses the last completed result. `implemented` means the segment module, its behavior fields, default formatter and async integration are present; `dir` remains `partial` because shortening, classes and writable rendering are still incomplete.
@@ -486,7 +486,7 @@ The scanner caps staged, unstaged, untracked and conflicted counts before the fo
 | --- | --- | --- | --- |
 | `format` | strftime string | `"%H:%M:%S"` | format of `{time}` |
 
-The format is rendered with jiff, which is locale-agnostic for `%a`/`%A`, `%b`/`%B` and `%p`/`%P`; `%c`/`%r`/`%X`/`%x` use a default unknown locale and do not consult `LC_TIME`. A realtime clock is not part of the initial implementation; `time` is a prompt-time value.
+The format is rendered with jiff, which is locale-agnostic for `%a`/`%A`, `%b`/`%B` and `%p`/`%P`; `%c`/`%r`/`%X`/`%x` use a default unknown locale and do not consult `LC_TIME`. An invalid strftime format is rejected when the behavior table compiles. A realtime clock is not part of the initial implementation; `time` is a prompt-time value.
 
 `prompt_char` has one field:
 
@@ -494,7 +494,7 @@ The format is rendered with jiff, which is locale-agnostic for `%a`/`%A`, `%b`/`
 | --- | --- | --- | --- |
 | `overwrite-state` | boolean | `false` | select `VIOWR` when the shell reports overwrite |
 
-The initial implementation provides only `dir` and `text`. The planned rows are normative target schemas, not currently registered names; the engine rejects them until their modules exist. Adding a module makes a new segment name legal within `version = 1`.
+The registered segments in the table are `dir`, `text`, `context`, `time` and `vcs`. The planned rows are normative target schemas, not currently registered names; the engine rejects them until their modules exist. Adding a module makes a new segment name legal within `version = 1`.
 
 The p10k compatibility table maps configuration concepts, not every p10k segment parameter. p10k segments not registered in this engine, including `status`, `background_jobs`, `history`, `command_execution_time`, `kubecontext`, language runtimes, cloud segments and the other entries in the p10k prompt arrays, are not implemented yet; the registry rejects them until their modules exist.
 
@@ -837,7 +837,7 @@ bold = true
 
 p10k's `CONTEXT_TEMPLATE` becomes `content`; state-specific templates become `states.<STATE>.content`; state colors become `states.<STATE>.fg`; `CONTEXT_*_VISUAL_IDENTIFIER_EXPANSION` becomes the icon override.
 
-The segment does not execute zsh. `{user}`, `{host}` and `{host_short}` are declared variables supplied by the Rust implementation. `ROOT` is selected alone when the user is root, so root styling never inherits `REMOTE_*` or `SUDO` state values. Otherwise the segment selects `REMOTE_SUDO`, `REMOTE`, `SUDO` or `DEFAULT`.
+The segment does not execute zsh. `{user}`, `{host}` and `{host_short}` are declared variables supplied by the Rust implementation. The engine reads `user` from the effective user name and `host`/`host_short` from the system hostname; `ROOT` uses the effective user id. `REMOTE` and `SUDO` use the prompt-time environment snapshot: `SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY` for remote, and `SUDO_COMMAND` for sudo. `ROOT` is selected alone when the user is root, so root styling never inherits `REMOTE_*` or `SUDO` state values. Otherwise the segment selects `REMOTE_SUDO`, `REMOTE`, `SUDO` or `DEFAULT`.
 
 The render-context list above is not a template-variable list. Only variables declared by the segment can appear in `content`.
 

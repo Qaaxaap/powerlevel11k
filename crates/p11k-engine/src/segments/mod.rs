@@ -15,8 +15,10 @@ use crate::env::EnvironmentSnapshot;
 use crate::prompt_state::PromptState;
 use crate::shell::Shell;
 
+pub mod context;
 pub mod dir;
 pub mod text;
+pub mod time;
 pub mod vcs;
 
 #[cfg(feature = "test-segments")]
