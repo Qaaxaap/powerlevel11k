@@ -4,6 +4,8 @@ use super::types::{CompileContext, Metadata};
 use crate::config::raw::Item;
 use crate::config::raw::ThemeFile;
 use crate::segments::InputRow;
+use crate::segments::RenderContext;
+use crate::shell::Shell;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn parse(source: &str) -> ThemeFile {
@@ -41,6 +43,78 @@ fn compiles_dir_and_text() {
         content.tokens(),
         &[crate::config::template::Token::Literal("> ".into())]
     );
+}
+
+#[test]
+fn next_header_refresh_scans_only_header_instances() {
+    let context = RenderContext::new("/", Shell::Zsh, 80, 24);
+    let header = parse(
+        r#"
+                version = 1
+                [layout]
+                left = [[{ segment = "time" }]]
+                right = []
+            "#,
+    )
+    .compile()
+    .expect("header theme compiles");
+    assert!(header.next_header_refresh(&context).is_some());
+
+    let right_only = parse(
+        r#"
+                version = 1
+                [layout]
+                left = []
+                right = [[{ segment = "time" }]]
+            "#,
+    )
+    .compile()
+    .expect("right header theme compiles");
+    assert!(right_only.next_header_refresh(&context).is_some());
+
+    let input_only = parse(
+        r#"
+                version = 1
+                [layout]
+                left = []
+                right = []
+                [layout.input]
+                left = [[{ segment = "time" }]]
+                right = []
+            "#,
+    )
+    .compile()
+    .expect("input-only theme compiles");
+    assert!(input_only.next_header_refresh(&context).is_none());
+
+    let disabled = parse(
+        r#"
+                version = 1
+                [layout]
+                left = [[{ segment = "time" }]]
+                right = []
+                [segments.time.behavior]
+                realtime = false
+            "#,
+    )
+    .compile()
+    .expect("disabled realtime theme compiles");
+    assert!(disabled.next_header_refresh(&context).is_none());
+
+    let mixed = parse(
+        r#"
+                version = 1
+                [layout]
+                left = [[{ segment = "time" }]]
+                right = []
+                [layout.input]
+                left = [[{ segment = "time" }]]
+                right = []
+            "#,
+    )
+    .compile()
+    .expect("mixed theme compiles");
+    assert!(mixed.next_header_refresh(&context).is_some());
 }
 
 #[test]

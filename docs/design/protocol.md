@@ -475,8 +475,12 @@ Synchronous segments render at prompt time. An asynchronous segment renders from
 by the main thread and computes on its own worker; a result for the current prompt is another
 header refresh, and the input row remains the prompt-time snapshot. A result that arrives while
 the prompt signal or a command is in flight updates the cache without painting, and the prompt
-paint or the next prompt uses it. A timer refresh starts only while the prompt is idle and first
-re-plans the due behavior with the current context. A prompt re-request while the prompt is
+paint or the next prompt uses it. A TTL timer refresh starts only while the prompt is idle and first
+re-plans the due behavior with the current context. A synchronous header segment can request a
+refresh deadline (`next_refresh`), for example `time` with `realtime = true`; the engine adds that
+deadline to its poll timeout and uses the same idle-only in-place refresh path. This deadline is
+separate from an async behavior's `RunAt` planning, and input-row instances never contribute a
+deadline. A prompt re-request while the prompt is
 already visible (bash + ble.sh startup redraw, pwsh F12) keeps the prompt phase only when the new
 ack reserves no more rows than the painted header and no command was submitted; a taller
 re-request or a submitted command waits for the prompt signal. Generation matching makes a late

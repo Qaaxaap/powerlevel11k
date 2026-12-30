@@ -75,6 +75,7 @@ impl SegmentBehavior for TestBehavior {
             variables: std::collections::BTreeMap::new(),
             icon: None,
             placeholder: false,
+            override_content: false,
         }))
     }
 }

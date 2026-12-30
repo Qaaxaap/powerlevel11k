@@ -43,6 +43,7 @@ config-template-brace = unmatched brace in template
 config-template-env = invalid environment variable "{ $name }"
 config-template-name = invalid template variable name "{ $name }"
 config-template-variable = unknown template variable "{ $name }"
+config-time-format-invalid = invalid time format "{ $format }": { $error }
 config-transient-prompt-invalid = transient-prompt must be "off", "always" or "same-dir"
 config-unknown-segment = unknown segment "{ $segment }"
 config-vcs-changeset-hash-length-invalid = vcs.changeset-hash-length must be between 1 and 64

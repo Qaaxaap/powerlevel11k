@@ -113,6 +113,10 @@ pub struct SegmentOutput {
     /// When true, the renderer uses `spans` and `icon` even when `content` is configured. The
     /// VCS loading placeholder uses it so a custom content template cannot hide the loading text.
     pub placeholder: bool,
+    /// When true, the renderer uses `spans` instead of a non-empty configured content template.
+    /// An explicitly empty configured template still hides the segment. The `context` segment
+    /// uses this when `default-user` shortens the local context to the user name.
+    pub override_content: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,6 +169,13 @@ pub trait SegmentBehavior: Send + Sync {
     /// Render the segment from the prompt context. The engine calls this while painting a prompt
     /// and on in-place header refreshes; it must be cheap and non-blocking.
     fn render(&self, context: &RenderContext) -> Result<Option<SegmentOutput>>;
+
+    /// Deadline at which this segment may produce different output and the header should be
+    /// re-rendered. Only header instances participate; an input-row instance never drives a
+    /// timer because repainting the input row would disturb the shell's editable buffer.
+    fn next_refresh(&self, _context: &RenderContext) -> Option<Instant> {
+        None
+    }
 }
 
 /// A compiled behavior. Synchronous segments compute during rendering; asynchronous segments
@@ -178,6 +189,13 @@ pub enum Behavior {
 }
 
 impl Behavior {
+    pub(crate) fn next_refresh(&self, context: &RenderContext) -> Option<Instant> {
+        match self {
+            Self::Sync(behavior) => behavior.next_refresh(context),
+            Self::Async(_) => None,
+        }
+    }
+
     /// The synchronous behavior, if this is a synchronous segment.
     pub fn as_sync(&self) -> Option<&Arc<dyn SegmentBehavior>> {
         match self {
@@ -470,6 +488,7 @@ mod tests {
             variables: BTreeMap::from([("cwd", "/tmp".to_owned())]),
             icon: None,
             placeholder: false,
+            override_content: false,
         };
         assert_eq!(output.spans[0].role, None);
         assert_eq!(output.spans[1].role, Some("ANCHOR"));

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
 use super::super::Color;
 use super::super::raw::Role;
@@ -7,7 +8,7 @@ use super::super::raw::{
     TransientPrompt, VcsRemoteIcon,
 };
 use super::super::template::Template;
-use crate::segments::{Behavior, InputRow};
+use crate::segments::{Behavior, InputRow, RenderContext};
 
 pub struct CompiledPart {
     pub text: Template,
@@ -94,6 +95,20 @@ pub struct CompiledTheme {
     pub icons: BTreeMap<String, Icon>,
     pub dir_classes: Option<Vec<DirClass>>,
     pub vcs_remote_icons: Vec<VcsRemoteIcon>,
+}
+
+impl CompiledTheme {
+    /// Earliest refresh deadline requested by any header segment. Input-row instances are
+    /// intentionally excluded: the engine never repaints the editable input row.
+    pub(crate) fn next_header_refresh(&self, context: &RenderContext) -> Option<Instant> {
+        self.layout
+            .left
+            .iter()
+            .chain(self.layout.right.iter())
+            .flatten()
+            .filter_map(|item| item.behavior.next_refresh(context))
+            .min()
+    }
 }
 
 pub(super) struct Metadata {

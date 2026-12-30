@@ -480,13 +480,23 @@ The `vcs` segment registers the `gitstatus` data source, the p10k state set and 
 
 The scanner caps staged, unstaged, untracked and conflicted counts before the formatter sees them; subcounts are `min(raw_subcount, reported_total)`, which is deterministic and independent of worker thread count. `state` is the first state in the state stack: an action family first, then `CONFLICTED` only when conflicts are known present and enabled, then `MODIFIED`/`UNTRACKED`/`CLEAN`; an unknown conflict flag from `max-index-size-dirty` does not select `CONFLICTED`. While loading without a completed result only `LOADING` is emitted. A pending refresh that has a last-known result renders the old data with state `LOADING`. A known hidden result (non-repository or disabled workdir) stays hidden while refreshing instead of showing the loading placeholder. The `vcs` async key contains the cwd and the prompt-time `GIT_DIR`/`GIT_WORK_TREE`; other Git environment variables use the engine process environment. The engine's async cache keeps up to 16 recent keys per behavior so returning to a directory restores its last-known result while the refresh is pending; the scanner's repository cache keeps up to 8 repositories.
 
-`text` and `context` have an empty behavior schema. `time` has one field:
+`text` has an empty behavior schema. `context` has two behavior fields:
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `default-user` | string | `""` | user name shortened locally when the session is not remote |
+| `always-show-context` | boolean | `false` | disable the `default-user` shortening |
+
+`time` has two fields:
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `format` | strftime string | `"%H:%M:%S"` | format of `{time}` |
+| `realtime` | boolean | `true` | repaint the header every second while the prompt is idle |
 
-The format is rendered with jiff, which is locale-agnostic for `%a`/`%A`, `%b`/`%B` and `%p`/`%P`; `%c`/`%r`/`%X`/`%x` use a default unknown locale and do not consult `LC_TIME`. An invalid strftime format is rejected when the behavior table compiles. A realtime clock is not part of the initial implementation; `time` is a prompt-time value.
+The format is rendered with jiff, which is locale-agnostic for `%a`/`%A`, `%b`/`%B` and `%p`/`%P`; `%c`/`%r`/`%X`/`%x` use a default unknown locale and do not consult `LC_TIME`. An invalid strftime format is rejected when the behavior table compiles. The time zone comes from `TZ` in the prompt environment snapshot; an invalid value falls back to the system local time zone (ignoring the engine process's `TZ`) with one warning per distinct value. A shell-local `TZ` that is not exported is not in the snapshot and cannot affect the segment.
+
+With `realtime = true`, a `time` instance in the header triggers an engine timer that repaints the header at each wall-clock second while the prompt is idle. The timer uses the same anchor and wrapped-input machinery as other in-place header refreshes. `realtime = false` disables the timer; the header time then changes only when another event repaints the header. A `time` instance in `layout.input` is always a prompt-time snapshot and ignores `realtime`: the engine does not repaint the editable input row. If `time` appears in both the header and the input row, the header updates and the input row keeps its prompt-time value.
 
 `prompt_char` has one field:
 
@@ -807,16 +817,10 @@ Synchronous segments render at prompt time. Asynchronous segments compute on a p
 
 ## Context
 
-`context` is an ordinary segment. It reads the render context:
+`context` is an ordinary segment. It declares three variables:
 
 ```text
 user, host, host_short
-cwd
-shell
-terminal columns
-last exit code, pipestatus, command duration
-background jobs
-sudo, remote (SSH), root
 ```
 
 Example:
@@ -837,9 +841,11 @@ bold = true
 
 p10k's `CONTEXT_TEMPLATE` becomes `content`; state-specific templates become `states.<STATE>.content`; state colors become `states.<STATE>.fg`; `CONTEXT_*_VISUAL_IDENTIFIER_EXPANSION` becomes the icon override.
 
-The segment does not execute zsh. `{user}`, `{host}` and `{host_short}` are declared variables supplied by the Rust implementation. The engine reads `user` from the effective user name and `host`/`host_short` from the system hostname; `ROOT` uses the effective user id. `REMOTE` and `SUDO` use the prompt-time environment snapshot: `SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY` for remote, and `SUDO_COMMAND` for sudo. `ROOT` is selected alone when the user is root, so root styling never inherits `REMOTE_*` or `SUDO` state values. Otherwise the segment selects `REMOTE_SUDO`, `REMOTE`, `SUDO` or `DEFAULT`.
+With a non-empty `default-user`, a matching effective user and a non-remote session, the segment renders only `{user}` instead of its configured content template or state template, matching p10k's `DEFAULT_USER` shortening. `always-show-context = true` disables that shortening. A content template that renders empty still hides the segment, so a hidden `DEFAULT` or `SUDO` state stays hidden even with `default-user` set. The other declared variables remain available in `content` templates.
 
-The render-context list above is not a template-variable list. Only variables declared by the segment can appear in `content`.
+The segment does not execute zsh. `{user}`, `{host}` and `{host_short}` are declared variables supplied by the Rust implementation. The engine reads `user` from the effective user name in the system passwd database through `getpwuid_r`, falling back to the numeric user id when the lookup fails; `host`/`host_short` come from the system hostname, and `ROOT` uses the effective user id. The remote-session flag is session-level: at engine start it comes from `SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY` in `env_static`, with p10k's fallback of `who -m` and then `who` filtered by the current TTY; the trailing host is recognized with or without parentheses. Exporting or unsetting those variables inside the shell does not change it. `SUDO` uses `SUDO_COMMAND` from the prompt-time environment snapshot. `ROOT` is selected alone when the user is root, so root styling never inherits `REMOTE_*` or `SUDO` state values. Otherwise the segment selects `REMOTE_SUDO`, `REMOTE`, `SUDO` or `DEFAULT`.
+
+Apart from `{env:VAR}`, only the variables declared above can appear in `content`.
 
 ## Directory classes
 
@@ -966,6 +972,11 @@ State, role and variable descriptions are added when the documentation and schem
 | `CONTEXT_TEMPLATE` | `segments.context.content` |
 | `CONTEXT_<STATE>_TEMPLATE` | `segments.context.states.<STATE>.content` |
 | `CONTEXT_<STATE>_FOREGROUND` | `segments.context.states.<STATE>.fg` |
+| `DEFAULT_USER` | `segments.context.behavior.default-user`; empty disables; a matching local non-SSH user renders only `{user}` |
+| `ALWAYS_SHOW_CONTEXT` | `segments.context.behavior.always-show-context`; default `false` |
+| `ALWAYS_SHOW_USER` | not implemented; applies to the planned `user` segment |
+| `TIME_FORMAT` | `segments.time.behavior.format`; strip p10k's `%D{...}` wrapper; the default is `%H:%M:%S` instead of `%D{%H:%M:%S}`; `TIME_UPDATE_ON_COMMAND` is not implemented |
+| `EXPERIMENTAL_TIME_REALTIME` | `segments.time.behavior.realtime`; p11k defaults to `true` and updates only the header; p11k's interval is fixed at one second and does not map `EXPERIMENTAL_TIME_REALTIME_INTERVAL_SEC`; p10k's default is off and its interval comes from that variable |
 | `DIR_ANCHOR_*` / `DIR_SHORTENED_*` | `segments.dir.roles.ANCHOR` / `SHORTENED` |
 | `DIR_WORK_ANCHOR_*` | `segments.dir.states.WORK.roles.ANCHOR` |
 | `<SEGMENT>_<STATE>_*` | `segments.<SEGMENT>.states.<STATE>` |

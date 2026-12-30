@@ -269,6 +269,23 @@ pub fn run() -> anyhow::Result<()> {
             writer.write_all(&released)?;
             writer.flush()?;
         }
+        let next_realtime_refresh = if prompt.at_prompt()
+            && let (Some(theme), Some(shell), Some(cwd)) =
+                (config.as_ref(), selected_shell, prompt.current_prompt_cwd())
+        {
+            let context = RenderContext::with_env(
+                cwd,
+                shell,
+                terminal_cols,
+                terminal_rows,
+                Arc::clone(&prompt_env),
+                Arc::clone(&env_static),
+            )
+            .with_prompt_state(Arc::clone(&prompt_state));
+            theme.next_header_refresh(&context)
+        } else {
+            None
+        };
         let (stdin_ready, master_ready, resize_ready, terminate_ready, async_ready, announce_ready) = {
             let stdin_fd = stdin.as_fd();
             let announce_fd = announce.as_ref().map(session::Announce::fd);
@@ -284,7 +301,9 @@ pub fn run() -> anyhow::Result<()> {
             }
             let async_timeout = async_runtime.next_timeout(prompt.at_prompt());
             let terminal_timeout = terminal.next_timeout();
-            let timeout = [async_timeout, terminal_timeout]
+            let realtime_timeout = next_realtime_refresh
+                .map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            let timeout = [async_timeout, terminal_timeout, realtime_timeout]
                 .into_iter()
                 .flatten()
                 .min()
@@ -723,6 +742,29 @@ pub fn run() -> anyhow::Result<()> {
                 }
                 terminal.flush()?;
             }
+        }
+        if prompt.at_prompt()
+            && next_realtime_refresh.is_some_and(|deadline| Instant::now() >= deadline)
+            && config.is_some()
+            && selected_shell.is_some()
+        {
+            let refresh = HeaderRefresh {
+                config: &config,
+                shell: selected_shell,
+                columns: terminal_cols,
+                rows: terminal_rows,
+                env: &prompt_env,
+                env_static: &env_static,
+                state: &prompt_state,
+                osc,
+                cache: async_runtime.cache(),
+            };
+            if paint_refreshed_header(&mut prompt, &mut terminal, &refresh)?
+                == PaintOutcome::Deferred
+            {
+                deferred_refresh = true;
+            }
+            terminal.flush()?;
         }
         if !prompt.at_prompt() {
             terminal.stop_tracking();

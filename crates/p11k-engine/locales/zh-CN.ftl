@@ -43,6 +43,7 @@ config-template-brace = 模板中的花括号未配对
 config-template-env = 环境变量“{ $name }”无效
 config-template-name = 模板变量名“{ $name }”无效
 config-template-variable = 未知的模板变量“{ $name }”
+config-time-format-invalid = 时间格式“{ $format }”无效：{ $error }
 config-transient-prompt-invalid = transient-prompt 必须为“off”、“always”或“same-dir”
 config-unknown-segment = 未知段名 "{ $segment }"
 config-vcs-changeset-hash-length-invalid = vcs.changeset-hash-length 必须在 1 到 64 之间

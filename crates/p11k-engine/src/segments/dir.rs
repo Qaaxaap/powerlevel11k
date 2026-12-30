@@ -104,6 +104,7 @@ impl SegmentBehavior for DirBehavior {
             variables: BTreeMap::from([("cwd", context.cwd.display().to_string())]),
             icon: Some(crate::config::raw::IconSpec::Name("folder".to_owned())),
             placeholder: false,
+            override_content: false,
         }))
     }
 }

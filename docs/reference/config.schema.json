@@ -1072,6 +1072,18 @@
           "properties": {
             "behavior": {
               "additionalProperties": false,
+              "properties": {
+                "always-show-context": {
+                  "default": false,
+                  "description": "Disable the `default-user` shortening (p10k's `ALWAYS_SHOW_CONTEXT`).",
+                  "type": "boolean"
+                },
+                "default-user": {
+                  "default": "",
+                  "description": "User name shortened locally when the session is not remote. Empty disables it.",
+                  "type": "string"
+                }
+              },
               "title": "ContextBehaviorConfig",
               "type": "object"
             },
@@ -1427,6 +1439,10 @@
                 "format": {
                   "default": "%H:%M:%S",
                   "type": "string"
+                },
+                "realtime": {
+                  "default": true,
+                  "type": "boolean"
                 }
               },
               "title": "TimeBehaviorConfig",

@@ -27,6 +27,7 @@ fn output(text: &str) -> Option<SegmentOutput> {
         variables: BTreeMap::new(),
         icon: None,
         placeholder: false,
+        override_content: false,
     })
 }
 

@@ -755,6 +755,7 @@ fn loading_output(config: &VcsConfig) -> SegmentOutput {
         variables: BTreeMap::from([("state", "LOADING".to_owned()), ("loading", "1".to_owned())]),
         icon,
         placeholder: true,
+        override_content: false,
     }
 }
 
@@ -780,6 +781,7 @@ fn formatted_output(
         variables,
         icon,
         placeholder: false,
+        override_content: false,
     }
 }
 
@@ -846,6 +848,7 @@ impl AsyncSegmentBehavior for VcsBehavior {
             variables: data.to_variables(),
             icon: None,
             placeholder: false,
+            override_content: false,
         }))
     }
 

@@ -51,7 +51,8 @@ implementation and the generated documentation do not drift.
   written before the same announcement, `edit` is the live editing state written by zle and
   PSReadLine hooks and announced with `v`, `env-static` is inherited at engine start,
   `gitstatus` is the in-process git status scanner for `vcs` (the gitstatusd-compatible
-  daemon was removed in the rewrite), `sysinfo` is the `sysinfo` crate, `jiff`
+  daemon was removed in the rewrite), `passwd` is the system user database read through
+  `getpwuid_r`, `sysinfo` is the `sysinfo` crate, `jiff`
   is date/time formatting, `clock` is the system time and zone, `file` is a
   config or state file, `config` is the theme configuration, `cmd` is an
   external command, `HTTP` is a network request, and `TBD` means a crate or
@@ -71,7 +72,7 @@ still a normal target.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `dir` | same | partial | prompt | yes | all | L/M | announce, file | p10k shortening, classes and writable states; the current renderer paints the unshortened path; writable/class checks use the filesystem |
 | `text` | — | impl | prompt | yes | all | L/M | config | p11k-only static text; literal and `{env:VAR}` |
-| `context` | same | impl | prompt | yes | all | L/M | env, sysinfo | `user@host`; root/remote/sudo states; user/host/root from the engine identity, remote/sudo from the prompt-time environment; overlaps `user` and `host` |
+| `context` | same | impl | prompt | yes | all | L/M | env, env-static, passwd, sysinfo, cmd | `user@host`; root/remote/sudo states; user from the passwd database for the effective uid, root from the effective uid, host from `sysinfo`; remote is session-level from `env_static` with `who -m` and current-TTY `who` fallbacks, sudo from the prompt-time environment; `default-user` shortens a matching local context to the user name (`always-show-context` disables); a failed user lookup falls back to the numeric uid; overlaps `user` and `host` |
 | `user` | same | target | prompt | yes | all | L/M | announce | p10k source segment; separate from `context` |
 | `host` | same | target | prompt | yes | all | L/M | announce | p10k source segment; `host` and `host_short` variables |
 | `root_indicator` | same | target | prompt | yes | all | L/M | announce | root is the shell's `%#` state, not an environment variable |
@@ -82,7 +83,7 @@ still a normal target.
 | `history` | same | target | prompt | yes | all | L/M | announce | history number; zsh and pwsh report it now, bash/fish need a hook |
 | `per_directory_history` | same | target | prompt | yes | zsh | L/M | announce | oh-my-zsh local/global indicator; reads the shell variable at prompt, there is no hook |
 | `vi_mode` | same | target | event | no | zsh first | L/M | hook, announce | zle keymap event; old p11k implemented it; other shells need their own hook |
-| `time` | same | impl | prompt | yes | all | L/M | clock, jiff | strftime; locale-independent; 12-hour format uses English AM/PM; no live timer; see [Time and locale](#time-and-locale) |
+| `time` | same | impl | prompt | yes | all | L/M | clock, jiff, env | strftime; locale-independent; 12-hour format uses English AM/PM; header realtime refresh every second by default (`realtime = false` disables); input row is a prompt-time snapshot; see [Time and locale](#time-and-locale) |
 | `date` | same | target | prompt | yes | all | L/M | clock, jiff | strftime; locale-independent; see [Time and locale](#time-and-locale) |
 | `dir_writable` | same | target | prompt | yes | all | L/M | file | writable check; may overlap `dir` states |
 | `detect_virt` | same | target | prompt | yes | all | L | TBD | p10k uses `systemd-detect-virt`; no `/proc`; macOS detection is TBD |
@@ -195,9 +196,10 @@ delay typing.
 
 The input row is not refreshed while the user types in this target; per-shell
 live refresh is a future extension. The header is different: it can repaint on a
-prompt, a keymap event, a resize or an async result. This is why `vi_mode` is
-`no` for the input row but is still a normal target, and why `time` and `date`
-are prompt-time values rather than live timers.
+prompt, a keymap event, a resize, an async result or a segment timer. This is why
+`vi_mode` is `no` for the input row but is still a normal target, and why `time`
+can update a header clock every second while its input-row instance remains a
+prompt-time snapshot.
 
 ## Shell data and events
 
@@ -207,7 +209,8 @@ commands such as `export VIRTUAL_ENV=…`, `conda activate`, `nix-shell`,
 therefore writes a full exported-environment snapshot before every prompt
 announcement, and the engine reads it when it handles that prompt. `env` in
 this table means that prompt-time snapshot; `env-static` means a value that is
-safe to inherit at engine start, such as `SSH_CONNECTION`. The snapshot format
+safe to inherit at engine start, such as `SSH_CONNECTION` for the `ssh` segment
+and the remote-session state of `context`. The snapshot format
 and fallback rules are in [protocol.md](protocol.md#environment-snapshot).
 
 The prompt state snapshot carries the logical cwd, exit status, `pipestatus`, command
@@ -215,9 +218,10 @@ duration, background jobs, history number and per-directory-history mode
 ([protocol.md](protocol.md#prompt-state-snapshot)). Live keymap, overwrite and region changes
 arrive through the `edit` snapshot and the `v` announce event; the engine repaints the header
 without a new ack ([protocol.md](protocol.md#editing-state-snapshot)). The `context` segment
-reads user, host and root from the engine's effective identity and hostname, and remote and sudo
-from the prompt-time environment snapshot; user/host/root/remote/sudo identity is not part of
-the prompt state snapshot. A snapshot from another generation is ignored.
+reads user, host, root and the session-level remote flag from the engine's effective identity,
+hostname and `env_static` (with a `who -m` fallback), and sudo from the prompt-time environment
+snapshot; user/host/root/remote/sudo identity is not part of the prompt state snapshot. A
+snapshot from another generation is ignored.
 Keymap and resize are header events; an async result is another header event. The old p11k
 announce channel (`h` for header state, `r` for resize, `v` for the vi keymap) is a reference
 for the event model, not a wire-format commitment.
@@ -261,14 +265,22 @@ small. Commit `6fabfd5` moved time and date formatting to `jiff`. Jiff's
 `%c`/`%r`/`%X`/`%x` use a default unknown locale rather than `LC_TIME`. The old
 12-hour helper had already formatted AM/PM by hand; jiff kept that behavior.
 
-p11k therefore keeps `time` and `date` prompt-time, formats them with `jiff`,
-and does not depend on `LC_TIME`. The 12-hour form uses `%I:%M:%S %p`, which
-renders English AM/PM. A realtime clock would be a separate timer event, not an
-implicit part of `time`. Tests for these segments must run under a non-English
-`LC_TIME` available in the devShell (`it_IT.UTF-8` or `zh_CN.UTF-8`) and under a
-non-local `TZ`; the fixture launches the shell with `TZ=UTC` and `TZ=Asia/Tokyo`
-and compares the same format. `time` is implemented with the `format` behavior field;
-`date` remains a target segment.
+p11k formats `time` and `date` with `jiff` and does not depend on `LC_TIME`. The
+12-hour form uses `%I:%M:%S %p`, which renders English AM/PM. The time zone is
+resolved from `TZ` in the prompt environment snapshot; an invalid value falls
+back to the system zone with a warning. A shell-local `TZ` that is not exported
+is not visible to p11k, unlike shell `strftime` in p10k.
+
+`time` is live in the header by default: `realtime = true` lets the engine
+repaint the header at each wall-clock second while the prompt is idle, using the
+same cursor anchor and wrapped-input path as every other in-place header
+refresh. It can be disabled with `realtime = false`, in which case the header
+clock changes only when another event repaints the header. A `time` instance in
+the input row always keeps its prompt-time snapshot and ignores `realtime`,
+because the engine must not repaint the editable row. `date` remains a target
+segment. Tests for these segments run under a non-English `LC_TIME` available in
+the devShell (`zh_CN.UTF-8`) and under non-local `TZ` values; the fixture sets
+`TZ=UTC` and `TZ=Asia/Tokyo` and exercises a shell-side `TZ` change.
 
 ## Command execution time
 
@@ -338,12 +350,12 @@ whose data changes after every command, such as VCS state, returns `run` on ever
 Only prompt requests trigger planning in the current implementation; input-changing shell events
 will evaluate the same plan when they feed the prompt context.
 
-There is no engine-wide refresh interval. The engine knows only the deadline a behavior returns as
-`RunAt`; a real segment chooses `Keep`, `Run` or `RunAt` in its own `refresh`, based on the data and
-cost of that segment. A segment that wants a user-tunable interval declares its own behavior key
-and computes the deadline from it. If several real segments need the same TTL policy, a shared
-helper can be added without giving the engine a global timer; the engine must not impose one
-interval on every segment.
+There is no engine-wide refresh interval. An asynchronous behavior returns `Keep`, `Run` or
+`RunAt` from its own `refresh`, based on its data and cost. A synchronous behavior can return an
+`Instant` deadline from `next_refresh` when it needs periodic header repaint; the engine wakes at
+the earliest header deadline and re-renders the header, and input-row instances never contribute
+a deadline. A segment that wants a user-tunable interval declares its own behavior key and
+computes the deadline from it. The engine must not impose one interval on every segment.
 
 The key, refresh and render callbacks run on the main thread for every asynchronous segment on
 every prompt; keep their work small. The first real consumer is `vcs`; its scanner work runs on the

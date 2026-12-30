@@ -229,13 +229,15 @@ fn render_content(
         && !output.placeholder
     {
         let text = sanitize_text(&template::render(template, &output.variables, env));
-        return (!text.is_empty())
-            .then(|| StyledSpan {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        if !output.override_content {
+            return vec![StyledSpan {
                 text,
                 style: resolved.style.clone(),
-            })
-            .into_iter()
-            .collect();
+            }];
+        }
     }
     let mut spans = Vec::new();
     for span in &output.spans {

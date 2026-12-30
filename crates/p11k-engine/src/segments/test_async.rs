@@ -70,6 +70,7 @@ fn output_text(text: String) -> SegmentOutput {
         variables: BTreeMap::new(),
         icon: None,
         placeholder: false,
+        override_content: false,
     }
 }
 

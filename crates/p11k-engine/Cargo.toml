@@ -63,7 +63,7 @@ p11k-gitstatus = { path = "../p11k-gitstatus" }
 portable-pty = { workspace = true }
 tempfile = "3"
 xdg = "3"
-rustix = { version = "1", features = ["event", "fs", "pipe", "process", "termios"] }
+rustix = { version = "1", features = ["event", "fs", "pipe", "process", "stdio", "termios"] }
 signal-hook = "0.3"
 sys-locale = "0.3"
 schemars = "1"
@@ -78,7 +78,7 @@ serde_json = { workspace = true }
 shellexpand = { workspace = true }
 jiff = { workspace = true }
 strip-ansi-escapes = { workspace = true }
-sysinfo = { version = "0.40", default-features = false, features = ["system", "user"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 wait-timeout = { workspace = true }
 walkdir = { workspace = true }
 inventory = "0.3"
