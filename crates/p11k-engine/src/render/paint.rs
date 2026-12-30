@@ -32,10 +32,10 @@ pub(crate) fn paint_header(
 ) -> std::io::Result<()> {
     let prompt_start = protocol.prompt_start();
     if rows.is_empty() {
-        if below == 0 {
-            return write!(stdout, "\r{}", prompt_start);
+        write!(stdout, "{SAVE_CURSOR}")?;
+        if below > 0 {
+            write!(stdout, "{CSI}{below}A")?;
         }
-        write!(stdout, "{SAVE_CURSOR}{CSI}{below}A")?;
         write!(stdout, "\r{}", prompt_start)?;
         return write!(stdout, "{RESTORE_CURSOR}");
     }
@@ -128,14 +128,20 @@ mod tests {
         let mut out = Vec::new();
         paint_header(&mut out, &[], MarkerProtocol::FinalTerm, 0).unwrap();
         // Spell out the marker: the redraw=0 extension is what disables prompt clearing.
-        assert_eq!(String::from_utf8(out).unwrap(), "\r\x1b]133;A;redraw=0\x07");
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!("{SAVE_CURSOR}\r\x1b]133;A;redraw=0\x07{RESTORE_CURSOR}")
+        );
     }
 
     #[test]
     fn vscode_paints_its_own_prompt_start_marker() {
         let mut out = Vec::new();
         paint_header(&mut out, &[], MarkerProtocol::VsCode, 0).unwrap();
-        assert_eq!(String::from_utf8(out).unwrap(), "\r\x1b]633;A\x07");
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!("{SAVE_CURSOR}\r\x1b]633;A\x07{RESTORE_CURSOR}")
+        );
     }
 
     #[test]

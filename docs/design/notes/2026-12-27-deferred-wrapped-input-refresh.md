@@ -16,9 +16,10 @@
 
 ## 结论
 
-所以在这里，请循其本，先revert掉了这些，考虑先去完善段而不是更好的 resize。至于更好的 resize，目前进行了讨论以及验证的做法是对主流终端模拟器进行集成，并且对于非集成的终端模拟器提供不劣（至少等于p10k/starship/omp）的resize效果。
+（2026-12-29 更新）现已恢复 vte 光标跟踪与软折行输入下的异步/TTL/edit Header 原地刷新。resize 仍为 best effort，不恢复旧 resize 专项，不做终端识别。没有 CPR 的终端禁用原地刷新直到 resize 再试，不回退 below=0。后续继续完善段实现，context、time 已完成。
 
 
 ## 变更记录
 
 - 2026-12-27：初稿
+- 2026-12-29：恢复 async/TTL/edit 原地刷新并确定 CPR 取舍

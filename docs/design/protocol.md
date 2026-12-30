@@ -453,7 +453,16 @@ Shell and application cursor queries share the reply stream. The engine records 
 cursor-position query in the pty output with the ANSI parser and forwards their replies to the
 pty unchanged; only the reply to its own prompt query is consumed. A terminal must answer
 cursor-position queries. If no reply arrives within one second, the anchor is dropped, a warning
-is logged once, and in-place refreshes stay disabled until a resize changes the layout.
+is logged once, and in-place refreshes stay disabled until a resize changes the layout. The engine
+deliberately does not fall back to an unanchored repaint.
+
+A reply that arrives during the 500 ms grace period after an anchor timeout is discarded,
+including a reply split across the timeout; during the window a cursor-position reply takes
+precedence over a pending shell query reply. Bytes held for a partial reply are dropped when that
+period ends, except a lone ESC, which is forwarded as user input. A lone ESC typed during the
+window is held until the next byte or the end of the window. Ordinary input bytes pass through
+during the window, and a reply that arrives after the window is forwarded as ordinary input.
+Starting a new anchor query after a resize ends the grace window and clears the stale filter.
 
 The initial prompt paint, shell redraws (Ctrl-L, `zle reset-prompt`) and resize repaints still
 count rows from the first input row. With wrapped input those paths do not use the tracked

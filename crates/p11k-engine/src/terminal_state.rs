@@ -25,6 +25,8 @@ use vte::{Params, Parser, Perform};
 
 const QUERY: &[u8] = b"\x1b[6n";
 const QUERY_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long after an anchor timeout the engine still discards a late cursor-position reply.
+const STALE_ANCHOR_GRACE: Duration = Duration::from_millis(500);
 
 /// Why an in-place header repaint cannot use the current cursor position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +67,8 @@ pub(crate) struct TerminalState<W: Write> {
     pending: VecDeque<PendingQuery>,
     queries: QueryScanner,
     filter: ResponseFilter,
+    stale_filter: ResponseFilter,
+    stale_anchor_deadline: Option<Instant>,
     warned_timeout: bool,
     anchor_disabled: bool,
     pending_paint_end: Option<usize>,
@@ -107,6 +111,8 @@ impl<W: Write> TerminalState<W> {
             pending: VecDeque::new(),
             queries: QueryScanner::default(),
             filter: ResponseFilter::default(),
+            stale_filter: ResponseFilter::default(),
+            stale_anchor_deadline: None,
             warned_timeout: false,
             anchor_disabled: false,
             pending_paint_end: None,
@@ -126,6 +132,8 @@ impl<W: Write> TerminalState<W> {
             self.screen = ScreenState::Unanchored;
             return Ok(());
         }
+        self.stale_anchor_deadline = None;
+        self.stale_filter.reset();
         self.screen = ScreenState::Waiting { generation };
         self.pending.push_back(PendingQuery {
             owner: QueryOwner::Anchor(generation),
@@ -206,9 +214,13 @@ impl<W: Write> TerminalState<W> {
     /// Time until the next pending terminal-query reply is considered lost.
     pub(crate) fn next_timeout(&self) -> Option<Duration> {
         let now = Instant::now();
+        let stale = self
+            .stale_anchor_deadline
+            .map(|deadline| deadline.saturating_duration_since(now));
         self.pending
             .iter()
             .map(|query| query.deadline.saturating_duration_since(now))
+            .chain(stale)
             .min()
     }
 
@@ -226,8 +238,11 @@ impl<W: Write> TerminalState<W> {
             }
             let owner = front.owner;
             self.pending.pop_front();
-            self.filter.cancel_into(&mut out);
             if matches!(owner, QueryOwner::Anchor(_)) {
+                // Bytes held for the timed-out anchor are a partial cursor-position reply and
+                // must not be forwarded to the pty as keyboard input. Keep the partial state so
+                // a reply split across the timeout is still consumed and discarded.
+                self.stale_filter = std::mem::take(&mut self.filter);
                 if !self.warned_timeout {
                     log::warn!(
                         "terminal did not answer the prompt cursor query; in-place header refreshes are disabled until the layout changes"
@@ -237,14 +252,31 @@ impl<W: Write> TerminalState<W> {
                 self.anchor_disabled = true;
                 self.pending
                     .retain(|query| matches!(query.owner, QueryOwner::Shell));
+                self.stale_anchor_deadline = Some(now + STALE_ANCHOR_GRACE);
                 if matches!(self.screen, ScreenState::Waiting { .. }) {
                     self.stop_tracking();
                 }
-                self.filter.cancel_into(&mut out);
                 break;
             }
+            self.filter.cancel_into(&mut out);
         }
+        self.expire_stale(now, &mut out);
         out
+    }
+
+    fn expire_stale(&mut self, now: Instant, out: &mut Vec<u8>) {
+        if self
+            .stale_anchor_deadline
+            .is_none_or(|deadline| deadline > now)
+        {
+            return;
+        }
+        self.stale_anchor_deadline = None;
+        let held = std::mem::take(&mut self.stale_filter.held);
+        self.stale_filter.reset_ground();
+        if held == [b'\x1b'] {
+            self.route_input_byte(b'\x1b', out);
+        }
     }
 
     /// Feed the pty's output through the query scanner and terminal model.
@@ -263,31 +295,57 @@ impl<W: Write> TerminalState<W> {
     /// Route terminal input through the pending-query reply filter. Return the bytes that must be
     /// forwarded to the pty; replies to the engine's own anchor query are consumed.
     pub(crate) fn filter_input(&mut self, bytes: &[u8]) -> Vec<u8> {
-        if self.pending.is_empty() {
-            self.filter.reset();
-            return bytes.to_vec();
-        }
+        self.filter_input_at(bytes, Instant::now())
+    }
+
+    fn filter_input_at(&mut self, bytes: &[u8], now: Instant) -> Vec<u8> {
         let mut forwarded = Vec::with_capacity(bytes.len());
+        self.expire_stale(now, &mut forwarded);
+        if self.stale_anchor_deadline.is_none() && self.pending.is_empty() {
+            self.filter.reset();
+            forwarded.extend_from_slice(bytes);
+            return forwarded;
+        }
         for &byte in bytes {
-            let anchor_front = matches!(
-                self.pending.front().map(|query| query.owner),
-                Some(QueryOwner::Anchor(_))
-            );
-            if anchor_front {
-                if let Some((row, col)) = self.filter.push_anchor(byte, &mut forwarded) {
-                    let query = self.pending.pop_front().expect("front query exists");
-                    if let QueryOwner::Anchor(generation) = query.owner {
-                        self.finish_anchor(generation, row, col);
+            if self.stale_anchor_deadline.is_some() {
+                let mut passthrough = Vec::new();
+                if self
+                    .stale_filter
+                    .push_anchor(byte, &mut passthrough)
+                    .is_some()
+                {
+                    self.stale_anchor_deadline = None;
+                    self.stale_filter.reset();
+                } else {
+                    for byte in passthrough {
+                        self.route_input_byte(byte, &mut forwarded);
                     }
                 }
-            } else {
-                forwarded.push(byte);
-                if self.filter.push_shell(byte) {
-                    self.pending.pop_front();
-                }
+                continue;
             }
+            self.route_input_byte(byte, &mut forwarded);
         }
         forwarded
+    }
+
+    fn route_input_byte(&mut self, byte: u8, forwarded: &mut Vec<u8>) {
+        let anchor_front = matches!(
+            self.pending.front().map(|query| query.owner),
+            Some(QueryOwner::Anchor(_))
+        );
+        if anchor_front {
+            if let Some((row, col)) = self.filter.push_anchor(byte, forwarded) {
+                let query = self.pending.pop_front().expect("front query exists");
+                if let QueryOwner::Anchor(generation) = query.owner {
+                    self.finish_anchor(generation, row, col);
+                }
+            }
+        } else {
+            forwarded.push(byte);
+            if !self.pending.is_empty() && self.filter.push_shell(byte) {
+                self.pending.pop_front();
+            }
+        }
     }
 
     fn finish_anchor(&mut self, generation: u64, row: u16, col: u16) {
@@ -1266,20 +1324,15 @@ mod tests {
 
     #[test]
     fn emoji_clusters_advance_by_terminal_cell_width() {
-        for (text, expected_below) in [("👍🏽", 0), ("👨‍👩‍👧‍👦", 0), ("👩‍💻", 0), ("❤️", 0), ("中", 0)]
-        {
+        let remainder = 80 - 5 - 2 + 1;
+        for text in ["👍🏽", "👨‍👩‍👧‍👦", "👩‍💻", "❤️", "中"] {
             let mut terminal = terminal(12, 80);
             terminal.begin_prompt_anchor().unwrap();
             reply_anchor(&mut terminal, 4, 0);
             write_tracked(&mut terminal, b" IN> ");
             write_tracked(&mut terminal, text.as_bytes());
-            let remainder = 80 - 5 - 2;
             write_tracked(&mut terminal, &vec![b'Z'; remainder]);
-            assert_eq!(
-                terminal.repaint_offset(1),
-                Ok(expected_below),
-                "text {text:?}"
-            );
+            assert_eq!(terminal.repaint_offset(1), Ok(1), "text {text:?}");
         }
     }
 
@@ -1358,6 +1411,134 @@ mod tests {
         assert_eq!(terminal.repaint_offset(1), Err(RepaintBlock::Untracked));
         terminal.resize(12, 80);
         terminal.begin_prompt_anchor().unwrap();
+        reply_anchor(&mut terminal, 4, 0);
+        assert_eq!(terminal.repaint_offset(1), Ok(0));
+    }
+
+    #[test]
+    fn late_anchor_reply_after_timeout_is_discarded() {
+        let mut terminal = terminal(12, 80);
+        terminal.begin_prompt_anchor().unwrap();
+        let deadline = Instant::now() + QUERY_TIMEOUT + Duration::from_millis(1);
+        assert!(terminal.expire_at(deadline).is_empty());
+        assert!(terminal.next_timeout().is_some());
+
+        let now = deadline + Duration::from_millis(100);
+        assert_eq!(terminal.filter_input_at(b"ab", now), b"ab");
+        assert!(terminal.filter_input_at(b"\x1b[4;1R", now).is_empty());
+        assert!(!terminal.take_anchor_ready());
+        assert!(terminal.next_timeout().is_none());
+        assert_eq!(terminal.filter_input_at(b"cd", now), b"cd");
+    }
+
+    #[test]
+    fn split_late_anchor_reply_is_discarded() {
+        let mut terminal = terminal(12, 80);
+        terminal.begin_prompt_anchor().unwrap();
+        let deadline = Instant::now() + QUERY_TIMEOUT + Duration::from_millis(1);
+        assert!(terminal.expire_at(deadline).is_empty());
+
+        let now = deadline + Duration::from_millis(100);
+        assert!(terminal.filter_input_at(b"\x1b[4;", now).is_empty());
+        assert!(terminal.filter_input_at(b"1R", now).is_empty());
+        assert!(!terminal.take_anchor_ready());
+        assert_eq!(terminal.filter_input_at(b"x", now), b"x");
+    }
+
+    #[test]
+    fn anchor_reply_split_across_the_timeout_is_discarded() {
+        let mut terminal = terminal(12, 80);
+        terminal.begin_prompt_anchor().unwrap();
+        let deadline = Instant::now() + QUERY_TIMEOUT + Duration::from_millis(1);
+        assert!(
+            terminal
+                .filter_input_at(b"\x1b[4;", deadline - Duration::from_millis(100))
+                .is_empty()
+        );
+        assert!(terminal.expire_at(deadline).is_empty());
+
+        let now = deadline + Duration::from_millis(100);
+        assert!(terminal.filter_input_at(b"1R", now).is_empty());
+        assert!(!terminal.take_anchor_ready());
+        assert!(terminal.next_timeout().is_none());
+        assert_eq!(terminal.filter_input_at(b"x", now), b"x");
+    }
+
+    #[test]
+    fn stale_partial_anchor_reply_is_dropped_at_grace_expiry() {
+        let mut terminal = terminal(12, 80);
+        terminal.begin_prompt_anchor().unwrap();
+        let deadline = Instant::now() + QUERY_TIMEOUT + Duration::from_millis(1);
+        assert!(terminal.expire_at(deadline).is_empty());
+
+        assert!(
+            terminal
+                .filter_input_at(b"\x1b[4;", deadline + Duration::from_millis(100))
+                .is_empty()
+        );
+        let after = deadline + STALE_ANCHOR_GRACE + Duration::from_millis(1);
+        assert!(terminal.expire_at(after).is_empty());
+        assert!(terminal.next_timeout().is_none());
+        assert_eq!(
+            terminal.filter_input_at(b"x", deadline + Duration::from_millis(200)),
+            b"x"
+        );
+    }
+
+    #[test]
+    fn lone_escape_after_timeout_is_forwarded_at_grace_expiry() {
+        let mut terminal = terminal(12, 80);
+        terminal.begin_prompt_anchor().unwrap();
+        let deadline = Instant::now() + QUERY_TIMEOUT + Duration::from_millis(1);
+        assert!(terminal.expire_at(deadline).is_empty());
+
+        assert!(
+            terminal
+                .filter_input_at(b"\x1b", deadline + Duration::from_millis(100))
+                .is_empty()
+        );
+        let after = deadline + STALE_ANCHOR_GRACE + Duration::from_millis(1);
+        assert_eq!(terminal.expire_at(after), b"\x1b");
+        assert!(terminal.next_timeout().is_none());
+    }
+
+    #[test]
+    fn escape_then_command_key_during_grace_is_forwarded() {
+        let mut terminal = terminal(12, 80);
+        terminal.begin_prompt_anchor().unwrap();
+        let deadline = Instant::now() + QUERY_TIMEOUT + Duration::from_millis(1);
+        assert!(terminal.expire_at(deadline).is_empty());
+
+        let now = deadline + Duration::from_millis(100);
+        assert!(terminal.filter_input_at(b"\x1b", now).is_empty());
+        assert_eq!(
+            terminal.filter_input_at(b"k", now + Duration::from_millis(10)),
+            b"\x1bk"
+        );
+        assert!(
+            terminal
+                .filter_input_at(b"\x1b[4;1R", now + Duration::from_millis(20))
+                .is_empty()
+        );
+        assert!(!terminal.take_anchor_ready());
+    }
+
+    #[test]
+    fn a_new_anchor_after_resize_replaces_stale_state() {
+        let mut terminal = terminal(12, 80);
+        terminal.begin_prompt_anchor().unwrap();
+        let deadline = Instant::now() + QUERY_TIMEOUT + Duration::from_millis(1);
+        assert!(
+            terminal
+                .filter_input_at(b"\x1b[4;", deadline - Duration::from_millis(100))
+                .is_empty()
+        );
+        assert!(terminal.expire_at(deadline).is_empty());
+        assert!(terminal.next_timeout().is_some());
+
+        terminal.resize(12, 80);
+        terminal.begin_prompt_anchor().unwrap();
+        assert!(terminal.next_timeout().is_some());
         reply_anchor(&mut terminal, 4, 0);
         assert_eq!(terminal.repaint_offset(1), Ok(0));
     }
