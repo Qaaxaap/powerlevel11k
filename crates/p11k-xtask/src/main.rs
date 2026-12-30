@@ -4,17 +4,19 @@
 //! CI runs has a matching recipe in `justfile`, so the same implementation runs on a developer
 //! machine and on a runner.
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 
 mod commit_msg;
 mod dist;
+mod i18n;
 mod lint;
 mod msrv;
 mod release;
 mod schema;
 mod target;
 mod test;
+mod test_root;
 mod workspace;
 
 #[derive(Debug, Parser)]
@@ -40,12 +42,21 @@ enum Commands {
     ReleaseCheck(release::Args),
     /// Write or check the generated configuration schema
     Schema(schema::Args),
-    /// Run the workspace tests with the test-only segments compiled in
+    /// Run the workspace tests, then the root-required tests when elevation is available
     Test,
+    /// Run the root-required tests with temporary privilege elevation
+    TestRoot,
 }
 
 fn main() -> Result<()> {
-    match Cli::parse().command {
+    i18n::init();
+    let command = Cli::parse().command;
+    if matches!(command, Commands::Test | Commands::TestRoot)
+        && rustix::process::geteuid().as_raw() == 0
+    {
+        bail!("{}", i18n::t("xtask-test-root-refuse-root"));
+    }
+    match command {
         Commands::Dist(args) => dist::run(args),
         Commands::Assemble(args) => dist::assemble(args),
         Commands::CommitMsg(args) => commit_msg::run(args),
@@ -53,6 +64,10 @@ fn main() -> Result<()> {
         Commands::Msrv => msrv::run(),
         Commands::ReleaseCheck(args) => release::run(args),
         Commands::Schema(args) => schema::run(args),
-        Commands::Test => test::run(),
+        Commands::Test => {
+            test::run()?;
+            test_root::run()
+        }
+        Commands::TestRoot => test_root::run(),
     }
 }

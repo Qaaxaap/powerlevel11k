@@ -198,6 +198,9 @@
                     # `just bench-iai` counts instructions with Callgrind: the harness needs the runner,
                     # and the runner needs valgrind. Both come from here so no setup step is involved.
                     valgrind
+                    # `just test-root` prefers an unprivileged user namespace on Linux; take
+                    # `unshare` from the devShell instead of the host PATH.
+                    util-linux
                     (iaiCallgrindRunner pkgs)
                   ]
                 );

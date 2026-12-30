@@ -36,9 +36,15 @@ lint: fmt-check nix-fmt-check spell workflows schema-check
 commit-msg range="HEAD~1..HEAD":
     cargo xtask commit-msg --range {{range}}
 
-# Run every test, including the test-only async segments.
+# Run every test, including the test-only async segments and the root-required tests. The root
+# phase is skipped with a warning when no privilege elevation is available in a non-interactive
+# environment.
 test:
     cargo xtask test
+
+# Run only the ignored root-required tests with temporary privilege elevation.
+test-root:
+    cargo xtask test-root
 
 # Check the workspace with the MSRV Cargo.toml declares.
 #

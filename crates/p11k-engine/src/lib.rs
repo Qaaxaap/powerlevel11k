@@ -6,7 +6,7 @@ mod cli;
 pub mod config;
 pub mod env;
 mod escape;
-mod i18n;
+pub mod i18n;
 pub mod icons;
 mod logging;
 mod paths;

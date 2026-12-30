@@ -109,6 +109,10 @@ User-facing text uses Fluent: message ids in the code, messages in `crates/p11k-
 
 The catalogues are embedded in the binary: a release needs no data files and no external translation tools.
 
+The `p11k-xtask` developer binary has its own catalogues in `crates/p11k-xtask/locales/` (`en.ftl`
+and `zh-CN.ftl`). Keep those two files in sync when adding, removing or rewording an xtask message.
+xtask reuses the engine's language selection but loads its own message catalogue.
+
 ## AI policy
 
 This repository accepts AI-assisted development, on the following terms. Ignoring them may result in restrictions on, or a ban from, contributing to this repository.

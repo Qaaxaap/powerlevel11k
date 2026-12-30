@@ -1,0 +1,13 @@
+xtask-test-root-prompt = root 测试需要提权。用 sudo 运行吗？[y/N]
+xtask-test-root-skip-noninteractive = 已跳过 root 测试：非交互环境中没有可用的提权方式
+xtask-test-root-skip-declined = 已跳过 root 测试：未同意提权
+xtask-test-root-skip-timeout = 已跳过 root 测试：提权在 { $seconds } 秒后超时
+xtask-test-root-skip-failed = 已跳过 root 测试：无法提权：{ $error }
+xtask-test-root-running = 正在运行 root 测试
+xtask-test-root-passed = root 测试通过
+xtask-test-root-failed = root 测试失败，退出状态：{ $status }
+xtask-test-root-compile-failed = 无法构建 context_root 测试可执行文件：{ $error }
+xtask-test-root-no-executable = 无法定位 context_root 测试可执行文件
+xtask-test-root-refuse-root = 拒绝以 root 运行测试；请以普通用户运行
+xtask-test-root-run-failed = root 测试无法启动：{ $error }
+xtask-test-root-env-missing = root 测试进程找不到 { $name }

@@ -6,10 +6,15 @@
 
 #![allow(dead_code)] // Each integration test uses a subset of this shared harness.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+use std::{
+    collections::hash_map::DefaultHasher,
+    hash::{Hash, Hasher},
+};
 
 pub(crate) const SESSION: &str = "engine";
 pub(crate) const MARKER: &str = "p11k-round-trip-marker";
@@ -80,10 +85,31 @@ pub(crate) fn tmux_command(socket: &str) -> Command {
         path = std::env::join_paths(directories).expect("join PATH");
     }
     let mut command = Command::new("tmux");
+    let tmux_tmpdir = tmux_temp_dir(socket);
+    match std::fs::create_dir(&tmux_tmpdir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => panic!(
+            "cannot create tmux temp directory {}: {error}",
+            tmux_tmpdir.display()
+        ),
+    }
+    let metadata = std::fs::symlink_metadata(&tmux_tmpdir)
+        .unwrap_or_else(|error| panic!("cannot inspect {}: {error}", tmux_tmpdir.display()));
+    assert!(
+        metadata.file_type().is_dir(),
+        "tmux temp path {} is not a directory",
+        tmux_tmpdir.display()
+    );
+    let mut permissions = metadata.permissions();
+    permissions.set_mode(0o700);
+    std::fs::set_permissions(&tmux_tmpdir, permissions)
+        .unwrap_or_else(|error| panic!("cannot chmod {}: {error}", tmux_tmpdir.display()));
     command
         .env_clear()
         .env("PATH", path)
         .env("HOME", std::env::temp_dir())
+        .env("TMUX_TMPDIR", &tmux_tmpdir)
         // tmux starts each pane command through the server's SHELL. Nix builds run as an
         // unprivileged build user whose passwd shell is /sbin/nologin, so without this the pane
         // exits immediately and the server disappears. A POSIX shell is enough for the commands
@@ -101,6 +127,12 @@ pub(crate) fn tmux_command(socket: &str) -> Command {
     }
     command.arg("-L").arg(socket);
     command
+}
+
+fn tmux_temp_dir(socket: &str) -> PathBuf {
+    let mut hasher = DefaultHasher::new();
+    socket.hash(&mut hasher);
+    std::env::temp_dir().join(format!("p11k-t{:x}", hasher.finish() as u32))
 }
 
 pub(crate) fn tmux(socket: &str, args: &[&str]) -> Output {
@@ -635,7 +667,9 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        // The session may already have exited; cleanup is best effort.
         let _ = tmux(&self.socket, &["kill-server"]);
+        let _ = std::fs::remove_dir_all(tmux_temp_dir(&self.socket));
         let _ = std::fs::remove_dir_all(&self.state_home);
     }
 }
