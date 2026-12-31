@@ -779,19 +779,37 @@ pub fn run() -> anyhow::Result<()> {
     drop(master);
     drop(raw);
     let status = match wait_for_child(&mut *child, Duration::from_secs(2))? {
-        Some(status) => status,
+        Some(status) => Some(status),
         None => {
+            let child_pid = child.process_id();
             log::warn!("the shell ignored SIGHUP; killing it");
-            child.kill()?;
-            child.wait()?
+            let killed = child_pid.is_some_and(|pid| {
+                rustix::process::Pid::from_raw(pid as i32).is_some_and(|pid| {
+                    rustix::process::kill_process(pid, rustix::process::Signal::KILL).is_ok()
+                })
+            });
+            match wait_for_child(&mut *child, Duration::from_secs(2))? {
+                Some(status) => Some(status),
+                None if killed => {
+                    log::warn!("the shell did not exit after SIGKILL; leaving it to the system");
+                    None
+                }
+                None => {
+                    child.kill()?;
+                    Some(child.wait()?)
+                }
+            }
         }
     };
-    log::info!("engine exit: status={}", status.exit_code());
+    match status {
+        Some(ref status) => log::info!("engine exit: status={}", status.exit_code()),
+        None => log::warn!("engine exit: shell was not reaped"),
+    }
     drop(session);
     if terminated {
         std::process::exit(128 + SIGTERM);
     }
-    std::process::exit(status.exit_code() as i32);
+    std::process::exit(status.map_or(1, |status| status.exit_code() as i32));
 }
 
 /// Run the engine and report an unhandled startup/runtime failure through Fluent.

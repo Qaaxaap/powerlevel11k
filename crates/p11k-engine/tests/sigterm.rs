@@ -92,6 +92,7 @@ fn a_sigterm_after_raw_mode_is_caught() {
     assert_on_path("zsh");
     assert_on_path("stty");
     assert_on_path("sleep");
+    assert_on_path("ps");
 
     let socket = socket_name();
     let root = std::env::temp_dir().join(format!("p11k-sigterm-{}", std::process::id()));
@@ -108,7 +109,9 @@ fn a_sigterm_after_raw_mode_is_caught() {
     std::fs::create_dir_all(&state).expect("state");
     write(&home.join(".zshrc"), "");
     let user_rc = root.join("empty.rc");
-    write(&user_rc, "");
+    // Make the shell ignore SIGHUP so shutdown must escalate to SIGKILL instead of waiting
+    // forever after the pty closes.
+    write(&user_rc, "trap '' HUP\n");
 
     let ready = root.join("ready");
     let exit_file = root.join("exit");
@@ -192,12 +195,29 @@ fn a_sigterm_after_raw_mode_is_caught() {
             .escape_ascii()
             .to_string()
     );
-    let pid: i32 = std::fs::read_to_string(&ready)
+    let pid_raw: i32 = std::fs::read_to_string(&ready)
         .expect("read the engine pid")
         .trim()
         .parse()
         .expect("engine pid");
-    let pid = Pid::from_raw(pid).expect("valid engine pid");
+    let pid = Pid::from_raw(pid_raw).expect("valid engine pid");
+    // The hook writes the ready file just before it stops itself. Wait for the stopped state
+    // before sending SIGTERM/SIGCONT; otherwise the stop can arrive after SIGCONT and leave the
+    // engine stopped forever.
+    wait_until(
+        Instant::now() + Duration::from_secs(10),
+        "the engine stop",
+        || {
+            let output = Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid_raw.to_string()])
+                .output()
+                .expect("run ps");
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout)
+                    .trim_start()
+                    .starts_with('T')
+        },
+    );
     let raw = termios_state(&tty);
     assert_ne!(
         raw, before,
@@ -209,13 +229,49 @@ fn a_sigterm_after_raw_mode_is_caught() {
     kill_process(pid, Signal::TERM).expect("send SIGTERM");
     kill_process(pid, Signal::CONT).expect("send SIGCONT");
 
-    wait_until(
-        Instant::now() + Duration::from_secs(30),
-        "the engine exit",
-        || exit_file.is_file(),
-    );
+    let exit_deadline = Instant::now() + Duration::from_secs(30);
+    while !exit_file.is_file() {
+        if Instant::now() >= exit_deadline {
+            let ps = Command::new("ps")
+                .args(["-o", "pid,stat,command", "-p", &pid_raw.to_string()])
+                .output()
+                .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+                .unwrap_or_else(|error| format!("ps failed: {error}"));
+            let log = std::fs::read_dir(state.join("p11k/logs"))
+                .ok()
+                .and_then(|entries| {
+                    entries
+                        .flatten()
+                        .find(|entry| entry.path().extension().is_some_and(|ext| ext == "log"))
+                })
+                .and_then(|entry| std::fs::read_to_string(entry.path()).ok())
+                .unwrap_or_default();
+            panic!(
+                "timed out waiting for the engine exit; ps:\n{ps}\nengine log tail:\n{}",
+                log.lines().rev().take(20).collect::<Vec<_>>().join("\n")
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let status = std::fs::read_to_string(&exit_file).expect("read the exit status");
-    assert_eq!(status.trim(), "143", "unexpected engine exit status");
+    let log = std::fs::read_dir(state.join("p11k/logs"))
+        .ok()
+        .and_then(|entries| {
+            entries
+                .flatten()
+                .find(|entry| entry.path().extension().is_some_and(|ext| ext == "log"))
+        })
+        .and_then(|entry| std::fs::read_to_string(entry.path()).ok())
+        .unwrap_or_default();
+    assert_eq!(
+        status.trim(),
+        "143",
+        "unexpected engine exit status; log:\n{log}\nscreen: {:?}",
+        tmux(&socket, &["capture-pane", "-p", "-t", "sigterm"])
+            .stdout
+            .escape_ascii()
+            .to_string()
+    );
     let after = termios_state(&tty);
     assert_eq!(
         before, after,
