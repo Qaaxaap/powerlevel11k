@@ -12,13 +12,14 @@
 
 ```bash
 nix develop
-just check         # fmt-check + clippy + test：快速门
-just nix-check     # 同样的测试，跑在 nix 沙箱里
-just build         # 生成两个二进制：p11k 与 p11k-d
+just fast-check    # lint + 库单元测试
+just full-check    # lint + 全部测试 + deny
+just build         # 生成二进制：p11k
 ```
 
-CI 在 x86_64 与 aarch64 上执行 `just verify`，不存在第二套需要同步的命令行。`just check` 是更快的前置门，不含 `deny` 与 `spell`。MSRV job 执行 `cargo check --all-targets --locked`。其余配方覆盖基础设施的其它部分：
+CI 通过 `just ci-lint`、`just ci-test`、`just ci-msrv`、`just ci-render` 执行检查，不存在第二套需要同步的命令行。nightly 在四个平台执行 `just ci-nix`，并在两个 Linux 架构执行 `just nix-check`；release 发布前要求四平台 `just ci-nix` 通过。`just fast-check` 只跑 lint 与库单元测试，`just full-check` 额外跑完整测试与 `deny`。其余配方覆盖基础设施的其它部分：
 
+- `just test`：完整 workspace 测试、关闭 `test-segments` 的配置测试与 root 测试
 - `just deny`：依赖许可、禁用与安全通告
 - `just spell`：拼写检查
 - `just changelog`：由提交历史重新生成 `CHANGELOG.md`
@@ -64,7 +65,7 @@ cargo install iai-callgrind-runner --version 0.16.2   # 必须与 Cargo.toml 里
 
 ## 代码风格
 
-- 每次提交前执行 `just fmt`。`just check` 会一并检查格式、lint 与测试。
+- 每次提交前执行 `just fmt`。`just fast-check` 会一并检查格式、lint 与库单元测试，`just full-check` 还包括完整测试与依赖审计。
 - 不要使用 `unsafe`，除非有注释说明理由，并有测试或基准作为支撑。git 状态核心因直接访问 `fstatat`/`MetadataExt` 可能需要 `unsafe`。该处为明确许可的例外，不构成其余代码的先例。
 - 公开 API 须有文档注释。gitstatus 协议代码必须在解析代码旁写明线上格式。与原版守护进程的字节级兼容是硬性要求。
 

@@ -4,7 +4,7 @@
 
 渲染检查在真实的 kitty 终端中运行 `p11k`。终端运行在无头 sway 合成器中。检查把捕获的像素与已提交的参考帧比较。代理测试回答另一个问题。代理测试问“引擎写了哪些字节”。本检查问“用户看到了什么”。
 
-工具链位于 `visual` 包。默认 devShell 不含它。sway、kitty 和 grim 体积大。只有本检查需要它们。本检查也不属于 `just verify`。
+工具链位于 `visual` 包。默认 devShell 不含它。sway、kitty 和 grim 体积大。只有本检查需要它们。本检查也不属于 `just full-check`。
 
 ## 运行
 
@@ -78,6 +78,6 @@ nix develop --command just render-accept
 
 ## CI
 
-`.github/workflows/ci.yml` 中的 `render` job 在 x86_64 上运行检查。该 job 不在 `just verify` 中运行。visual 工具链的 devShell 体积大，参考帧只存在于 x86_64。`changes` job 在仅文档改动时跳过该 job。其它 job 使用相同规则。
+`.github/workflows/ci.yml` 中的 `render` job 在 x86_64 上运行检查。该 job 不在 `just full-check` 中运行。visual 工具链的 devShell 体积大，参考帧只存在于 x86_64。仅文档改动时，`changes` job 让该 job 跳过各步骤，job 仍报告成功。其它 job 使用相同规则。
 
 该 job 有意共享 x86_64 缓存键。两个 job 需要相同的 flake 输入和相同的 cargo 构建目录。为每个 job 使用第二个键会存储第二份副本。Nix store 缓存上限为 3G。该上限为 visual devShell 留出空间。运行失败时会上传 `.cache/render-check/`（捕获图和差异图）作为工作流产物。

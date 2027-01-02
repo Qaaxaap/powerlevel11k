@@ -42,7 +42,7 @@ resize 后立即同步 pty 尺寸，不按时间合并。绘制时用上次实�
 
 ## 验证
 
-`nix develop --command just verify` 通过；`tests/resize.rs` 覆盖四个 shell 的宽度重绘、短终端恢复、输出保留、突发 resize 和 tmux 里 `TERM=xterm-kitty` 的 fish 缩窄，`app.rs` 和 `refresh.rs` 的单元测试覆盖删除行顺序、高度差和 Enter 推断。headless kitty、foot、Alacritty、Konsole 和 VSCodium 的缩窄由人工观察，没有自动化断言；tmux 回归只覆盖 fish，zsh/bash 在 `xterm-kitty` terminfo 下的残留仍是已知边界。
+`nix develop --command just full-check` 通过；`tests/resize.rs` 覆盖四个 shell 的宽度重绘、短终端恢复、输出保留、突发 resize 和 tmux 里 `TERM=xterm-kitty` 的 fish 缩窄，`app.rs` 和 `refresh.rs` 的单元测试覆盖删除行顺序、高度差和 Enter 推断。headless kitty、foot、Alacritty、Konsole 和 VSCodium 的缩窄由人工观察，没有自动化断言；tmux 回归只覆盖 fish，zsh/bash 在 `xterm-kitty` terminfo 下的残留仍是已知边界。
 
 ## 未决
 

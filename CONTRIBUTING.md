@@ -12,26 +12,30 @@ Everything the build and the tests need is pinned in `flake.nix`. The demo recor
 
 ```bash
 nix develop
-just check         # lint + test: the fast gate
-just verify        # check + deny: everything a pull request must pass
+just fast-check    # lint + library unit tests
+just full-check    # lint + all tests + deny
 just build         # the binary: p11k
 ```
 
-CI runs the same recipes as separate jobs, not one aggregate: `just lint` once on x86_64, `just test` on x86_64 and aarch64 Linux and on Intel and Apple Silicon macOS, `just deny`, `just msrv`, `just nix-verify` in its own Linux and macOS matrix, and `just render-check` on Linux. A workflow step that does not call `just` is a defect, apart from checking out the repository, classifying the change list and publishing a release. The recipes in detail:
+CI runs the same recipes through its entry points: `just ci-lint` once on x86_64, `just ci-test` on x86_64 and aarch64 Linux and on Intel and Apple Silicon macOS, `just ci-msrv`, and `just ci-render` on Linux. Nightly and release runs execute `just ci-nix` on all four supported Nix platforms; nightly also runs `just nix-check` on both Linux architectures. A workflow step that does not call `just` is a defect, apart from checking out the repository, classifying the change list and publishing a release. The recipes in detail:
 
 - `just lint`: formatting, nix formatting, clippy, typos, actionlint, zizmor and schema freshness
+- `just test`: workspace tests, release-config tests without `test-segments`, and the root-required tests
+- `just test-lib`: library unit tests only, used by `just fast-check`
 - `just deny`: dependency licences, bans and advisories
 - `just spell`: typos alone
 - `just changelog`: regenerate `CHANGELOG.md` from the commit history
 - `just demo`: re-record `docs/images/`
 - `just dist <triple>`: the release artifacts; see [Releases](#releases)
 - `just msrv`: the check with the MSRV from `Cargo.toml`. It needs rustup, so run it outside the devShell
+- `just nix-package`: build the Nix package and check the binary inside it
+- `just nix-check`: run the test suite inside the Nix sandbox
 
 The devShell exports `LOCALE_ARCHIVE` on Linux so the proxy tests can run under `C.UTF-8`. On macOS the devShell and the Nix check use the pinned `nixpkgs-26.05-darwin` input because nixpkgs-unstable no longer supports Intel macOS; Linux stays on unstable. That branch is the last release supporting `x86_64-darwin`, so Intel macOS support will need a replacement when it goes away. Both platforms use the same pinned `ble.sh` revision (`nix/blesh.nix`): the Darwin branches ship an older release whose transient-prompt behaviour differs from the OSC tests.
 
 `p11k-gitstatus` is the in-process git status crate used by the VCS segment. It has no daemon, protocol or command-line interface; it builds on Linux and macOS and is tested with the rest of the workspace.
 
-CI installs Nix 2.35 on macOS because Nix 2.36 has no x86_64-darwin installer. Its `nix develop` resolves `nixpkgs#bashInteractive` from the flake's `nixpkgs` input before starting the shell; that input is unstable, which has no x86_64-darwin, so on Intel macOS it falls back to macOS bash 3.2 and fails to parse the nixpkgs stdenv setup script. The macOS CI steps therefore put the Nix bash 5 from the installer closure first on `PATH` before running `nix develop`. The `nix` job builds the package once on Linux x86_64 and once on Apple Silicon macOS; keeping the package build out of the macOS test jobs keeps their test time down, because Nix rebuilds the release package from scratch. Architecture-specific runtime coverage stays in the test and build matrices.
+CI installs Nix 2.35 on macOS because Nix 2.36 has no x86_64-darwin installer. Its `nix develop` resolves `nixpkgs#bashInteractive` from the flake's `nixpkgs` input before starting the shell; that input is unstable, which has no x86_64-darwin, so on Intel macOS it falls back to macOS bash 3.2 and fails to parse the nixpkgs stdenv setup script. The macOS CI steps therefore put the Nix bash 5 from the installer closure first on `PATH` before running `nix develop`. PR CI no longer builds the Nix package; nightly runs `just ci-nix` on all four supported platforms and `just nix-check` on both Linux architectures, and release requires the four-platform `just ci-nix` package matrix before publishing.
 
 To run the engine straight from a build:
 
@@ -73,7 +77,7 @@ cargo install iai-callgrind-runner --version 0.16.2   # must match iai-callgrind
 
 ## Code style
 
-- Run `just fmt` before every commit. `just check` verifies the formatting along with the lint and the tests.
+- Run `just fmt` before every commit. `just fast-check` verifies the formatting along with the lint and the library tests; `just full-check` adds the full test suite and dependency audit.
 - `unsafe` is not permitted unless a comment justifies it and a test or benchmark backs it up. The git status core may need it for direct `fstatat`/`MetadataExt` access. That is a sanctioned exception, not a precedent for the rest of the crate.
 - Public API requires doc comments. The git status core keeps its `unsafe` syscall wrappers in one module and documents each safety argument there.
 

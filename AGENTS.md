@@ -11,19 +11,21 @@ p11k (powerlevel11k) is a prompt engine written in Rust. The engine runs as a lo
    nix develop
    ```
 
-3. Use the project recipes. `just check` is the fast gate; `just verify` is the full local gate. Running `just verify` usually only takes about 1 min; please run it unless you have special requirements.
+3. Use the project recipes. `just fast-check` runs static checks plus library unit tests; `just full-check` adds the full test suite and `deny`. Running `just full-check` usually only takes about 1 min; please run it unless you have special requirements.
 
    ```bash
-   nix develop --command just verify
+   nix develop --command just full-check
    ```
 
 4. Install the commit message hook once: `git config core.hooksPath .githooks`. It runs the same
    check as CI (`cargo xtask commit-msg`).
 
-CI calls the recipes as separate jobs: `just lint`, `just test`, `just deny`, `just msrv`,
-`just nix-verify` and `just render-check`. The workflow files add nothing beyond checking out
-the repository and uploading artifacts. A `run:` step that does not call `just` is a defect in
-review, with two exceptions: the change classifier in `tools/ci/`, and publishing a release.
+CI calls the recipes as separate jobs through `just ci-lint`, `just ci-test`, `just ci-msrv`
+and `just ci-render`. Nightly and release run `just ci-nix` on the four Nix platforms, and
+nightly also runs `just nix-check` on both Linux architectures. The workflow files add nothing
+beyond checking out the repository and uploading artifacts. A `run:` step that does not call
+`just` is a defect in review, with two exceptions: the change classifier in `tools/ci/`, and
+publishing a release.
 
 ## Completion claims
 
@@ -71,7 +73,7 @@ review, with two exceptions: the change classifier in `tools/ci/`, and publishin
 ## Pull request and commit text
 
 - Cite only what the repository contains. Reviewers cannot see drafts in `.cache/`, scripts from a local skill, or a plan outside the repository.
-- Put project commands in the verification evidence, such as `just verify` and `just spell`. Do not cite helper scripts that are not in the repository.
+- Put project commands in the verification evidence, such as `just full-check` and `just spell`. Do not cite helper scripts that are not in the repository.
 - Do not write internal plan numbers, phase names or task codes. A commit message follows the same rules.
 
 ## Interactive environment

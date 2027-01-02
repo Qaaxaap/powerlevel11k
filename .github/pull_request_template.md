@@ -38,7 +38,7 @@ not true yet, keep the pull request as a draft.
 List the commands you ran and a summary of their output. Where they apply:
 
   nix develop
-  just verify
+  just full-check
 
 Say why a check was not run rather than leaving this empty. Write unverified
 parts as: what, why, and how to check them locally. Do not cite helper scripts
@@ -69,7 +69,7 @@ version in sync. Terminology follows docs/reference/glossary.md.
 - [ ] This PR is ready for review, or it is marked as a draft.
 - [ ] I read and followed the relevant guidance in `CONTRIBUTING.md`.
 - [ ] The change is one logical unit, with no unrelated work bundled in.
-- [ ] I ran `nix develop --command just verify` (format, lint, test with the
+- [ ] I ran `nix develop --command just full-check` (format, lint, test with the
       test-only segments, and dependency checks), or this PR changes no Rust
       code.
 - [ ] I wrote the commands I ran and a summary of their output, or I said why a

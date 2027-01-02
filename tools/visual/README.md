@@ -9,7 +9,7 @@ tests answer a different question. They ask "what bytes did the engine write". T
 
 The toolchain lives in the `visual` package. The default devShell does not include it. Sway,
 kitty and grim are heavy. Only this check needs them. The check is also not part of
-`just verify`.
+`just full-check`.
 
 ## Running
 
@@ -114,9 +114,9 @@ one test for each shell. Keep the reference set small and easy to review.
 ## CI
 
 The `render` job in `.github/workflows/ci.yml` runs the check on x86_64. The job does not run in
-`just verify`. The visual toolchain devShell is heavy, and the reference frames exist only for
-x86_64. The `changes` job skips this job for documentation-only changes. The other jobs use the
-same rule.
+`just full-check`. The visual toolchain devShell is heavy, and the reference frames exist only for
+x86_64. For documentation-only changes the `changes` job makes this job skip its steps while the
+job still reports success. The other jobs use the same rule.
 
 The job shares the x86_64 cache keys on purpose. Both jobs need the same flake inputs and the
 same cargo build directory. A second key for each job would store a second copy. The Nix store

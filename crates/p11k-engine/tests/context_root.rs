@@ -1,4 +1,4 @@
-//! Root-required context tests. `just test` / `just verify` run them through the xtask root
+//! Root-required context tests. `just test` / `just full-check` run them through the xtask root
 //! phase; `just test-root` runs only this target. Plain `cargo test` leaves them ignored.
 
 mod common;
