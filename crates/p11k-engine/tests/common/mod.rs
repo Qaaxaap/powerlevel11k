@@ -663,6 +663,24 @@ impl Session {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
+
+    /// Process id of the engine in the tmux pane. The pane command ends with `exec p11k`, so
+    /// the pane pid is the engine after startup.
+    pub(crate) fn engine_pid(&self) -> u32 {
+        let out = tmux(
+            &self.socket,
+            &["display-message", "-p", "-t", SESSION, "#{pane_pid}"],
+        );
+        assert!(
+            out.status.success(),
+            "tmux pane pid lookup failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .expect("tmux pane pid is an integer")
+    }
 }
 
 impl Drop for Session {

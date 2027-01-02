@@ -1,6 +1,6 @@
 //! Engine process: startup, pty wiring and the event loop.
 
-use std::io::{Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 use portable_pty::{Child, ExitStatus, PtySize, native_pty_system};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::io::Errno;
 
 use crate::pipe::nonblocking_pipe;
@@ -40,6 +41,91 @@ use crate::terminal_state::{RepaintBlock, TerminalState};
 /// the prompt function and redraws the current input without submitting it. The engine writes
 /// the standard xterm F12 sequence when a resize happens at the prompt.
 const PWSH_REDRAW_KEY: &[u8] = &[ESC, b'[', b'2', b'4', b'~'];
+
+/// Non-blocking input buffer for the pty. Writes go through the buffer so a program that stops
+/// reading stdin cannot block the event loop; stdin reading pauses until the buffer drains.
+struct PtyInput {
+    writer: Box<dyn Write + Send>,
+    pending: Vec<u8>,
+    offset: usize,
+}
+
+impl PtyInput {
+    fn new(writer: Box<dyn Write + Send>) -> Self {
+        Self {
+            writer,
+            pending: Vec::new(),
+            offset: 0,
+        }
+    }
+
+    fn has_pending(&self) -> bool {
+        self.offset < self.pending.len()
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        self.pending.extend_from_slice(bytes);
+        self.flush()
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        while self.offset < self.pending.len() {
+            match self.writer.write(&self.pending[self.offset..]) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        ErrorKind::WriteZero,
+                        "failed to write to pty",
+                    ));
+                }
+                Ok(written) => {
+                    self.offset += written;
+                }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(()),
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        self.pending.clear();
+        self.offset = 0;
+        self.writer.flush()
+    }
+}
+
+/// Owns the spawned shell until the normal exit path has shut it down, so setup errors after
+/// the spawn still reap the child.
+struct ChildGuard {
+    child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
+}
+
+impl ChildGuard {
+    fn new(child: Box<dyn portable_pty::Child + Send + Sync>) -> Self {
+        Self { child: Some(child) }
+    }
+
+    fn child(&mut self) -> &mut dyn Child {
+        self.child
+            .as_mut()
+            .expect("shell child is present")
+            .as_mut()
+    }
+
+    fn disarm(&mut self) {
+        self.child = None;
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(child) = self.child.as_mut()
+            && let Err(error) = shutdown_shell(child.as_mut())
+        {
+            log::warn!("cannot shut down the shell after a startup error: {error:#}");
+        }
+    }
+}
 
 pub fn run() -> anyhow::Result<()> {
     i18n::init();
@@ -165,14 +251,14 @@ pub fn run() -> anyhow::Result<()> {
             shell::command_without_templates(&selection, log_path.as_deref(), cli.login)?
         }
     };
-    let mut child = pair.slave.spawn_command(cmd).map_err(|error| {
+    let mut child = ChildGuard::new(pair.slave.spawn_command(cmd).map_err(|error| {
         anyhow::anyhow!(i18n::t_args(
             "engine-shell-spawn-failed",
             &[("error", &error.to_string())]
         ))
-    })?;
+    })?);
     drop(pair.slave);
-    let child_pid = child.process_id();
+    let child_pid = child.child().process_id();
     let mut terminal_cols = cols;
     let mut terminal_rows = rows;
 
@@ -183,7 +269,7 @@ pub fn run() -> anyhow::Result<()> {
             &[("error", &error.to_string())]
         ))
     })?;
-    let mut writer = master.take_writer().map_err(|error| {
+    let writer = master.take_writer().map_err(|error| {
         anyhow::anyhow!(i18n::t_args(
             "engine-pty-stream-failed",
             &[("error", &error.to_string())]
@@ -227,6 +313,9 @@ pub fn run() -> anyhow::Result<()> {
     // SAFETY: `master` owns the descriptor and outlives the loop. portable-pty exposes only
     // `as_raw_fd`, not `AsFd`, so the borrow cannot be checked by the compiler.
     let master_fd = unsafe { BorrowedFd::borrow_raw(master_fd) };
+    let master_flags = fcntl_getfl(master_fd)?;
+    fcntl_setfl(master_fd, master_flags | OFlags::NONBLOCK)?;
+    let mut pty_input = PtyInput::new(writer);
 
     let mut terminal = TerminalState::new(std::io::stdout(), terminal_rows, terminal_cols);
     let mut buf = [0u8; 4096];
@@ -262,339 +351,172 @@ pub fn run() -> anyhow::Result<()> {
     })?;
     let mut request_revision = 0u64;
     let osc = MarkerProtocol::detect();
-    let mut terminated = false;
-    loop {
-        let released = terminal.expire();
-        if !released.is_empty() {
-            writer.write_all(&released)?;
-            writer.flush()?;
-        }
-        let next_realtime_refresh = if prompt.at_prompt()
-            && let (Some(theme), Some(shell), Some(cwd)) =
-                (config.as_ref(), selected_shell, prompt.current_prompt_cwd())
-        {
-            let context = RenderContext::with_env(
-                cwd,
-                shell,
-                terminal_cols,
-                terminal_rows,
-                Arc::clone(&prompt_env),
-                Arc::clone(&env_static),
-            )
-            .with_prompt_state(Arc::clone(&prompt_state));
-            theme.next_header_refresh(&context)
-        } else {
-            None
-        };
-        let (stdin_ready, master_ready, resize_ready, terminate_ready, async_ready, announce_ready) = {
-            let stdin_fd = stdin.as_fd();
-            let announce_fd = announce.as_ref().map(session::Announce::fd);
-            let mut fds = vec![
-                PollFd::new(&stdin_fd, PollFlags::IN),
-                PollFd::new(&master_fd, PollFlags::IN),
-                PollFd::new(&resize_read, PollFlags::IN),
-                PollFd::new(&terminate_read, PollFlags::IN),
-                PollFd::new(async_runtime.wake_fd(), PollFlags::IN),
-            ];
-            if let Some(fd) = announce_fd.as_ref() {
-                fds.push(PollFd::new(fd, PollFlags::IN));
+    let loop_result = (|| -> anyhow::Result<bool> {
+        let mut terminated = false;
+        loop {
+            let released = terminal.expire();
+            pty_input.flush()?;
+            if !released.is_empty() {
+                pty_input.write(&released)?;
             }
-            let async_timeout = async_runtime.next_timeout(prompt.at_prompt());
-            let terminal_timeout = terminal.next_timeout();
-            let realtime_timeout = next_realtime_refresh
-                .map(|deadline| deadline.saturating_duration_since(Instant::now()));
-            let timeout = [async_timeout, terminal_timeout, realtime_timeout]
-                .into_iter()
-                .flatten()
-                .min()
-                .map(|duration| Timespec {
-                    tv_sec: duration.as_secs() as i64,
-                    tv_nsec: duration.subsec_nanos() as i64,
-                });
-            match poll(&mut fds, timeout.as_ref()) {
-                Ok(_) => {}
-                Err(Errno::INTR) => continue,
-                Err(error) => return Err(error.into()),
-            }
-            (
-                fds[0].revents().intersects(PollFlags::IN | PollFlags::HUP),
-                fds[1].revents().intersects(PollFlags::IN | PollFlags::HUP),
-                fds[2].revents().intersects(PollFlags::IN),
-                fds[3].revents().intersects(PollFlags::IN),
-                fds[4].revents().intersects(PollFlags::IN),
-                fds.get(5)
-                    .is_some_and(|fd| fd.revents().intersects(PollFlags::IN | PollFlags::HUP)),
-            )
-        };
-
-        if terminate_ready {
-            terminated = true;
-            break;
-        }
-
-        if resize_ready {
-            let mut drain = [0u8; 64];
-            loop {
-                match rustix::io::read(&resize_read, &mut drain) {
-                    Ok(0) => break,
-                    Ok(_) => continue,
-                    Err(Errno::AGAIN) => break,
+            let next_realtime_refresh = if prompt.at_prompt()
+                && let (Some(theme), Some(shell), Some(cwd)) =
+                    (config.as_ref(), selected_shell, prompt.current_prompt_cwd())
+            {
+                let context = RenderContext::with_env(
+                    cwd,
+                    shell,
+                    terminal_cols,
+                    terminal_rows,
+                    Arc::clone(&prompt_env),
+                    Arc::clone(&env_static),
+                )
+                .with_prompt_state(Arc::clone(&prompt_state));
+                theme.next_header_refresh(&context)
+            } else {
+                None
+            };
+            let (
+                stdin_ready,
+                master_ready,
+                pty_writable,
+                resize_ready,
+                terminate_ready,
+                async_ready,
+                announce_ready,
+            ) = {
+                let stdin_fd = stdin.as_fd();
+                let announce_fd = announce.as_ref().map(session::Announce::fd);
+                let pty_writing = pty_input.has_pending();
+                let stdin_events = if pty_writing {
+                    PollFlags::empty()
+                } else {
+                    PollFlags::IN
+                };
+                let master_events = if pty_writing {
+                    PollFlags::IN | PollFlags::OUT
+                } else {
+                    PollFlags::IN
+                };
+                let mut fds = vec![
+                    PollFd::new(&stdin_fd, stdin_events),
+                    PollFd::new(&master_fd, master_events),
+                    PollFd::new(&resize_read, PollFlags::IN),
+                    PollFd::new(&terminate_read, PollFlags::IN),
+                    PollFd::new(async_runtime.wake_fd(), PollFlags::IN),
+                ];
+                if let Some(fd) = announce_fd.as_ref() {
+                    fds.push(PollFd::new(fd, PollFlags::IN));
+                }
+                let async_timeout = async_runtime.next_timeout(prompt.at_prompt());
+                let terminal_timeout = terminal.next_timeout();
+                let realtime_timeout = next_realtime_refresh
+                    .map(|deadline| deadline.saturating_duration_since(Instant::now()));
+                let timeout = [async_timeout, terminal_timeout, realtime_timeout]
+                    .into_iter()
+                    .flatten()
+                    .min()
+                    .map(|duration| Timespec {
+                        tv_sec: duration.as_secs() as i64,
+                        tv_nsec: duration.subsec_nanos() as i64,
+                    });
+                match poll(&mut fds, timeout.as_ref()) {
+                    Ok(_) => {}
+                    Err(Errno::INTR) => continue,
                     Err(error) => return Err(error.into()),
                 }
-            }
-            if let Some((rows, cols)) = tty_size()
-                && (rows != terminal_rows || cols != terminal_cols)
-            {
-                log::debug!("resize: {rows}x{cols}");
-                master.resize(PtySize {
-                    rows,
-                    cols,
-                    pixel_width: 0,
-                    pixel_height: 0,
-                })?;
-                terminal_cols = cols;
-                terminal_rows = rows;
-                terminal.resize(rows, cols);
-                deferred_refresh = false;
-                // pwsh cannot hook the resize and has no redraw without a keypress. F12 is
-                // bound to InvokePrompt in the pwsh template, so the prompt function runs
-                // again, requests a new ack and redraws the current input.
-                if matches!(selected_shell, Some(shell::Shell::Pwsh)) && prompt.at_prompt() {
-                    writer.write_all(PWSH_REDRAW_KEY)?;
-                    writer.flush()?;
-                }
-            }
-        }
+                (
+                    !pty_writing && fds[0].revents().intersects(PollFlags::IN | PollFlags::HUP),
+                    fds[1].revents().intersects(PollFlags::IN | PollFlags::HUP),
+                    fds[1].revents().intersects(PollFlags::OUT),
+                    fds[2].revents().intersects(PollFlags::IN),
+                    fds[3].revents().intersects(PollFlags::IN),
+                    fds[4].revents().intersects(PollFlags::IN),
+                    fds.get(5)
+                        .is_some_and(|fd| fd.revents().intersects(PollFlags::IN | PollFlags::HUP)),
+                )
+            };
 
-        if announce_ready {
-            let mut events = Vec::new();
-            if let Some(announce) = &announce {
-                let mut input = [0u8; 1024];
+            if terminate_ready {
+                terminated = true;
+                break;
+            }
+            if pty_writable {
+                pty_input.flush()?;
+            }
+
+            if resize_ready {
+                let mut drain = [0u8; 64];
                 loop {
-                    match announce.read(&mut input) {
+                    match rustix::io::read(&resize_read, &mut drain) {
                         Ok(0) => break,
-                        Ok(n) => {
-                            announcements.push(&input[..n]);
-                            events.extend(announcements.take_events());
-                        }
+                        Ok(_) => continue,
                         Err(Errno::AGAIN) => break,
-                        Err(Errno::INTR) => continue,
                         Err(error) => return Err(error.into()),
                     }
                 }
+                if let Some((rows, cols)) = tty_size()
+                    && (rows != terminal_rows || cols != terminal_cols)
+                {
+                    log::debug!("resize: {rows}x{cols}");
+                    master.resize(PtySize {
+                        rows,
+                        cols,
+                        pixel_width: 0,
+                        pixel_height: 0,
+                    })?;
+                    terminal_cols = cols;
+                    terminal_rows = rows;
+                    terminal.resize(rows, cols);
+                    deferred_refresh = false;
+                    // pwsh cannot hook the resize and has no redraw without a keypress. F12 is
+                    // bound to InvokePrompt in the pwsh template, so the prompt function runs
+                    // again, requests a new ack and redraws the current input.
+                    if matches!(selected_shell, Some(shell::Shell::Pwsh)) && prompt.at_prompt() {
+                        pty_input.write(PWSH_REDRAW_KEY)?;
+                    }
+                }
             }
-            for event in events {
-                let generation = match event {
-                    Announcement::ShellEvents(enabled) => {
-                        prompt.set_shell_events(enabled);
-                        continue;
+
+            if announce_ready {
+                let mut events = Vec::new();
+                if let Some(announce) = &announce {
+                    let mut input = [0u8; 1024];
+                    loop {
+                        match announce.read(&mut input) {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                announcements.push(&input[..n]);
+                                events.extend(announcements.take_events());
+                            }
+                            Err(Errno::AGAIN) => break,
+                            Err(Errno::INTR) => continue,
+                            Err(error) => return Err(error.into()),
+                        }
                     }
-                    Announcement::CommandSubmitted(generation) => {
-                        prompt.record_command_submitted(generation);
-                        continue;
-                    }
-                    Announcement::Editing(generation) => {
-                        if generation != prompt_generation {
+                }
+                for event in events {
+                    let generation = match event {
+                        Announcement::ShellEvents(enabled) => {
+                            prompt.set_shell_events(enabled);
                             continue;
                         }
-                        prompt_state =
-                            load_edit_state(session.as_ref().ok(), &prompt_state, generation);
-                        if !prompt.at_prompt() {
-                            edit_pending = true;
+                        Announcement::CommandSubmitted(generation) => {
+                            prompt.record_command_submitted(generation);
                             continue;
                         }
-                        edit_pending = false;
-                        if config.is_some() && selected_shell.is_some() {
-                            let refresh = HeaderRefresh {
-                                config: &config,
-                                shell: selected_shell,
-                                columns: terminal_cols,
-                                rows: terminal_rows,
-                                env: &prompt_env,
-                                env_static: &env_static,
-                                state: &prompt_state,
-                                osc,
-                                cache: async_runtime.cache(),
-                            };
-                            if paint_refreshed_header(&mut prompt, &mut terminal, &refresh)?
-                                == PaintOutcome::Deferred
-                            {
-                                deferred_refresh = true;
+                        Announcement::Editing(generation) => {
+                            if generation != prompt_generation {
+                                continue;
                             }
-                            terminal.flush()?;
-                        }
-                        continue;
-                    }
-                    Announcement::Prompt(generation) => generation,
-                };
-                prompt_generation = generation;
-                edit_pending = false;
-                let cwd = child_cwd(child_pid, &mut system, &startup_cwd);
-                // The shell writes its exported environment before this announce. Read it
-                // before creating the render context so this prompt, its async plan and every
-                // later command/input-row render use the same snapshot.
-                prompt_env =
-                    load_prompt_environment(session.as_ref().ok(), &env_static, generation);
-                prompt_state = load_prompt_state(session.as_ref().ok(), generation);
-                let transient_mode = config
-                    .as_ref()
-                    .map_or(TransientPrompt::Off, |theme| theme.layout.transient_prompt);
-                // `same-dir` compares with the cwd of the last submitted command. A prompt
-                // re-request before the shell's command event keeps this prompt's fold decision.
-                let fold = transient_mode.folds(prompt.last_prompt_cwd(), &cwd);
-                prompt.begin_request(generation, &cwd);
-                if let (Some(theme), Some(shell)) = (config.as_ref(), selected_shell) {
-                    let context = RenderContext::with_env(
-                        &cwd,
-                        shell,
-                        terminal_cols,
-                        terminal_rows,
-                        Arc::clone(&prompt_env),
-                        Arc::clone(&env_static),
-                    )
-                    .with_prompt_state(Arc::clone(&prompt_state));
-                    async_runtime.plan(theme, &context);
-                }
-                request_revision = async_runtime.cache().revision();
-                let rendered = render_current(
-                    &config,
-                    selected_shell,
-                    &cwd,
-                    terminal_cols,
-                    terminal_rows,
-                    &prompt_env,
-                    &env_static,
-                    &prompt_state,
-                    async_runtime.cache(),
-                );
-                let transient_prompt = render::transient_prompt();
-                let ack = rendered.as_ref().map_or_else(
-                    || PromptAck {
-                        header_rows: 0,
-                        fold,
-                        input_row: false,
-                        input_left: String::new(),
-                        input_right: String::new(),
-                        right_indent: 0,
-                        generation,
-                        transient_prompt: transient_prompt.to_owned(),
-                        prompt_text: String::new(),
-                    },
-                    |rendered| rendered.ack(generation, fold, transient_prompt),
-                );
-                let mut acked = false;
-                if let Ok(session) = session.as_ref() {
-                    match session.write_ack(&ack) {
-                        Ok(()) => acked = true,
-                        Err(error) => log::warn!("cannot write the prompt ack: {error}"),
-                    }
-                }
-                // The shell can only reserve the header rows after it has read the ack. When the
-                // write fails, painting those rows would cover command output or the input line.
-                if acked {
-                    // Without a theme there is no header to paint, but the prompt-ready signal
-                    // still marks the start of the prompt; a marker-only prompt writes A on the
-                    // input row so B/C/D stay paired with A.
-                    let rendered = rendered
-                        .or_else(|| Some(render::marker_only_prompt(terminal_cols, terminal_rows)));
-                    prompt.record_ack(generation, &cwd, rendered);
-                } else {
-                    prompt.ack_failed();
-                }
-            }
-        }
-
-        if stdin_ready {
-            let n = stdin.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            let forwarded = terminal.filter_input(&buf[..n]);
-            prompt.input(&buf[..n]);
-            if !forwarded.is_empty() {
-                writer.write_all(&forwarded)?;
-                writer.flush()?;
-            }
-            if !prompt.at_prompt() {
-                terminal.stop_tracking();
-            }
-        }
-        let anchor_ready = terminal.take_anchor_ready();
-
-        if master_ready {
-            let n = reader.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            for piece in prompt_signal.push(&buf[..n]) {
-                match piece {
-                    PromptPiece::Bytes(bytes) => terminal.write_shell(&bytes)?,
-                    PromptPiece::CommandStart(generation) => {
-                        prompt.record_command_started(generation)
-                    }
-                    PromptPiece::Signal(generation) => match prompt.signal(generation) {
-                        SignalAction::Paint(mut rendered) => {
-                            terminal.begin_prompt_anchor()?;
-                            deferred_refresh = false;
-                            if edit_pending {
-                                if let Some(cwd) =
-                                    prompt.current_prompt_cwd().map(Path::to_path_buf)
-                                    && let Some(fresh) = render_current(
-                                        &config,
-                                        selected_shell,
-                                        &cwd,
-                                        terminal_cols,
-                                        terminal_rows,
-                                        &prompt_env,
-                                        &env_static,
-                                        &prompt_state,
-                                        async_runtime.cache(),
-                                    )
-                                    && fresh.header_rows <= rendered.header_rows
-                                {
-                                    rendered = fresh;
-                                }
-                                edit_pending = false;
+                            prompt_state =
+                                load_edit_state(session.as_ref().ok(), &prompt_state, generation);
+                            if !prompt.at_prompt() {
+                                edit_pending = true;
+                                continue;
                             }
-                            if rendered.columns != terminal_cols || rendered.rows != terminal_rows {
-                                match prompt.refresh(|cwd| {
-                                    render_current(
-                                        &config,
-                                        selected_shell,
-                                        cwd,
-                                        terminal_cols,
-                                        terminal_rows,
-                                        &prompt_env,
-                                        &env_static,
-                                        &prompt_state,
-                                        async_runtime.cache(),
-                                    )
-                                }) {
-                                    RefreshOutcome::Painted(fresh) => {
-                                        rendered = fresh;
-                                    }
-                                    RefreshOutcome::NeedsHandshake {
-                                        current_rows,
-                                        rendered_rows,
-                                    } => {
-                                        log::debug!(
-                                            "stale header needs {rendered_rows} rows, ack reserved {current_rows}; waiting for a prompt ack"
-                                        );
-                                        continue;
-                                    }
-                                    RefreshOutcome::Skipped | RefreshOutcome::Unchanged => continue,
-                                }
-                            }
-                            paint_prompt_header(
-                                &mut terminal,
-                                &mut prompt,
-                                &rendered,
-                                terminal_cols,
-                                osc,
-                                0,
-                            )?;
-                            terminal.note_paint(0);
-                            if async_runtime.cache().revision() != request_revision {
+                            edit_pending = false;
+                            if config.is_some() && selected_shell.is_some() {
                                 let refresh = HeaderRefresh {
                                     config: &config,
                                     shell: selected_shell,
@@ -611,85 +533,258 @@ pub fn run() -> anyhow::Result<()> {
                                 {
                                     deferred_refresh = true;
                                 }
-                                request_revision = async_runtime.cache().revision();
+                                terminal.flush()?;
                             }
+                            continue;
                         }
-                        SignalAction::Refresh => {
-                            terminal.begin_prompt_anchor()?;
-                            deferred_refresh = false;
-                            match prompt.refresh(|cwd| {
-                                render_current(
-                                    &config,
-                                    selected_shell,
-                                    cwd,
+                        Announcement::Prompt(generation) => generation,
+                    };
+                    prompt_generation = generation;
+                    edit_pending = false;
+                    let cwd = child_cwd(child_pid, &mut system, &startup_cwd);
+                    // The shell writes its exported environment before this announce. Read it
+                    // before creating the render context so this prompt, its async plan and every
+                    // later command/input-row render use the same snapshot.
+                    prompt_env =
+                        load_prompt_environment(session.as_ref().ok(), &env_static, generation);
+                    prompt_state = load_prompt_state(session.as_ref().ok(), generation);
+                    let transient_mode = config
+                        .as_ref()
+                        .map_or(TransientPrompt::Off, |theme| theme.layout.transient_prompt);
+                    // `same-dir` compares with the cwd of the last submitted command. A prompt
+                    // re-request before the shell's command event keeps this prompt's fold decision.
+                    let fold = transient_mode.folds(prompt.last_prompt_cwd(), &cwd);
+                    prompt.begin_request(generation, &cwd);
+                    if let (Some(theme), Some(shell)) = (config.as_ref(), selected_shell) {
+                        let context = RenderContext::with_env(
+                            &cwd,
+                            shell,
+                            terminal_cols,
+                            terminal_rows,
+                            Arc::clone(&prompt_env),
+                            Arc::clone(&env_static),
+                        )
+                        .with_prompt_state(Arc::clone(&prompt_state));
+                        async_runtime.plan(theme, &context);
+                    }
+                    request_revision = async_runtime.cache().revision();
+                    let rendered = render_current(
+                        &config,
+                        selected_shell,
+                        &cwd,
+                        terminal_cols,
+                        terminal_rows,
+                        &prompt_env,
+                        &env_static,
+                        &prompt_state,
+                        async_runtime.cache(),
+                    );
+                    let transient_prompt = render::transient_prompt();
+                    let ack = rendered.as_ref().map_or_else(
+                        || PromptAck {
+                            header_rows: 0,
+                            fold,
+                            input_row: false,
+                            input_left: String::new(),
+                            input_right: String::new(),
+                            right_indent: 0,
+                            generation,
+                            transient_prompt: transient_prompt.to_owned(),
+                            prompt_text: String::new(),
+                        },
+                        |rendered| rendered.ack(generation, fold, transient_prompt),
+                    );
+                    let mut acked = false;
+                    if let Ok(session) = session.as_ref() {
+                        match session.write_ack(&ack) {
+                            Ok(()) => acked = true,
+                            Err(error) => log::warn!("cannot write the prompt ack: {error}"),
+                        }
+                    }
+                    // The shell can only reserve the header rows after it has read the ack. When the
+                    // write fails, painting those rows would cover command output or the input line.
+                    if acked {
+                        // Without a theme there is no header to paint, but the prompt-ready signal
+                        // still marks the start of the prompt; a marker-only prompt writes A on the
+                        // input row so B/C/D stay paired with A.
+                        let rendered = rendered.or_else(|| {
+                            Some(render::marker_only_prompt(terminal_cols, terminal_rows))
+                        });
+                        prompt.record_ack(generation, &cwd, rendered);
+                    } else {
+                        prompt.ack_failed();
+                    }
+                }
+            }
+
+            if stdin_ready {
+                let n = stdin.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                let forwarded = terminal.filter_input(&buf[..n]);
+                prompt.input(&buf[..n]);
+                if !forwarded.is_empty() {
+                    pty_input.write(&forwarded)?;
+                }
+                if !prompt.at_prompt() {
+                    terminal.stop_tracking();
+                }
+            }
+            let anchor_ready = terminal.take_anchor_ready();
+
+            if master_ready {
+                let n = match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => continue,
+                    Err(error) => return Err(error.into()),
+                };
+                for piece in prompt_signal.push(&buf[..n]) {
+                    match piece {
+                        PromptPiece::Bytes(bytes) => terminal.write_shell(&bytes)?,
+                        PromptPiece::CommandStart(generation) => {
+                            prompt.record_command_started(generation)
+                        }
+                        PromptPiece::Signal(generation) => match prompt.signal(generation) {
+                            SignalAction::Paint(mut rendered) => {
+                                terminal.begin_prompt_anchor()?;
+                                deferred_refresh = false;
+                                if edit_pending {
+                                    if let Some(cwd) =
+                                        prompt.current_prompt_cwd().map(Path::to_path_buf)
+                                        && let Some(fresh) = render_current(
+                                            &config,
+                                            selected_shell,
+                                            &cwd,
+                                            terminal_cols,
+                                            terminal_rows,
+                                            &prompt_env,
+                                            &env_static,
+                                            &prompt_state,
+                                            async_runtime.cache(),
+                                        )
+                                        && fresh.header_rows <= rendered.header_rows
+                                    {
+                                        rendered = fresh;
+                                    }
+                                    edit_pending = false;
+                                }
+                                if rendered.columns != terminal_cols
+                                    || rendered.rows != terminal_rows
+                                {
+                                    match prompt.refresh(|cwd| {
+                                        render_current(
+                                            &config,
+                                            selected_shell,
+                                            cwd,
+                                            terminal_cols,
+                                            terminal_rows,
+                                            &prompt_env,
+                                            &env_static,
+                                            &prompt_state,
+                                            async_runtime.cache(),
+                                        )
+                                    }) {
+                                        RefreshOutcome::Painted(fresh) => {
+                                            rendered = fresh;
+                                        }
+                                        RefreshOutcome::NeedsHandshake {
+                                            current_rows,
+                                            rendered_rows,
+                                        } => {
+                                            log::debug!(
+                                                "stale header needs {rendered_rows} rows, ack reserved {current_rows}; waiting for a prompt ack"
+                                            );
+                                            continue;
+                                        }
+                                        RefreshOutcome::Skipped | RefreshOutcome::Unchanged => {
+                                            continue;
+                                        }
+                                    }
+                                }
+                                paint_prompt_header(
+                                    &mut terminal,
+                                    &mut prompt,
+                                    &rendered,
                                     terminal_cols,
-                                    terminal_rows,
-                                    &prompt_env,
-                                    &env_static,
-                                    &prompt_state,
-                                    async_runtime.cache(),
-                                )
-                            }) {
-                                RefreshOutcome::Painted(rendered) => {
-                                    paint_prompt_header(
-                                        &mut terminal,
-                                        &mut prompt,
-                                        &rendered,
-                                        terminal_cols,
+                                    osc,
+                                    0,
+                                )?;
+                                terminal.note_paint(0);
+                                if async_runtime.cache().revision() != request_revision {
+                                    let refresh = HeaderRefresh {
+                                        config: &config,
+                                        shell: selected_shell,
+                                        columns: terminal_cols,
+                                        rows: terminal_rows,
+                                        env: &prompt_env,
+                                        env_static: &env_static,
+                                        state: &prompt_state,
                                         osc,
-                                        0,
-                                    )?;
-                                    terminal.note_paint(0);
+                                        cache: async_runtime.cache(),
+                                    };
+                                    if paint_refreshed_header(&mut prompt, &mut terminal, &refresh)?
+                                        == PaintOutcome::Deferred
+                                    {
+                                        deferred_refresh = true;
+                                    }
+                                    request_revision = async_runtime.cache().revision();
                                 }
-                                RefreshOutcome::NeedsHandshake {
-                                    current_rows,
-                                    rendered_rows,
-                                } => {
-                                    log::debug!(
-                                        "header rows changed from {current_rows} to {rendered_rows}; waiting for a prompt ack"
-                                    );
-                                }
-                                RefreshOutcome::Skipped | RefreshOutcome::Unchanged => {}
                             }
-                        }
-                        SignalAction::Ignore => {}
-                    },
+                            SignalAction::Refresh => {
+                                terminal.begin_prompt_anchor()?;
+                                deferred_refresh = false;
+                                match prompt.refresh(|cwd| {
+                                    render_current(
+                                        &config,
+                                        selected_shell,
+                                        cwd,
+                                        terminal_cols,
+                                        terminal_rows,
+                                        &prompt_env,
+                                        &env_static,
+                                        &prompt_state,
+                                        async_runtime.cache(),
+                                    )
+                                }) {
+                                    RefreshOutcome::Painted(rendered) => {
+                                        paint_prompt_header(
+                                            &mut terminal,
+                                            &mut prompt,
+                                            &rendered,
+                                            terminal_cols,
+                                            osc,
+                                            0,
+                                        )?;
+                                        terminal.note_paint(0);
+                                    }
+                                    RefreshOutcome::NeedsHandshake {
+                                        current_rows,
+                                        rendered_rows,
+                                    } => {
+                                        log::debug!(
+                                            "header rows changed from {current_rows} to {rendered_rows}; waiting for a prompt ack"
+                                        );
+                                    }
+                                    RefreshOutcome::Skipped | RefreshOutcome::Unchanged => {}
+                                }
+                            }
+                            SignalAction::Ignore => {}
+                        },
+                    }
                 }
+                terminal.flush()?;
             }
-            terminal.flush()?;
-        }
 
-        if (anchor_ready || master_ready)
-            && deferred_refresh
-            && prompt.at_prompt()
-            && config.is_some()
-            && selected_shell.is_some()
-        {
-            deferred_refresh = false;
-            let refresh = HeaderRefresh {
-                config: &config,
-                shell: selected_shell,
-                columns: terminal_cols,
-                rows: terminal_rows,
-                env: &prompt_env,
-                env_static: &env_static,
-                state: &prompt_state,
-                osc,
-                cache: async_runtime.cache(),
-            };
-            if paint_refreshed_header(&mut prompt, &mut terminal, &refresh)?
-                == PaintOutcome::Deferred
+            if (anchor_ready || master_ready)
+                && deferred_refresh
+                && prompt.at_prompt()
+                && config.is_some()
+                && selected_shell.is_some()
             {
-                deferred_refresh = true;
-            }
-            terminal.flush()?;
-        }
-
-        if async_ready {
-            async_runtime.drain_wake()?;
-            async_runtime.reap_exited_workers();
-            let changed = async_runtime.apply_completions();
-            if changed && prompt.at_prompt() {
+                deferred_refresh = false;
                 let refresh = HeaderRefresh {
                     config: &config,
                     shell: selected_shell,
@@ -708,22 +803,70 @@ pub fn run() -> anyhow::Result<()> {
                 }
                 terminal.flush()?;
             }
-        }
 
-        if prompt.at_prompt()
-            && let (Some(_), Some(shell), Some(cwd)) =
-                (config.as_ref(), selected_shell, prompt.current_prompt_cwd())
-        {
-            let context = RenderContext::with_env(
-                cwd,
-                shell,
-                terminal_cols,
-                terminal_rows,
-                Arc::clone(&prompt_env),
-                Arc::clone(&env_static),
-            )
-            .with_prompt_state(Arc::clone(&prompt_state));
-            if async_runtime.fire_due(&context) {
+            if async_ready {
+                async_runtime.drain_wake()?;
+                async_runtime.reap_exited_workers();
+                let changed = async_runtime.apply_completions();
+                if changed && prompt.at_prompt() {
+                    let refresh = HeaderRefresh {
+                        config: &config,
+                        shell: selected_shell,
+                        columns: terminal_cols,
+                        rows: terminal_rows,
+                        env: &prompt_env,
+                        env_static: &env_static,
+                        state: &prompt_state,
+                        osc,
+                        cache: async_runtime.cache(),
+                    };
+                    if paint_refreshed_header(&mut prompt, &mut terminal, &refresh)?
+                        == PaintOutcome::Deferred
+                    {
+                        deferred_refresh = true;
+                    }
+                    terminal.flush()?;
+                }
+            }
+
+            if prompt.at_prompt()
+                && let (Some(_), Some(shell), Some(cwd)) =
+                    (config.as_ref(), selected_shell, prompt.current_prompt_cwd())
+            {
+                let context = RenderContext::with_env(
+                    cwd,
+                    shell,
+                    terminal_cols,
+                    terminal_rows,
+                    Arc::clone(&prompt_env),
+                    Arc::clone(&env_static),
+                )
+                .with_prompt_state(Arc::clone(&prompt_state));
+                if async_runtime.fire_due(&context) {
+                    let refresh = HeaderRefresh {
+                        config: &config,
+                        shell: selected_shell,
+                        columns: terminal_cols,
+                        rows: terminal_rows,
+                        env: &prompt_env,
+                        env_static: &env_static,
+                        state: &prompt_state,
+                        osc,
+                        cache: async_runtime.cache(),
+                    };
+                    if paint_refreshed_header(&mut prompt, &mut terminal, &refresh)?
+                        == PaintOutcome::Deferred
+                    {
+                        deferred_refresh = true;
+                    }
+                    terminal.flush()?;
+                }
+            }
+            if prompt.at_prompt()
+                && next_realtime_refresh.is_some_and(|deadline| Instant::now() >= deadline)
+                && config.is_some()
+                && selected_shell.is_some()
+            {
                 let refresh = HeaderRefresh {
                     config: &config,
                     shell: selected_shell,
@@ -742,43 +885,52 @@ pub fn run() -> anyhow::Result<()> {
                 }
                 terminal.flush()?;
             }
-        }
-        if prompt.at_prompt()
-            && next_realtime_refresh.is_some_and(|deadline| Instant::now() >= deadline)
-            && config.is_some()
-            && selected_shell.is_some()
-        {
-            let refresh = HeaderRefresh {
-                config: &config,
-                shell: selected_shell,
-                columns: terminal_cols,
-                rows: terminal_rows,
-                env: &prompt_env,
-                env_static: &env_static,
-                state: &prompt_state,
-                osc,
-                cache: async_runtime.cache(),
-            };
-            if paint_refreshed_header(&mut prompt, &mut terminal, &refresh)?
-                == PaintOutcome::Deferred
-            {
-                deferred_refresh = true;
+            if !prompt.at_prompt() {
+                terminal.stop_tracking();
             }
-            terminal.flush()?;
         }
-        if !prompt.at_prompt() {
-            terminal.stop_tracking();
-        }
-    }
+        Ok(terminated)
+    })();
 
     // Cancel pending segment work and give cooperative workers a bounded chance to kill their
     // children before the process exits; `process::exit` below skips destructors.
     async_runtime.shutdown();
 
+    // Close every pty master descriptor before waiting so the shell receives SIGHUP.
+    drop(pty_input);
     drop(reader);
     drop(master);
     drop(raw);
-    let status = match wait_for_child(&mut *child, Duration::from_secs(2))? {
+    drop(session);
+    let (terminated, loop_error) = match loop_result {
+        Ok(terminated) => (terminated, None),
+        Err(error) => (false, Some(error)),
+    };
+    let shutdown_result = shutdown_shell(child.child());
+    child.disarm();
+    let status = match shutdown_result {
+        Ok(status) => status,
+        Err(error) if loop_error.is_some() => {
+            log::warn!("cannot shut down the shell after an engine error: {error:#}");
+            None
+        }
+        Err(error) => return Err(error),
+    };
+    match status {
+        Some(ref status) => log::info!("engine exit: status={}", status.exit_code()),
+        None => log::warn!("engine exit: shell was not reaped"),
+    }
+    if let Some(error) = loop_error {
+        return Err(error);
+    }
+    if terminated {
+        std::process::exit(128 + SIGTERM);
+    }
+    std::process::exit(status.map_or(1, |status| status.exit_code() as i32));
+}
+
+fn shutdown_shell(child: &mut dyn Child) -> anyhow::Result<Option<ExitStatus>> {
+    let status = match wait_for_child(child, Duration::from_secs(2))? {
         Some(status) => Some(status),
         None => {
             let child_pid = child.process_id();
@@ -788,7 +940,7 @@ pub fn run() -> anyhow::Result<()> {
                     rustix::process::kill_process(pid, rustix::process::Signal::KILL).is_ok()
                 })
             });
-            match wait_for_child(&mut *child, Duration::from_secs(2))? {
+            match wait_for_child(child, Duration::from_secs(2))? {
                 Some(status) => Some(status),
                 None if killed => {
                     log::warn!("the shell did not exit after SIGKILL; leaving it to the system");
@@ -801,15 +953,7 @@ pub fn run() -> anyhow::Result<()> {
             }
         }
     };
-    match status {
-        Some(ref status) => log::info!("engine exit: status={}", status.exit_code()),
-        None => log::warn!("engine exit: shell was not reaped"),
-    }
-    drop(session);
-    if terminated {
-        std::process::exit(128 + SIGTERM);
-    }
-    std::process::exit(status.map_or(1, |status| status.exit_code() as i32));
+    Ok(status)
 }
 
 /// Run the engine and report an unhandled startup/runtime failure through Fluent.
@@ -1302,6 +1446,65 @@ mod tests {
 
         child.kill().expect("kill sleep");
         child.wait().expect("reap sleep");
+    }
+
+    #[test]
+    fn pty_input_buffers_when_the_pty_would_block() {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        struct BlockingWriter {
+            output: Arc<Mutex<Vec<u8>>>,
+            blocked: Arc<AtomicBool>,
+        }
+        impl Write for BlockingWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if self.blocked.load(Ordering::SeqCst) {
+                    return Err(io::Error::new(ErrorKind::WouldBlock, "full"));
+                }
+                self.output
+                    .lock()
+                    .expect("output lock")
+                    .extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let blocked = Arc::new(AtomicBool::new(true));
+        let mut input = PtyInput::new(Box::new(BlockingWriter {
+            output: Arc::clone(&output),
+            blocked: Arc::clone(&blocked),
+        }));
+        input.write(b"hello").expect("buffer blocked write");
+        assert!(input.has_pending());
+        input.write(b" world").expect("append blocked write");
+        assert!(output.lock().expect("output lock").is_empty());
+        blocked.store(false, Ordering::SeqCst);
+        input.flush().expect("drain pty input");
+        assert!(!input.has_pending());
+        assert_eq!(&*output.lock().expect("output lock"), b"hello world");
+    }
+
+    #[test]
+    fn shutdown_kills_a_shell_that_ignores_hup() {
+        let pair = native_pty_system()
+            .openpty(PtySize::default())
+            .expect("open pty");
+        let mut command = portable_pty::CommandBuilder::new("sh");
+        command.arg("-c");
+        command.arg("trap '' HUP; exec sleep 30");
+        let mut child = pair.slave.spawn_command(command).expect("spawn shell");
+        drop(pair.slave);
+        let started = Instant::now();
+        let status = shutdown_shell(&mut *child).expect("shutdown shell");
+        assert!(status.is_some());
+        assert!(started.elapsed() < Duration::from_secs(6));
     }
 
     #[test]
