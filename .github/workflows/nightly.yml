@@ -34,14 +34,25 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: tools/ci/nightly-check.sh nightly.yml >> "$GITHUB_OUTPUT"
 
-  build:
+  verify-extended:
+    name: verify-extended
     needs: check
     if: needs.check.outputs.changed == 'true'
+    uses: ./.github/workflows/nix-verify.yml
+    with:
+      ref: ${{ github.sha }}
+      flake_check: true
+
+  build:
+    needs: [check, verify-extended]
+    if: needs.check.outputs.changed == 'true'
     uses: ./.github/workflows/build.yml
+    with:
+      ref: ${{ github.sha }}
 
   publish:
     name: publish
-    needs: [check, build]
+    needs: [check, verify-extended, build]
     if: needs.check.outputs.changed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15

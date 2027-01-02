@@ -1,0 +1,113 @@
+name: Nix verification
+
+# Reusable Nix package and flake-check workflow. Release requires the package matrix on every
+# platform; nightly runs the same matrix plus the Linux flake checks. PR CI does not run either.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Git ref or commit to check; defaults to the caller's ref"
+        required: false
+        type: string
+        default: ""
+      flake_check:
+        description: "Also run nix flake check on both Linux architectures"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  nix-package:
+    name: nix-package (${{ matrix.arch }}-${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            os: linux
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+            os: linux
+          - runner: macos-15-intel
+            arch: x86_64
+            os: darwin
+          - runner: macos-15
+            arch: aarch64
+            os: darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          # Nix 2.36 no longer ships an x86_64-darwin installer. Pin both macOS architectures to
+          # the last release that does; Linux keeps the action default.
+          install_url: ${{ matrix.os == 'darwin' && 'https://releases.nixos.org/nix/nix-2.35.0/install' || '' }}
+          install_sha256: ${{ matrix.os == 'darwin' && '78142338c3a78fe1b58f56ebcadbe7bbd22f9a304b954daff53c5d14608771f0' || '' }}
+          extra_nix_config: |
+            keep-env-derivations = true
+            keep-outputs = true
+      - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
+        with:
+          primary-key: nix-package-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('**/*.nix', '**/flake.lock', 'rust-toolchain.toml') }}
+          restore-prefixes-first-match: nix-package-${{ runner.os }}-${{ matrix.arch }}-
+          gc-max-store-size-linux: 3G
+          gc-max-store-size-macos: 3G
+      # On Intel macOS `nix develop` falls back to macOS bash 3.2 because the flake's unstable
+      # nixpkgs input has no x86_64-darwin. Use a runnable Nix bash 5; probe because the store
+      # can contain a bash for another OS or architecture.
+      - name: Package
+        run: |
+          if [ "${{ matrix.os }}" = "darwin" ]; then
+            nix_bash=""
+            for bin in /nix/store/*-bash-5.*/bin; do
+              if "$bin/bash" -c 'exit 0' 2>/dev/null; then
+                nix_bash="$bin"
+                break
+              fi
+            done
+            if [ -z "$nix_bash" ]; then
+              echo "no runnable Nix bash 5 found for this host" >&2
+              exit 1
+            fi
+            export PATH="$nix_bash:$PATH"
+          fi
+          nix develop --command just ci-nix
+
+  flake-check:
+    name: flake-check (${{ matrix.arch }}-linux)
+    if: ${{ inputs.flake_check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            keep-env-derivations = true
+            keep-outputs = true
+      - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
+        with:
+          primary-key: nix-check-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('**/*.nix', '**/flake.lock', 'rust-toolchain.toml') }}
+          restore-prefixes-first-match: nix-check-${{ runner.os }}-${{ matrix.arch }}-
+          gc-max-store-size-linux: 3G
+      - name: Flake check
+        run: nix develop --command just nix-check

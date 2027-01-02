@@ -54,7 +54,7 @@ jobs:
         run: |
           set -eu
           sha=$(git rev-parse "$TAG^{commit}")
-          for name in lint msrv nix render \
+          for name in lint msrv render \
             "test (x86_64-linux)" "test (aarch64-linux)" \
             "test (x86_64-darwin)" "test (aarch64-darwin)"; do
             state=$(gh api "repos/$GH_REPO/commits/$sha/check-runs" \
@@ -68,10 +68,18 @@ jobs:
   build:
     needs: check
     uses: ./.github/workflows/build.yml
+    with:
+      ref: ${{ github.event.inputs.tag || github.ref }}
+
+  nix-package:
+    needs: check
+    uses: ./.github/workflows/nix-verify.yml
+    with:
+      ref: ${{ github.event.inputs.tag || github.ref }}
 
   release:
     name: release
-    needs: [check, build]
+    needs: [check, build, nix-package]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -79,13 +87,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 0
           persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: Verify checkout matches the release tag
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: nix shell --inputs-from . nixpkgs#just --command just release-commit "$TAG"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: target/dist
-      # The runner image has no Nix, and the check job that installed it ran on a different
-      # machine.
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       # Assemble writes one SHA256SUMS and one runtime-dependencies.md for every target.
       - name: Assemble the artifacts
         run: nix shell --inputs-from . nixpkgs#just --command just assemble

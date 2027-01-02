@@ -20,15 +20,10 @@ permissions:
 
 jobs:
   # Documentation-only changes should not wait for the full build. This job classifies the
-  # change list with tools/ci/classify-changes.sh, and the heavy jobs below skip their steps
-  # when the answer is `code=false`.
-  #
-  # The heavy jobs still start instead of using a job-level `if`. GitHub treats a skipped
-  # required check as passing, so a skipped job would hide the check instead of reporting it;
-  # a job whose steps are all skipped still reports success and keeps the check name.
-  #
-  # A failure in this job skips the heavy jobs through `needs`, and their skipped required
-  # checks pass as well. Keep that in mind before a change to this job.
+  # change list with tools/ci/classify-changes.sh. The heavy jobs still start so their required
+  # checks keep reporting success for documentation-only changes, while their steps run only
+  # for `code=true`. If this job itself fails, the conditions treat that as `code=true`, so a
+  # failed classifier cannot turn required checks into silently skipped successes.
   #
   # Any error here means `code=true`: a misclassified change must run the full CI, not skip it.
   changes:
@@ -62,28 +57,29 @@ jobs:
   lint:
     name: lint
     needs: changes
+    if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: needs.changes.outputs.code == 'true'
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.code == 'true' }}
         with:
           fetch-depth: 0
           persist-credentials: false
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
-        if: needs.changes.outputs.code == 'true'
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.code == 'true' }}
         with:
           extra_nix_config: |
             keep-env-derivations = true
             keep-outputs = true
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
-        if: needs.changes.outputs.code == 'true'
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.code == 'true' }}
         with:
           primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.nix', '**/flake.lock', 'rust-toolchain.toml', 'deny.toml') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
           gc-max-store-size-linux: 3G
       - name: Cache cargo
-        if: needs.changes.outputs.code == 'true'
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.code == 'true' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -93,21 +89,16 @@ jobs:
           key: cargo-${{ runner.arch }}-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
             cargo-${{ runner.arch }}-${{ runner.os }}-
-      - name: Lint
-        if: needs.changes.outputs.code == 'true'
-        run: nix develop --command just lint
-      - name: Commit messages
-        if: needs.changes.outputs.code == 'true'
+      - name: Lint, commit messages and dependency audit
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.code == 'true' }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: nix develop --command just commit-msg "$BASE_SHA..HEAD"
-      - name: Dependency audit
-        if: needs.changes.outputs.code == 'true'
-        run: nix develop --command just deny
+        run: nix develop --command just ci-lint "$BASE_SHA..HEAD"
 
   test:
     name: test (${{ matrix.arch }}-${{ matrix.os }})
     needs: changes
+    if: ${{ always() && !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -130,11 +121,11 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: needs.changes.outputs.code == 'true'
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.code == 'true' }}
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
-        if: needs.changes.outputs.code == 'true'
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.code == 'true' }}
         with:
           # Nix 2.36 no longer ships an x86_64-darwin installer. Pin both macOS architectures to
           # the last release that does; Linux keeps the action default.
@@ -144,7 +135,7 @@ jobs:
             keep-env-derivations = true
             keep-outputs = true
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
-        if: needs.changes.outputs.code == 'true'
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.code == 'true' }}
         with:
           # Linux and macOS share the architecture name; key on both so an Intel macOS runner
           # never restores Linux x86_64 store paths (including a Linux `bash`).
@@ -153,7 +144,7 @@ jobs:
           gc-max-store-size-linux: 3G
           gc-max-store-size-macos: 3G
       - name: Cache cargo
-        if: needs.changes.outputs.code == 'true'
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.code == 'true' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -169,7 +160,7 @@ jobs:
       # Put a runnable Nix bash 5 first on PATH. Probe candidates: the store can contain a bash
       # for another OS or architecture, and executing that one fails with exit code 126.
       - name: Test
-        if: needs.changes.outputs.code == 'true'
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.code == 'true' }}
         run: |
           if [ "${{ matrix.os }}" = "darwin" ]; then
             nix_bash=""
@@ -185,9 +176,7 @@ jobs:
             fi
             export PATH="$nix_bash:$PATH"
           fi
-          nix develop --command just test
-      # The Darwin Nix package build runs in the `nix` matrix job, not here. Rebuilding a
-      # release package on every push made the Intel macOS test job take about fourteen minutes.
+          nix develop --command just ci-test
 
   # The devShell pins the toolchain, but a flake mistake could hide that. This job uses the
   # rustup toolchain the manifest names, so it fails on the real compiler and not on a nix
@@ -195,82 +184,19 @@ jobs:
   msrv:
     name: msrv
     needs: changes
+    if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: needs.changes.outputs.code == 'true'
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.code == 'true' }}
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
-        if: needs.changes.outputs.code == 'true'
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.code == 'true' }}
       - name: Check
-        if: needs.changes.outputs.code == 'true'
-        run: nix shell --inputs-from . nixpkgs#just --command just msrv
-
-  # The flake is the supported Nix install path. This matrix builds the package once on Linux
-  # and once on macOS as its own job, so the macOS test jobs only run `just test`. The tests run
-  # in `just test`; the test and build matrices cover both macOS architectures.
-  nix:
-    name: nix (${{ matrix.arch }}-${{ matrix.os }})
-    needs: changes
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            arch: x86_64
-            os: linux
-          - runner: macos-15
-            arch: aarch64
-            os: darwin
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: needs.changes.outputs.code == 'true'
-        with:
-          persist-credentials: false
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
-        if: needs.changes.outputs.code == 'true'
-        with:
-          # Nix 2.36 no longer ships an x86_64-darwin installer. Pin both macOS architectures to
-          # the last release that does; Linux keeps the action default.
-          install_url: ${{ matrix.os == 'darwin' && 'https://releases.nixos.org/nix/nix-2.35.0/install' || '' }}
-          install_sha256: ${{ matrix.os == 'darwin' && '78142338c3a78fe1b58f56ebcadbe7bbd22f9a304b954daff53c5d14608771f0' || '' }}
-          extra_nix_config: |
-            keep-env-derivations = true
-            keep-outputs = true
-      - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
-        if: needs.changes.outputs.code == 'true'
-        with:
-          # A package-only cache: keying it apart from the `test` jobs avoids concurrent saves
-          # of the same key and keeps the release-package store out of the test cache.
-          primary-key: nix-package-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('**/*.nix', '**/flake.lock', 'rust-toolchain.toml') }}
-          restore-prefixes-first-match: nix-package-${{ runner.os }}-${{ matrix.arch }}-
-          gc-max-store-size-linux: 3G
-          gc-max-store-size-macos: 3G
-      # See the test job: on Intel macOS `nix develop` falls back to macOS bash 3.2 because the
-      # flake's unstable nixpkgs input has no x86_64-darwin. Use a runnable Nix bash 5; probe
-      # because the store can contain a bash for another OS or architecture.
-      - name: Package
-        if: needs.changes.outputs.code == 'true'
-        run: |
-          if [ "${{ matrix.os }}" = "darwin" ]; then
-            nix_bash=""
-            for bin in /nix/store/*-bash-5.*/bin; do
-              if "$bin/bash" -c 'exit 0' 2>/dev/null; then
-                nix_bash="$bin"
-                break
-              fi
-            done
-            if [ -z "$nix_bash" ]; then
-              echo "no runnable Nix bash 5 found for this host" >&2
-              exit 1
-            fi
-            export PATH="$nix_bash:$PATH"
-          fi
-          nix develop --command just nix-verify
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.code == 'true' }}
+        run: nix shell --inputs-from . nixpkgs#just --command just ci-msrv
 
   # The render check runs p11k inside a real kitty terminal in a headless sway compositor and
   # compares the captured pixels with the committed reference frames. It is a job of its own
@@ -283,28 +209,28 @@ jobs:
     # job on pull requests so the migration still blocks merge; skip it on pushes to the
     # refactor branch so unrelated commits get a clean run. Drop this condition once the
     # visual theme and reference frames are TOML.
-    if: github.ref != 'refs/heads/refactor/core'
+    if: ${{ always() && !cancelled() && github.ref != 'refs/heads/refactor/core' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: needs.changes.outputs.code == 'true'
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.code == 'true' }}
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
-        if: needs.changes.outputs.code == 'true'
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.code == 'true' }}
         with:
           extra_nix_config: |
             keep-env-derivations = true
             keep-outputs = true
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
-        if: needs.changes.outputs.code == 'true'
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.code == 'true' }}
         with:
           primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.nix', '**/flake.lock', 'rust-toolchain.toml') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
           gc-max-store-size-linux: 3G
       - name: Cache cargo
-        if: needs.changes.outputs.code == 'true'
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.code == 'true' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -315,8 +241,8 @@ jobs:
           restore-keys: |
             cargo-${{ runner.arch }}-${{ runner.os }}-
       - name: Render check
-        if: needs.changes.outputs.code == 'true'
-        run: nix develop --command just render-check
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.code == 'true' }}
+        run: nix develop --command just ci-render
       - name: Upload the captured frames and diffs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

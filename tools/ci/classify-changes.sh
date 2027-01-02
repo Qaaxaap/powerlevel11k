@@ -15,6 +15,8 @@ code=false
 while IFS= read -r path; do
     [ -n "$path" ] || continue
     case $path in
+        # Generated schema is part of the code/config contract, despite living under docs/.
+        docs/reference/config.schema.json) code=true ;;
         README.md | README.zh.md | CHANGELOG.md | CONTRIBUTING.md | CONTRIBUTING.zh.md | \
             CODE_OF_CONDUCT.md | SECURITY.md | AGENTS.md | docs/* | \
             .github/ISSUE_TEMPLATE/* | .github/pull_request_template.md | \

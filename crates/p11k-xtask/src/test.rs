@@ -15,5 +15,8 @@ pub fn run() -> Result<()> {
     )
     .run()
     .context("cannot run the workspace tests with test-segments enabled")?;
+    cmd!(sh, "cargo test -p p11k-engine --lib --locked")
+        .run()
+        .context("cannot run the release-config tests without test-segments")?;
     Ok(())
 }
