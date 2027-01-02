@@ -451,10 +451,20 @@ signal starts a new anchor.
 
 Shell and application cursor queries share the reply stream. The engine records every
 cursor-position query in the pty output with the ANSI parser and forwards their replies to the
-pty unchanged; only the reply to its own prompt query is consumed. A terminal must answer
-cursor-position queries. If no reply arrives within one second, the anchor is dropped, a warning
-is logged once, and in-place refreshes stay disabled until a resize changes the layout. The engine
-deliberately does not fall back to an unanchored repaint.
+pty unchanged; only the reply to its own prompt query is consumed. Cursor-position replies carry
+no query id, so the engine keeps at most one prompt anchor query outstanding. The query is sent
+before the header and prompt output for its prompt, and that output is written immediately. Once
+the reply arrives, it describes the position before those bytes, which the engine replays once
+to build the cursor model. A prompt that starts while another anchor query is pending or within
+the stale grace is written immediately but stays unanchored: no second query is sent, and the
+old reply is consumed and discarded when it arrives.
+
+If no reply arrives within one second, the query is dropped and the 500 ms stale grace starts.
+The prompt output is already on screen. The engine logs a warning once until an anchor succeeds
+or a resize resets the state, and disables in-place refreshes for this prompt; asynchronous,
+timer and edit-state refreshes are skipped for it. It does not retry the query for the same
+prompt. After the grace, the next prompt sends a fresh query. The engine deliberately does not
+fall back to an unanchored repaint.
 
 A reply that arrives during the 500 ms grace period after an anchor timeout is discarded,
 including a reply split across the timeout; during the window a cursor-position reply takes
@@ -462,7 +472,9 @@ precedence over a pending shell query reply. Bytes held for a partial reply are 
 period ends, except a lone ESC, which is forwarded as user input. A lone ESC typed during the
 window is held until the next byte or the end of the window. Ordinary input bytes pass through
 during the window, and a reply that arrives after the window is forwarded as ordinary input.
-Starting a new anchor query after a resize ends the grace window and clears the stale filter.
+The grace window ends only when a late reply is consumed or its 500 ms pass; a resize or a new
+prompt does not clear it. A prompt that starts during the grace stays unanchored; the next prompt
+after the grace sends a fresh query.
 
 The initial prompt paint, shell redraws (Ctrl-L, `zle reset-prompt`) and resize repaints still
 count rows from the first input row. With wrapped input those paths do not use the tracked
