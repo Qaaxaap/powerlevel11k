@@ -433,9 +433,8 @@ fn pwsh_status_keeps_native_exit_codes_and_restores_last_exit_code() {
     assert_eq!(field(&screen, "exit-status"), "7");
 
     session.send("Write-Output \"RESTORED=$LASTEXITCODE\"");
-    let screen = session.wait_until(Duration::from_secs(10), |screen| {
-        screen.contains("RESTORED=7")
-    });
+    let screen =
+        session.wait_for_prompt_after(Duration::from_secs(10), |line| line.contains("RESTORED=7"));
     assert!(
         screen.contains("RESTORED=7"),
         "pwsh did not restore LASTEXITCODE after the prompt; screen: {screen:?}"
